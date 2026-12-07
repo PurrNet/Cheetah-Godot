@@ -46,6 +46,7 @@ var _scene_info: Array = []   # scenes' root descriptions, by index
 var _spawned := {}       # class: {file, line, col} of the first instantiate() of it
 var _needs := {}         # "<Class>.<func>": what a helper needs from its caller (PurrLowerCtx.Needs)
 var _super_targets := {} # "<Class>.<func>": an ancestor's `_tick`... a child calls with `super`, written as a helper too
+var _filters := {}       # "<layer>:<mask>:<area>" of each body: its bit in Box3D's categories, in the order met
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +101,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
 	_emit("component GodotScene { int scene; } // Which scene an entity code instantiated stands for", "", 0)
 	_signal_events()
+	_plan_copies(parsed)
 	# What each helper needs of its caller, worked out until nothing more is found (a helper calls helpers)
 	for round in 4:
 		for c in parsed:
@@ -120,7 +122,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	_heard_taps()
 	_godot_helpers()
 	_actions(actions)
-	text = "\n".join(_out) + "\n"
+	text = _resolve_filters("\n".join(_out) + "\n")
 	lines = _from
 	# Said in the order they are in the scripts, as the panel lists them
 	errors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -131,7 +133,9 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 
 
 func _error(line: int, col: int, code: String, message: String) -> void:
-	errors.append({"file": _file, "line": line, "col": col, "code": code, "message": message})
+	var e := {"file": _file, "line": line, "col": col, "code": code, "message": message}
+	if not errors.has(e):   # an ancestor's function copied for a child is lowered twice: each problem said once
+		errors.append(e)
 
 
 func _emit(s: String, file: String, line: int) -> void:
@@ -180,20 +184,12 @@ func _declare(c: Dictionary) -> void:
 		consts[k.name] = k
 	_classes[c.name] = {"name": c.name, "file": c.file, "line": c.line, "base": base, "fields": fields,
 		"local_fields": local_fields, "signals": signals, "funcs": c.funcs, "consts": consts, "parent": parent,
-		"chain": chain, "overridden": {}}
+		"chain": chain, "overridden": {}, "copies": {}}
 	# What it writes again of its ancestors': their function runs for every entity of theirs but this class's
 	for f in c.funcs:
-		if not f.read:
-			continue
-		for a in chain.slice(0, chain.size() - 1):
-			for g in _classes[a].funcs:
-				if g.name != f.name:
-					continue
-				if not g.name.begins_with("_") and not g.get("rpc", false):
-					_error(f.line, 1, "PGD0080", "`%s` is %s's too, and a function a script calls is one function of the match: give this one its own name (a `_tick`, a handler or an @rpc can be written again)." % [f.name, a])
-				var by: Array = _classes[a].overridden.get(f.name, [])
-				by.append(c.name)
-				_classes[a].overridden[f.name] = by
+		f["cls"] = c.name
+		if f.read:
+			_overrides(chain, f.name)
 	# `var cap := TOP_SPEED * 2`: a field (or const) of the type its first value works out to. A problem in the value
 	# is said where the component is written
 	for f in c.consts + c.fields:
@@ -205,6 +201,83 @@ func _declare(c: Dictionary) -> void:
 			errors.resize(quiet)
 			if TYPES.has(t):
 				f.type = t
+
+
+# The last class of `chain` has its own `name` (written, or copied): each ancestor's that has one runs without it
+func _overrides(chain: Array, name: String) -> void:
+	var cls: String = chain[chain.size() - 1]
+	for a in chain.slice(0, chain.size() - 1):
+		for g in _classes[a].funcs:
+			if g.name == name and g.read:
+				var by: Array = _classes[a].overridden.get(name, [])
+				if not by.has(cls):
+					by.append(cls)
+				_classes[a].overridden[name] = by
+
+
+# A helper a child writes again (`heal`): each function of an ancestor's that reaches it, through its helpers, is
+# copied as the child's (Enemy's `_tick` as `Minion_Tick`, `mend` as `Minion_mend`), lowered with the child's chain,
+# where `heal` is the child's; the ancestor's own runs `without` the child. Provisional: a copy a class, chosen as
+# the build lowers, costs nothing at run time where a check of the entity's class in each call would
+func _plan_copies(parsed: Array) -> void:
+	# The helpers each function calls, by name
+	var calls := {}
+	for c in parsed:
+		if not _classes.has(c.name):
+			continue
+		for f in c.funcs:
+			if not f.read:
+				continue
+			var quiet := errors.size()
+			var ctx := _new_ctx(_classes[c.name], f, "helper")
+			ctx.planning = true
+			ctx.run(f.body)
+			errors.resize(quiet)
+			calls["%s.%s" % [c.name, f.name]] = ctx.called
+	for c in parsed:
+		if not _classes.has(c.name) or _classes[c.name].chain.size() < 2:
+			continue
+		var info: Dictionary = _classes[c.name]
+		var chain: Array = info.chain
+		var changed := true
+		while changed:
+			changed = false
+			for i in chain.size() - 1:
+				for f in _classes[chain[i]].funcs:
+					if not f.read or info.copies.has(f.name) or _nearest(chain, f.name).get("cls", "") != chain[i]:
+						continue
+					for h in calls.get("%s.%s" % [chain[i], f.name], {}):
+						if not _own_after(chain, i, h) and not info.copies.has(h):
+							continue
+						if f.get("rpc", false):
+							var w: Dictionary = _nearest(chain, h)
+							if w.cls == c.name:
+								_file = c.file
+								_error(w.line, 1, "PGD0080", "`%s` is %s's too, and %s's command `%s` calls it, which isn't copied for %s: give this one its own name, or call it from a `_tick` or a handler." % [h, chain[i], chain[i], f.name, c.name])
+							break
+						info.copies[f.name] = f
+						_overrides(chain, f.name)
+						changed = true
+						break
+	_file = ""
+
+
+# The function `name` a node of `chain`'s last class runs: the nearest class's that writes it
+func _nearest(chain: Array, name: String) -> Dictionary:
+	for i in range(chain.size() - 1, -1, -1):
+		for g in _classes[chain[i]].funcs:
+			if g.name == name and g.read:
+				return g
+	return {}
+
+
+# Whether a class of `chain` after the i-th writes `name`
+func _own_after(chain: Array, i: int, name: String) -> bool:
+	for j in range(i + 1, chain.size()):
+		for g in _classes[chain[j]].funcs:
+			if g.name == name and g.read:
+				return true
+	return false
 
 
 ## The class of `cls`'s chain (itself or an ancestor) whose `what` ("fields", "signals", "consts") has `name`; "" for none
@@ -336,36 +409,43 @@ func _class(c: Dictionary) -> void:
 	for i in body.size():
 		_emit(body[i], c.file, from[i])
 	_emit("}", c.file, c.line)
-	for f in c.funcs:
-		if not f.read:
-			continue
-		if f.get("rpc", false):
-			_command(info, f)
-		elif f.name == "_tick":
-			_tick(info, f)
-		elif f.name == "_spawned":
-			_handler(info, f, "EarlySpawned", "", [])
-		elif f.name == "_player_joined" or f.name == "_player_left":
-			_global(info, f, "PlayerJoined" if f.name == "_player_joined" else "PlayerLeft", [{"name": "player", "type": "PlayerID"}])
-		elif f.name.begins_with("_on_") and _signals.get(f.name.substr(4), {}).has("world"):
-			var params := []
-			for p in _signals[f.name.substr(4)].params:
-				params.append({"name": p.name, "type": _ctx_type(p.type)})
-			_global(info, f, "Godot.Signals." + f.name.substr(4), params)
-		elif f.name.begins_with("_on_"):
-			var sig: String = f.name.substr(4)
-			if sig == "body_entered" or sig == "body_exited":
-				if BASES[info.base] == "":
-					_error(f.line, 1, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D to be touched." % [f.name, c.name])
-					continue
+	for f in c.funcs + info.copies.values():
+		if f.read:
+			_function(info, f)
+
+
+# One function of a class (or one of an ancestor's, copied as this class's): a system, handler, command or helper
+func _function(info: Dictionary, f: Dictionary) -> void:
+	var file := _file
+	_file = _classes[f.cls].file if _classes.has(f.get("cls", "")) else _file
+	if f.get("rpc", false):
+		_command(info, f)
+	elif f.name == "_tick":
+		_tick(info, f)
+	elif f.name == "_spawned":
+		_handler(info, f, "EarlySpawned", "", [])
+	elif f.name == "_player_joined" or f.name == "_player_left":
+		_global(info, f, "PlayerJoined" if f.name == "_player_joined" else "PlayerLeft", [{"name": "player", "type": "PlayerID"}])
+	elif f.name.begins_with("_on_") and _signals.get(f.name.substr(4), {}).has("world"):
+		var params := []
+		for p in _signals[f.name.substr(4)].params:
+			params.append({"name": p.name, "type": _ctx_type(p.type)})
+		_global(info, f, "Godot.Signals." + f.name.substr(4), params)
+	elif f.name.begins_with("_on_"):
+		var sig: String = f.name.substr(4)
+		if sig == "body_entered" or sig == "body_exited":
+			if BASES[info.base] == "":
+				_error(f.line, 1, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D to be touched." % [f.name, info.name])
+			else:
 				_handler(info, f, "Box3D.Touched" if sig == "body_entered" else "Box3D.Parted", "t", ["other"])
-			elif _signals.has(sig):
-				var names := []
-				for p in _signals[sig].params:
-					names.append(p.name)
-				_handler(info, f, "Godot.Signals." + sig, "e", names)
-		elif not f.name.begins_with("_"):
-			_helper(info, f)
+		elif _signals.has(sig):
+			var names := []
+			for p in _signals[sig].params:
+				names.append(p.name)
+			_handler(info, f, "Godot.Signals." + sig, "e", names)
+	elif not f.name.begins_with("_"):
+		_helper(info, f)
+	_file = file
 
 
 # A field's first value: a literal or a constructor of literals, or preload() of a scene
@@ -455,6 +535,7 @@ static func _comp_name(cls: String) -> String:
 func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> PurrLowerCtx:
 	var ctx := PurrLowerCtx.new(self, info, kind)
 	ctx.fname = f.name
+	ctx.fclass = f.get("cls", info.get("name", ""))
 	ctx.assigned = _assigned(f.body)
 	for p in f.params:
 		var t := _ctx_type(p.type)
@@ -484,6 +565,7 @@ static func _assigned(stmts: Array) -> Dictionary:
 
 
 func _emit_body(ctx: PurrLowerCtx, f: Dictionary, file: String, head: String, pre: Array) -> void:
+	file = _file if _file != "" else file   # an ancestor's file, for its function copied as a child's
 	_emit(head + "\n{", file, f.line)
 	for p in pre:
 		_emit("    " + p, file, f.line)
@@ -610,7 +692,7 @@ func _command(info: Dictionary, f: Dictionary) -> void:
 # A helper (a function whose name doesn't start with `_`): a Purr function, handed what it needs by its callers
 func _analyse_helpers(c: Dictionary) -> void:
 	var info: Dictionary = _classes[c.name]
-	for f in c.funcs:
+	for f in c.funcs + info.copies.values():
 		if not f.read or f.name.begins_with("_") or f.get("rpc", false):
 			continue
 		var quiet := errors.size()
@@ -797,6 +879,7 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 		for k in locks:
 			l.append("%s = true" % k)
 		out.append("Box3D.BodySettings { %s }" % ", ".join(l))
+	out.append(_filter_mark(body))
 	var shapes := _shapes(n)
 	if not shapes.is_empty():
 		out.append_array(shapes[0])   # the first shape of each kind is the body's own; _parts gives the rest
@@ -838,13 +921,85 @@ func _shapes(n: Dictionary) -> Array:
 			f.append("sensor = true")
 		var text := "Box3D.%s { %s }" % [s.kind, ", ".join(f)]
 		if kinds.has(s.kind):
-			extra.append([text])
+			extra.append([text, _filter_mark(body)])   # a part's shapes are on its layer too
 		else:
 			kinds[s.kind] = true
 			own.append(text)
 	if own.is_empty():
 		return []
 	return [own] + extra
+
+
+# Collision layers and masks. Godot's bodies meet where either one's mask has the other's layer (an Area3D, where its
+# mask has the other's); Box3D's shapes where each one's mask has the other's category. Each (layer, mask, area) the
+# build meets is a category bit of its own, and its mask the bits of those it meets by Godot's rule, so Box3D's test
+# says what Godot's does: worked out as the build ends, when every body is known (`_resolve_filters`), so a body's
+# components hold a mark till then. Bit 62 is a ray's: every mask has it and no category, so a ray's own mask decides
+# what it meets, as in Godot. Nothing is written where every body is on layer 1 with mask 1, as Godot's are at first.
+const RAY_BIT := 62
+
+
+func _filter_mark(body: Dictionary) -> String:
+	var key := "%d:%d:%d" % [body.get("layer", 1), body.get("mask", 1), 1 if body.get("type", "") == "Area" else 0]
+	if not _filters.has(key):
+		_filters[key] = _filters.size()
+	return "@@filter:%s@@" % key
+
+
+## A ray's QueryFilter where its mask is `mask` (Godot's layers), as a mark the build ends by replacing
+static func ray_mark(mask: int) -> String:
+	return ", @@ray:%d@@" % mask
+
+
+func _resolve_filters(s: String) -> String:
+	var keys := _filters.keys()
+	var active := false
+	for k in keys:
+		active = active or not k.begins_with("1:1:")
+	if keys.size() > RAY_BIT:
+		_error(0, 0, "PGD0084", "the game's bodies have %d different collision layers and masks (with an Area3D's apart), and the match tells %d apart: give bodies that meet the same things the same layer and mask." % [keys.size(), RAY_BIT])
+		return s
+	var layers := []
+	var masks := []
+	var areas := []
+	for k in keys:
+		var p: PackedStringArray = k.split(":")
+		layers.append(int(p[0]))
+		masks.append(int(p[1]))
+		areas.append(p[2] == "1")
+	for i in keys.size():
+		var met := 1 << RAY_BIT
+		for j in keys.size():
+			var meets := false
+			if areas[i] and areas[j]:
+				meets = false
+			elif areas[i]:
+				meets = (masks[i] & layers[j]) != 0
+			elif areas[j]:
+				meets = (masks[j] & layers[i]) != 0
+			else:
+				meets = (layers[i] & masks[j]) != 0 or (layers[j] & masks[i]) != 0
+			if meets:
+				met |= 1 << j
+		var text := (", Box3D.CollisionFilter { category = 0x%x, mask = 0x%x }" % [1 << i, met]) if active else ""
+		s = s.replace(", @@filter:%s@@" % keys[i], text)
+	# A ray: what its mask has of each body's layer; nothing to write where it has every body's
+	var re := RegEx.create_from_string(", @@ray:(-?\\d+)@@")
+	for m in re.search_all(s):
+		var ray := int(m.get_string(1))
+		var bits := 0
+		var all := true
+		for i in keys.size():
+			if (ray & layers[i]) != 0:
+				bits |= 1 << i
+			else:
+				all = false
+		# Where no body has a filter, a ray that meets layer 1 meets them all, as it does with none of its own
+		var text := ""
+		if active or (ray & 1) == 0:
+			text = ", Box3D.QueryFilter { category = 0x%x, mask = %s }" % [1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
+		s = s.replace(m.get_string(0), text)
+	return s
 
 
 ## The components of a node of `cls`, each of its chain's with the node's values of that class's fields: `Enemy { hp

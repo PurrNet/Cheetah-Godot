@@ -46,6 +46,9 @@ var info: Dictionary
 ## "system", "event", "command", "helper" (a Purr function), "const" (a field's first value)
 var kind := ""
 var fname := ""          # the function being lowered: what a bare `super(...)` calls the ancestor's of
+var fclass := ""         # the class that writes it (an ancestor's, for a function copied as a child's)
+var planning := false    # a quiet run that only finds the helpers a function calls (`called`)
+var called := {}         # the helpers called, by name
 var comp := ""
 var body_class := false
 var locals := {}
@@ -243,7 +246,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		var q := _query(v)
 		if not q.is_empty():
 			locals[s.name] = "RayQuery"
-			_queries[s.name] = {"exclude": q[2], "areas": false}
+			_queries[s.name] = {"exclude": q[2], "areas": false, "mask": q[3]}
 			out.append({"text": "%sfloat3 %s_from = %s;" % [pad, s.name, q[0]], "line": s.line})
 			out.append({"text": "%sfloat3 %s_to = %s;" % [pad, s.name, q[1]], "line": s.line})
 		return true
@@ -261,6 +264,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	var to := ""
 	var exclude := false
 	var areas := false
+	var mask := ALL_LAYERS
 	if _is_query(a):
 		var q := _query(a)
 		if q.is_empty():
@@ -268,11 +272,13 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		from = q[0]
 		to = q[1]
 		exclude = q[2]
+		mask = q[3]
 	elif a.k == "name" and _queries.has(a.id):
 		from = a.id + "_from"
 		to = a.id + "_to"
 		exclude = _queries[a.id].exclude
 		areas = _queries[a.id].areas
+		mask = _queries[a.id].mask
 	else:
 		err(a, "PGD0077", "a simulated ray's query is made here or in a local: `PhysicsRayQueryParameters3D.create(from, to)`.")
 		return true
@@ -284,6 +290,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		tail = ", body"
 	if areas:
 		tail = (tail if tail != "" else ", default") + ", true"
+	tail += PurrLower.ray_mark(mask)   # its QueryFilter, worked out when every body's layer is known
 	locals[s.name] = "Ray"
 	var line := {"text": "%sbool %s_found = physics.Raycast(%s, %s, out var %s%s);" % [pad, s.name, from, to, s.name, tail], "line": s.line}
 	_rays[s.name] = {"line": line, "read": false}
@@ -308,16 +315,52 @@ func _query(e: Dictionary) -> Array:
 	if from[1] != "Vector3" or to[1] != "Vector3":
 		err(e, "PGD0077", "a ray goes from one Vector3 to another: these are a %s and a %s." % [from[1], to[1]])
 		return []
-	if e.args.size() >= 3 and not (e.args[2].k == "num" and e.args[2].text in ["4294967295", "0xFFFFFFFF", "0xffffffff"]):
-		err(e.args[2], "PGD0078", "a ray's collision mask isn't lowered yet: a simulated ray hits every layer, so leave the mask out.")
-		return []
+	var mask := ALL_LAYERS
+	if e.args.size() >= 3:
+		mask = _mask(e.args[2])
+		if mask < 0:
+			return []
 	var exclude := false
 	if e.args.size() == 4:
 		var r := _exclude(e.args[3])
 		if r < 0:
 			return []
 		exclude = r == 1
-	return [from[0], to[0], exclude]
+	return [from[0], to[0], exclude, mask]
+
+
+const ALL_LAYERS := 0xFFFFFFFF   # a ray's mask where it has none: every layer, as Godot's is
+
+
+# A ray's collision mask: a number written there (`5`, `0b101`, `1 << 2 | 1`), which the build turns into its filter.
+# -1 where it isn't one, said
+func _mask(e: Dictionary) -> int:
+	var v := _const_int(e)
+	if v < 0:
+		err(e, "PGD0078", "a simulated ray's collision mask is a number written here (`4`, `0b101`, `1 << 2`): the build works out from it which bodies the ray meets.")
+	return v
+
+
+# An int made of literals and | & << + alone; -1 for anything else
+static func _const_int(e: Dictionary) -> int:
+	if e.k == "num" and not e.get("is_float", false):
+		var t: String = str(e.text).replace("_", "")
+		if t.begins_with("0x") or t.begins_with("0X"):
+			return t.substr(2).hex_to_int()
+		if t.begins_with("0b") or t.begins_with("0B"):
+			return t.substr(2).bin_to_int()
+		return int(t)
+	if e.k == "binary" and e.op in ["|", "&", "<<", "+"]:
+		var l := _const_int(e.l)
+		var r := _const_int(e.r)
+		if l < 0 or r < 0:
+			return -1
+		match e.op:
+			"|": return l | r
+			"&": return l & r
+			"<<": return l << r if r < 32 else -1
+			_: return l + r
+	return -1
 
 
 # `[self]` (1), `[]` (0), anything else said (-1)
@@ -350,8 +393,12 @@ func _query_assign(s: Dictionary) -> bool:
 		"collide_with_bodies":
 			if not (s.value.k == "bool" and s.value.value):
 				err(s.value, "PGD0078", "a simulated ray always hits bodies: leave `collide_with_bodies` as it is.")
+		"collision_mask":
+			var m := _mask(s.value)
+			if m >= 0:
+				q.mask = m
 		_:
-			err(t, "PGD0078", "a ray's `%s` isn't lowered yet: a simulated ray's query sets `exclude = [self]` and `collide_with_areas`." % t.name)
+			err(t, "PGD0078", "a ray's `%s` isn't lowered yet: a simulated ray's query sets `exclude = [self]`, `collide_with_areas` and `collision_mask`." % t.name)
 	return true
 
 
@@ -958,14 +1005,19 @@ func _own_call(e: Dictionary, name: String) -> Array:
 			if e.args.size() != 1:
 				return []
 			return ["%s.Add(Owner { player = %s })" % [me(), expr(e.args[0])[0]], "void"]
-	# Its own functions, then those it inherits, nearest first
+	# Its own functions, then those it inherits, nearest first; an ancestor's copied as a class's is that class's
 	var chain: Array = info.get("chain", [info.get("name", "")])
 	for i in range(chain.size() - 1, -1, -1):
 		var cls: String = chain[i]
 		if not lower._classes.has(cls):
 			continue
+		var copy: Dictionary = lower._classes[cls].copies.get(name, {})
+		if not copy.is_empty() and not copy.get("rpc", false) and not name.begins_with("_"):
+			called[name] = true
+			return _helper_call(e, copy, cls)
 		for f in lower._classes[cls].funcs:
 			if f.name == name and f.read and not name.begins_with("_") and not f.get("rpc", false):
+				called[name] = true
 				return _helper_call(e, f, cls)
 			if f.name == name and f.get("rpc", false):
 				err(e, "PGD0072", "`%s` is a command (@rpc): this machine's code sends it with Simulated.command(node, &\"%s\"); simulated code calls a helper." % [name, name])
@@ -977,13 +1029,16 @@ func _own_call(e: Dictionary, name: String) -> Array:
 # helper of that class (PurrLower.super_targets), called as an inherited helper is
 func _super_call(e: Dictionary, name: String) -> Array:
 	var chain: Array = info.get("chain", [])
-	for i in range(chain.size() - 2, -1, -1):
+	# Above the class that writes this function: a copy of Enemy's `_tick` as a Minion's calls Enemy's ancestor's
+	var from: int = chain.find(fclass) - 1 if chain.has(fclass) else chain.size() - 2
+	for i in range(from, -1, -1):
 		var cls: String = chain[i]
 		if not lower._classes.has(cls):
 			continue
 		for f in lower._classes[cls].funcs:
 			if f.name == name and f.read:
-				lower._want_super(cls, f)
+				if not planning:
+					lower._want_super(cls, f)
 				return _helper_call(e, f, cls)
 	err(e, "PGD0081", "`super` here calls `%s` of an ancestor of %s, and none of its ancestors has one: call a helper by its own name, or drop the `super` line." % [name, info.get("name", "this script")])
 	return ["", ""]

@@ -363,6 +363,9 @@ static func _body(node: Node) -> Dictionary:
 		b = {"type": "Area"}
 	else:
 		return {}
+	var co := node as CollisionObject3D
+	b["layer"] = co.collision_layer
+	b["mask"] = co.collision_mask
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
 	var shapes := []
 	for child in node.get_children():
