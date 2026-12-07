@@ -21,3 +21,8 @@ var mine := false
 ## after `destroyed` is emitted.
 signal spawned
 signal destroyed
+## This machine has the entity to show, or no longer: `shown` as it's made, and for one already in the match as this
+## machine joins (which hears no `spawned` of it); `hidden` as it goes without being destroyed (a spawn a correction
+## took back), where `destroyed` isn't heard. Set up what shows it here on `shown`, take it down on either.
+signal shown
+signal hidden

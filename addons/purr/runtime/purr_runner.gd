@@ -16,16 +16,28 @@ enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6,
 ## Where purr builds the game; empty for the project's (res://.godot/purr)
 @export var build_folder := ""
 ## The match goes on Godot's own UDP (PurrUdpNetwork): Open listens on a port, Join takes "<address>:<port>". Off:
-## Purr's own rooms and ports
-@export var godot_network := true
+## Purr's own rooms and ports, through its relay (PURR_RELAY, or Purr's own). Set from code, it's what the next match
+## opened or joined goes on
+@export var godot_network := true:
+	set(value):
+		godot_network = value
+		if simulation:
+			_supply()
 ## Where Godot's network listens and binds: "*" every address, "127.0.0.1" this machine alone
 @export var bind_address := "*":
 	set(value):
 		bind_address = value
-		if _network:
+		if _network is PurrUdpNetwork:
 			_network.bind_address = value
+## A MultiplayerPeer of the game's (ENet, WebRTC, Steam's) that carries the next match in place of either: made a
+## server before Open, a client of the host before Join, as Godot's own multiplayer takes one. Null: godot_network says
+var multiplayer_peer: MultiplayerPeer:
+	set(value):
+		multiplayer_peer = value
+		if simulation:
+			_supply()
 
-var _network: PurrUdpNetwork
+var _network: RefCounted   # PurrUdpNetwork or PurrPeerNetwork: before_frame, after_frame, close
 
 ## Each frame, after the packet was read
 signal frame_shown(packet: PurrPacket)
@@ -33,6 +45,19 @@ signal frame_shown(packet: PurrPacket)
 signal logged(kind: int, text: String)
 ## The game couldn't start: `error` says why and what to do
 signal failed(error: String)
+## While find_hosts listens: a match of this game opened on the LAN, and what to Join it by ("<address>:<port>")
+signal host_found(room: String)
+## ...and one not heard from for a few seconds: closed, or gone from the network
+signal host_gone(room: String)
+
+## The rooms find_hosts heard and still hears, each "<address>:<port>"
+var hosts_found: Array[String]:
+	get:
+		var rooms: Array[String] = []
+		rooms.assign(_finder.hosts.keys())
+		return rooms
+
+var _finder := PurrLanFinder.new()
 
 var simulation: Object
 var schema: PurrSchema
@@ -62,10 +87,44 @@ func _ready() -> void:
 		return
 	_folder = folder
 	Input.joy_connection_changed.connect(func(device: int, connected: bool) -> void: _pad_connection(device, connected))
-	if godot_network:
-		_network = PurrUdpNetwork.new()
-		_network.bind_address = bind_address
-		simulation.network_supply(true, PurrUdpNetwork.DATAGRAM)
+	_supply()
+
+
+# What carries the next match: the game's MultiplayerPeer, Godot's UDP (godot_network), or Purr's rooms
+func _supply() -> void:
+	if multiplayer_peer != null:
+		if not (_network is PurrPeerNetwork and _network.peer == multiplayer_peer):
+			_network = PurrPeerNetwork.new(multiplayer_peer)
+			simulation.network_supply(true, PurrUdpNetwork.DATAGRAM)
+	elif godot_network:
+		if not _network is PurrUdpNetwork:
+			_network = PurrUdpNetwork.new()
+			_network.bind_address = bind_address
+			_network.game = _game_name()
+			simulation.network_supply(true, PurrUdpNetwork.DATAGRAM)
+	elif _network != null:
+		_network = null
+		simulation.network_supply(false, 0)
+
+
+## Listens for matches of this game opened on the LAN on Godot's UDP (each host says its room once a second):
+## host_found and host_gone say what's heard, hosts_found what is now. At bind_address, as a hosted match listens.
+## False, with the error pushed, when the port can't be listened on; find_hosts(false) stops.
+func find_hosts(listen := true) -> bool:
+	if not listen:
+		_finder.stop()
+		return true
+	var why := _finder.start(bind_address, _game_name())
+	if why != "":
+		push_error(why)
+		return false
+	return true
+
+
+# What a host announces its game as, and what a finder hears only: the project's name
+func _game_name() -> String:
+	var name: String = ProjectSettings.get_setting("application/config/name", "")
+	return name if name != "" else "purr"
 
 
 var _folder := ""
@@ -93,7 +152,10 @@ var _nodes: Array = []
 var _classes: Array[String] = []
 ## Each one's parent among them (a simulated node nested under another), or -1
 var _parents: Array[int] = []
-## The scenes simulated code instantiates, by GodotScene.scene: {path, class, packed}
+## Each one's place in _nodes, by its GodotSource.node (a number the build gives its path)
+var _index := {}
+## The scenes simulated code instantiates, by GodotScene.scene: {path, class, packed, parts (the nodes under its root
+## the match has, by GodotPart.node: {path, class, parent})}
 var _scenes: Array = []
 ## Every entity's node this frame and the last, by "<birth>:<lineage>"
 var _by_entity := {}
@@ -119,14 +181,20 @@ func _find_nodes(folder: String) -> void:
 		push_warning("Purr: the game was built from %s, the project's main scene, and this is %s: only the main scene's simulated nodes are the match's, so this scene's won't move. Run the main scene, or make this one the main scene and build again." % [built, scene.scene_file_path])
 		return
 	_scene_root = scene
+	_nodes.clear()
+	_classes.clear()
+	_parents.clear()
+	_index.clear()
+	_scenes.clear()
 	for n in data.get("nodes", []):
+		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
 		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
+		_keep_scale(node, n)
 		if node == null:
 			push_warning("Purr: the build had a simulated node at %s, and this scene has none there: build the game again after changing the scene." % n.path)
 		elif node is RigidBody3D:
 			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
-			(node as RigidBody3D).freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
-			(node as RigidBody3D).freeze = true
+			_freeze(node as RigidBody3D)
 		_nodes.append(node)
 		_classes.append(n["class"])
 		_parents.append(int(n.get("parent", -1)))
@@ -134,7 +202,7 @@ func _find_nodes(folder: String) -> void:
 		var packed := load(s.path) as PackedScene if ResourceLoader.exists(s.path) else null
 		if packed == null:
 			push_error("Purr: the build instantiates %s, and it can't be loaded: build the game again after moving or renaming a scene." % s.path)
-		_scenes.append({"path": s.path, "class": s["class"], "packed": packed})
+		_scenes.append({"path": s.path, "class": s["class"], "packed": packed, "parts": s.get("parts", [])})
 
 
 # Each entity's node as the match has it: its place, its fields, hidden (a node of the main scene) or freed (one
@@ -151,49 +219,50 @@ func _show(p: PurrPacket) -> void:
 	var shown := {}
 	var fields_of := []
 	var nested := {}   # GodotSource.node: [node, its Transform, its parent's GodotSource.node]
+	var parted := []   # the entities of nodes under a scene's root (GodotPart), found once the roots are
+	var made_of := {}  # an instantiated root's key: its GodotScene.scene
+	var placed := []   # [GodotPart.node, node, its Transform, its parent's node] of a part placed under its parent's
 	for e in p.entities:
 		var node: Node = null
 		var cls := ""
 		var key := "%d:%d" % [e.birth, e.lineage]
 		var source = e.components.get("GodotSource")
 		var made = e.components.get("GodotScene")
-		if source != null and source.node >= 0 and source.node < _nodes.size():
-			node = _nodes[source.node]
-			cls = _classes[source.node]
+		if e.components.get("GodotPart") != null:
+			parted.append(e)
+			continue
+		if source != null and _index.has(source.node):
+			node = _nodes[_index[source.node]]
+			cls = _classes[_index[source.node]]
 		elif made != null and made.scene >= 0 and made.scene < _scenes.size():
 			cls = _scenes[made.scene]["class"]
+			made_of[key] = made.scene
 			node = _by_entity.get(key)
 			if node == null and _scenes[made.scene].packed != null and _scene_root != null:
 				node = _scenes[made.scene].packed.instantiate()
+				_freeze_bodies(node)
 				_scene_root.add_child(node)
-		if node == null:
+		_show_entity(e, node, cls, key, me, shown, fields_of, nested, placed)
+	for e in parted:
+		var part = e.components.GodotPart
+		var root_key := "%d:%d" % [part.root.birth, part.root.lineage]
+		var root: Node = shown.get(root_key)
+		var parts: Array = _scenes[made_of[root_key]].get("parts", []) if made_of.has(root_key) else []
+		if root == null or part.node < 0 or part.node >= parts.size():
 			continue
-		shown[key] = node
-		var body = e.components.get("Box3D.Body")
-		var t = e.components.get("Transform")
-		if body != null and node is Node3D:
-			# The node keeps its own scale: the match's shapes have it already
-			var scale := (node as Node3D).global_transform.basis.get_scale()
-			(node as Node3D).global_transform = Transform3D(Basis(body.rotation) * Basis.from_scale(scale), body.position)
-		elif t != null and node is Node3D:
-			var local := Transform3D(Basis(t.localRotation) * Basis.from_scale(t.localScale), t.localPosition)
-			var up: int = _parents[source.node] if source != null and source.node < _parents.size() else -1
-			if up >= 0:
-				nested[source.node] = [node, local, up]   # placed under its parent's node once that is placed
-			else:
-				(node as Node3D).global_transform = local
-		if "entity" in node:
-			node.entity = {"birth": e.birth, "lineage": e.lineage}
-			node.alive = true
-			var owner_of = e.components.get("Owner")
-			node.mine = owner_of != null and owner_of.player == me
-		if node is Node3D:
-			node.visible = true
-		# Its class's component, and each ancestor's (`extends Enemy`: an Enemy's fields are on the Enemy component)
-		for c in _chain_of(node, cls):
-			var fields = e.components.get(c)
-			if fields != null:
-				fields_of.append([node, fields])
+		var at: Dictionary = parts[part.node]
+		var up: int = int(at.get("parent", -1))
+		var parent: Node = root if up < 0 or up >= parts.size() else root.get_node_or_null(NodePath(parts[up].path))
+		var node := root.get_node_or_null(NodePath(at.path))
+		if node != null and not node.has_meta(&"purr_scale"):
+			_keep_scale(node, at)
+		_show_entity(e, node, at["class"], "%d:%d" % [e.birth, e.lineage], me, shown, fields_of, nested, placed,
+			[part.node, parent])
+	# A part's place under its parent's node, parents first (the build numbers them first)
+	placed.sort_custom(func(a, b): return a[0] < b[0])
+	for n in placed:
+		if n[3] is Node3D and n[1] is Node3D:
+			(n[1] as Node3D).global_transform = (n[3] as Node3D).global_transform * (n[2] as Transform3D)
 	# A nested node's place is its Transform under its parent's, parents first (the build numbers them first)
 	var order := nested.keys()
 	order.sort()
@@ -220,11 +289,71 @@ func _show(p: PurrPacket) -> void:
 	_by_entity = shown
 
 
+# The RigidBody3Ds of a scene instantiated for the match: the match moves them, not Godot's physics
+func _freeze_bodies(node: Node) -> void:
+	if node is RigidBody3D:
+		_freeze(node as RigidBody3D)
+	for child in node.get_children():
+		_freeze_bodies(child)
+
+
+# A RigidBody3D the match moves
+func _freeze(body: RigidBody3D) -> void:
+	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	body.freeze = true
+
+
+# A body's scale as the scene has it (godot.json's `scale`), which the node is placed with: Godot's physics writes a
+# RigidBody3D's transform back with no scale now and then, so the node's own can't be read back
+static func _keep_scale(node: Node, entry: Dictionary) -> void:
+	var s: Array = entry.get("scale", [])
+	if node != null and s.size() == 3:
+		node.set_meta(&"purr_scale", Vector3(s[0], s[1], s[2]))
+
+
+# One entity's node as the match has it this tick: its place, alive and whose, and its fields for later; `part` is
+# [GodotPart.node, its parent's node] for a node under a scene's root
+func _show_entity(e, node: Node, cls: String, key: String, me: int, shown: Dictionary, fields_of: Array,
+		nested: Dictionary, placed: Array, part: Array = []) -> void:
+	if node == null:
+		return
+	shown[key] = node
+	var body = e.components.get("Box3D.Body")
+	var t = e.components.get("Transform")
+	var source = e.components.get("GodotSource")
+	if body != null and node is Node3D:
+		# The node keeps its own scale: the match's shapes have it already
+		var scale: Vector3 = node.get_meta(&"purr_scale") if node.has_meta(&"purr_scale") else (node as Node3D).global_transform.basis.get_scale()
+		(node as Node3D).global_transform = Transform3D(Basis(body.rotation) * Basis.from_scale(scale), body.position)
+	elif t != null and node is Node3D:
+		var local := Transform3D(Basis(t.localRotation) * Basis.from_scale(t.localScale), t.localPosition)
+		var at: int = _index.get(source.node, -1) if source != null else -1
+		var up: int = _parents[at] if at >= 0 else -1
+		if not part.is_empty():
+			placed.append([part[0], node, local, part[1]])   # under its parent's node, once that is placed
+		elif up >= 0:
+			nested[at] = [node, local, up]   # placed under its parent's node once that is placed
+		else:
+			(node as Node3D).global_transform = local
+	if "entity" in node:
+		node.entity = {"birth": e.birth, "lineage": e.lineage}
+		node.alive = true
+		var owner_of = e.components.get("Owner")
+		node.mine = owner_of != null and owner_of.player == me
+	if node is Node3D:
+		node.visible = true
+	# Its class's component, and each ancestor's (`extends Enemy`: an Enemy's fields are on the Enemy component)
+	for c in _chain_of(node, cls):
+		var fields = e.components.get(c)
+		if fields != null:
+			fields_of.append([node, fields])
+
+
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
 const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
-const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed"}   # the simulated bases'
+const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 var _refused := {}   # "<node id>:<signal>" said once: connected to the match's own handler
 
 
@@ -389,6 +518,12 @@ func _fail(why: String) -> void:
 
 
 func _process(delta: float) -> void:
+	if _finder.listening():
+		var heard := _finder.poll()
+		for room: String in heard[0]:
+			host_found.emit(room)
+		for room: String in heard[1]:
+			host_gone.emit(room)
 	if simulation == null or not simulation.is_running():
 		return
 	var viewport := get_viewport()
@@ -490,6 +625,7 @@ func _notification(what: int) -> void:
 		if simulation != null:
 			simulation.background(what == NOTIFICATION_APPLICATION_PAUSED)
 	elif what == NOTIFICATION_PREDELETE:
+		_finder.stop()
 		if _network:
 			_network.close()
 		if simulation != null:
@@ -514,10 +650,14 @@ func _drain_log() -> void:
 			Log.GAME: print(text)
 			Log.PROBLEM: push_error("Purr: " + text)
 			Log.NOTICE: push_warning("Purr: " + text)
-			_: print("Purr: " + text)
+			_: pass   # a reload, or a match started over by one: nothing to fix, so nothing said
 		if kind == Log.RELOADED or kind == Log.STARTED_OVER:
 			# A newer build swapped in while the game runs (a save in the editor builds it): its types may be laid out anew
 			var again := PurrSchema.parse(simulation.schema())
 			if again != null:
 				schema = again
+			# ...and its list of the main scene's nodes, which a save of the scene changes (Godot_Refill spawns the nodes
+			# added, and destroys those removed)
+			if _scene_root != null:
+				_find_nodes(game_folder())
 		logged.emit(kind, text)

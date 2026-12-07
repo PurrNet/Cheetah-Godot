@@ -8,8 +8,20 @@ var _summary: Label
 var _list: Tree
 
 
+var _note: Label
+
+
+## A line above the rest, for what is on its way (the addon's purr being fetched); "" hides it
+func show_note(text: String) -> void:
+	_note.text = text
+	_note.visible = text != ""
+
+
 func _init() -> void:
 	custom_minimum_size = Vector2(0, 160)
+	_note = Label.new()
+	_note.visible = false
+	add_child(_note)
 	_summary = Label.new()
 	_summary.text = "Purr: the game is built before Play, and checked as a simulated script is saved."
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

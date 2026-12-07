@@ -31,12 +31,48 @@ func _enter_tree() -> void:
 	EditorInterface.get_script_editor().editor_script_changed.connect(_highlight)
 	_export = PurrExport.new()
 	add_export_plugin(_export)
+	# A released addon's own purr, fetched the first time it's needed on this machine, without asking
+	PurrToolchain.the().begin()
+	set_process(true)
 
 
 var _export: PurrExport
+var _play_when_fetched := false
+var _last_waiting := false
+var _watching := false   # a fetch of the addon's purr seen going on, whose end is answered
+var _fetching_shown := -1.0
+
+
+# The addon's own purr on its way: the panel says how far, and a Play pressed meanwhile plays once it's here
+func _process(_delta: float) -> void:
+	var own := PurrToolchain.the()
+	match own.phase:
+		PurrToolchain.Phase.FETCHING:
+			_watching = true
+			var now := snappedf(own.progress(), 0.01)
+			if now != _fetching_shown and _dock:
+				_fetching_shown = now
+				_dock.show_note("Purr: fetching purr %s, which builds the game (%d%%)%s" % [own.version, int(now * 100.0),
+					": the game plays when it's here" if _play_when_fetched else ""])
+		PurrToolchain.Phase.READY, PurrToolchain.Phase.FAILED:
+			if not _watching:
+				return
+			_watching = false
+			_fetching_shown = -1.0
+			_dock.show_note("")
+			if own.phase == PurrToolchain.Phase.FAILED:
+				_play_when_fetched = false
+				_run(false)   # says the fetch's failure, in the panel and as a toast
+			elif _play_when_fetched:
+				_play_when_fetched = false
+				if _run(true):
+					EditorInterface.play_main_scene()
+			else:
+				_run(false)
 
 
 func _exit_tree() -> void:
+	PurrToolchain.the().stop()
 	resource_saved.disconnect(_saved)
 	ProjectSettings.settings_changed.disconnect(_settings_changed)
 	EditorInterface.get_script_editor().editor_script_changed.disconnect(_highlight)
@@ -58,11 +94,18 @@ func _disable_plugin() -> void:
 
 ## Before Play: the game is built, or Play doesn't start and the dock says why
 func _build() -> bool:
-	return _run(true)
+	_play_when_fetched = false
+	var ok := _run(true)
+	# The addon's own purr on its way: no error; the main scene plays when it's here (Provisional: Godot doesn't say
+	# which Play was pressed)
+	_play_when_fetched = not ok and _last_waiting
+	return ok
 
 
+# Project > Tools > Purr: Build, pressed: its answer is a line (a Play's build says nothing when it works)
 func _build_now() -> void:
-	_run(true)
+	if _run(true):
+		print("Purr: built the game")
 
 
 func _check_now() -> void:
@@ -133,6 +176,12 @@ func _run(full: bool) -> bool:
 	var build := PurrBuild.new()
 	var ok := build.run(full)
 	_checking = false
+	_last_waiting = build.waiting
+	if build.waiting:
+		_fetching_shown = -1.0   # the panel's line of how far the fetch is, written again at once
+		_watching = true
+		make_bottom_panel_item_visible(_dock)
+		return false
 	_dock.show_result(build, full)
 	_diagnostics = build.diagnostics
 	_highlight()
@@ -146,6 +195,4 @@ func _run(full: bool) -> bool:
 		EditorInterface.get_editor_toaster().push_toast("Purr: %d problem%s: %s" % [errors, "" if errors == 1 else "s", first.message],
 			EditorToaster.SEVERITY_ERROR)
 		make_bottom_panel_item_visible(_dock)
-	elif full:
-		print("Purr: built the game")
 	return ok

@@ -19,6 +19,7 @@ class Needs:
 	var physics := false # Box3D's world, read: a raycast
 	var queries := {}    # class: whether its rows' fields are read
 	var me := false      # the entity itself (a helper's argument)
+	var layers := 0      # its collision layer and mask (GodotLayers): 1 read, 2 set (and its CollisionFilter with them)
 
 	func merge(o: Needs) -> bool:
 		var before := key()
@@ -33,10 +34,11 @@ class Needs:
 		for q in o.queries:
 			queries[q] = queries.get(q, false) or o.queries[q]
 		me = me or o.me
+		layers = maxi(layers, o.layers)
 		return key() != before
 
 	func key() -> String:
-		return "%d%s%d%s%s%d%s%s%s" % [comp, parents, xf, time, devices, world, physics, queries, me]
+		return "%d%s%d%s%s%d%s%s%s%d" % [comp, parents, xf, time, devices, world, physics, queries, me, layers]
 
 
 const TYPES := PurrLower.TYPES
@@ -123,7 +125,7 @@ func block(stmts: Array, depth: int) -> Array:
 			"pass":
 				pass
 			"var":
-				if _ray_var(s, pad, out):
+				if _ray_var(s, pad, out) or _shape_var(s, pad, out, stmts.slice(i + 1)):
 					continue
 				var r := expr(s.value) if s.value != null else ["", ""]
 				var type: String = s.type
@@ -139,7 +141,7 @@ func block(stmts: Array, depth: int) -> Array:
 				var purr: String = TYPES.get(t, "Entity" if t.begins_with("Entity") else t)
 				out.append({"text": "%s%s%s %s%s;" % [pad, "mut " if assigned.has(s.name) else "", purr, s.name, (" = " + r[0]) if r[0] != "" else ""], "line": s.line})
 			"assign":
-				if _query_assign(s):
+				if _query_assign(s) or _shape_assign(s, pad, out) or _layer_assign(s, pad, out):
 					continue
 				var spawned := _spawn_assign(s, pad, out)
 				if spawned:
@@ -152,7 +154,7 @@ func block(stmts: Array, depth: int) -> Array:
 					continue
 				out.append({"text": "%s%s %s %s;" % [pad, t[0], s.op, v[0]], "line": s.line})
 			"expr":
-				if _spawn_call(s, pad, out):
+				if _spawn_call(s, pad, out) or _layer_call(s, pad, out):
 					continue
 				var r := expr(s.e)
 				if r[0] != "":
@@ -197,6 +199,13 @@ func block(stmts: Array, depth: int) -> Array:
 					out.append({"text": "%sfor (mut int %s = %s; %s < %s; %s++)" % [pad, s.name, from, s.name, to, s.name], "line": s.line})
 				else:
 					var r := expr(it)
+					if it.k == "name" and locals.get(it.id, "") == "ShapeHits":
+						locals[s.name] = "ShapeHit"
+						out.append({"text": "%sforeach (var %s in %s)" % [pad, s.name, it.id], "line": s.line})
+						out.append({"text": pad + "{", "line": s.line})
+						out.append_array(block(s.body, depth + 1))
+						out.append({"text": pad + "}", "line": s.line})
+						continue
 					if not r[1].begins_with("Query:"):
 						if r[1] != "":
 							err(s, "PGD0009", "a simulated `for` counts, `for i in range(n):`, or goes through nodes: `for enemy: Enemy in Simulated.find_all(Enemy):`. A loop over an array waits on the match's lists.")
@@ -246,7 +255,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		var q := _query(v)
 		if not q.is_empty():
 			locals[s.name] = "RayQuery"
-			_queries[s.name] = {"exclude": q[2], "areas": false, "mask": q[3]}
+			_queries[s.name] = {"exclude": q[2], "areas": false, "mask": q[3], "inside": false}
 			out.append({"text": "%sfloat3 %s_from = %s;" % [pad, s.name, q[0]], "line": s.line})
 			out.append({"text": "%sfloat3 %s_to = %s;" % [pad, s.name, q[1]], "line": s.line})
 		return true
@@ -264,6 +273,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	var to := ""
 	var exclude := false
 	var areas := false
+	var inside := false
 	var mask := ALL_LAYERS
 	if _is_query(a):
 		var q := _query(a)
@@ -279,6 +289,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		exclude = _queries[a.id].exclude
 		areas = _queries[a.id].areas
 		mask = _queries[a.id].mask
+		inside = _queries[a.id].inside
 	else:
 		err(a, "PGD0077", "a simulated ray's query is made here or in a local: `PhysicsRayQueryParameters3D.create(from, to)`.")
 		return true
@@ -288,11 +299,17 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	if exclude and body_class:
 		needs.xf = maxi(needs.xf, 1)
 		tail = ", body"
-	if areas:
-		tail = (tail if tail != "" else ", default") + ", true"
-	tail += PurrLower.ray_mark(mask)   # its QueryFilter, worked out when every body's layer is known
+	var line := {}
 	locals[s.name] = "Ray"
-	var line := {"text": "%sbool %s_found = physics.Raycast(%s, %s, out var %s%s);" % [pad, s.name, from, to, s.name, tail], "line": s.line}
+	if inside:
+		# hit_from_inside: a point cast that meets what it starts in, there, with no normal (Godot's is zero too)
+		tail = (tail if tail != "" else ", default") + (", true" if areas else ", false") + ", true" + PurrLower.ray_mark(mask)
+		line = {"text": "%sbool %s_found = physics.Cast(Box3D.Sphere { radius = 0.0 }, %s, quaternion.identity, %s, out var %s%s);" % [pad, s.name, from, to, s.name, tail], "line": s.line}
+	else:
+		if areas:
+			tail = (tail if tail != "" else ", default") + ", true"
+		tail += PurrLower.ray_mark(mask)   # its QueryFilter, worked out when every body's layer is known
+		line = {"text": "%sbool %s_found = physics.Raycast(%s, %s, out var %s%s);" % [pad, s.name, from, to, s.name, tail], "line": s.line}
 	_rays[s.name] = {"line": line, "read": false}
 	out.append(line)
 	return true
@@ -397,8 +414,17 @@ func _query_assign(s: Dictionary) -> bool:
 			var m := _mask(s.value)
 			if m >= 0:
 				q.mask = m
+		"hit_from_inside":
+			if s.value.k == "bool":
+				q.inside = s.value.value
+			else:
+				err(s.value, "PGD0078", "`hit_from_inside` is set to true or false here, as written.")
+		"hit_back_faces":
+			# Godot's default; a concave shape's or a height map's faces are met from either side in the match
+			if not (s.value.k == "bool" and s.value.value):
+				err(s.value, "PGD0078", "a simulated ray meets a concave shape's and a height map's faces from both sides: leave `hit_back_faces` true, as it is.")
 		_:
-			err(t, "PGD0078", "a ray's `%s` isn't lowered yet: a simulated ray's query sets `exclude = [self]`, `collide_with_areas` and `collision_mask`." % t.name)
+			err(t, "PGD0078", "a ray's `%s` isn't lowered yet: a simulated ray's query sets `exclude = [self]`, `collide_with_areas`, `collision_mask`, `hit_from_inside` and `hit_back_faces`." % t.name)
 	return true
 
 
@@ -410,6 +436,259 @@ func _ray_field(e: Dictionary, hit: String, name: String) -> Array:
 	if _rays.has(hit):
 		_rays[hit].read = true
 	return ["%s.%s" % [hit, RAY_FIELDS[name][0]], RAY_FIELDS[name][1]]
+
+
+# ---------------------------------------------------------------------------
+# Shape queries: Godot's PhysicsShapeQueryParameters3D, as Box3D's Physics.Overlap and Physics.Cast
+#
+#     var ball := SphereShape3D.new()            mut float ball_radius = 0.5;
+#     ball.radius = 2.0                          ball_radius = 2.0;
+#     var q := PhysicsShapeQueryParameters3D.new()   (nothing: what it's set to is read where it's used)
+#     q.shape = ball; q.transform = global_transform; q.motion = v; q.collision_mask = 4; q.exclude = [self]
+#     var near := space.intersect_shape(q)       bool near_any = physics.Overlap(Box3D.Sphere { radius = ball_radius }, ...,
+#                                                    out mut var near ...); near.Remove(this);
+#     for r in near: r.collider                  foreach (var r in near) ... r
+#     var f := space.cast_motion(q); f[0]        bool f_hit = physics.Cast(..., at + motion, out var f_cast, body, ...);
+#                                                float f_fraction = f_hit ? f_cast.fraction : 1.0; f_fraction
+
+const SHAPE_FIELDS := {"Sphere": {"radius": ["0.5", "float"]}, "Box": {"size": ["float3(1.0, 1.0, 1.0)", "Vector3"]},
+	"Capsule": {"radius": ["0.5", "float"], "height": ["2.0", "float"]}}
+var _shape_queries := {}   # a PhysicsShapeQueryParameters3D local: {shape, at, rot, motion, mask, exclude, areas}
+
+
+# Whether `name.<attr>` is set anywhere in these statements (or what's under them)
+static func _sets_attr(node, name: String, attr: String) -> bool:
+	if node is Array:
+		for n in node:
+			if _sets_attr(n, name, attr):
+				return true
+	elif node is Dictionary:
+		var t = node.get("target")
+		if node.get("k", "") == "assign" and t is Dictionary and t.get("k", "") == "attr" and t.name == attr \
+				and t.obj.get("k", "") == "name" and t.obj.id == name:
+			return true
+		for v in node.values():
+			if (v is Array or v is Dictionary) and _sets_attr(v, name, attr):
+				return true
+	return false
+
+
+# `SphereShape3D.new()`, `BoxShape3D.new()`, `CapsuleShape3D.new()`: the kind, or ""
+static func _shape_kind(e) -> String:
+	if not (e is Dictionary and e.get("k", "") == "call" and e.callee.k == "attr" and e.callee.name == "new" and e.callee.obj.k == "name"):
+		return ""
+	return {"SphereShape3D": "Sphere", "BoxShape3D": "Box", "CapsuleShape3D": "Capsule"}.get(e.callee.obj.id, "")
+
+
+# A shape's components as Box3D has them, of a shape local or one made in place
+func _shape_value(kind: String, local: String) -> String:
+	var f := PackedStringArray()
+	for field in SHAPE_FIELDS[kind]:
+		f.append("%s = %s" % [field, ("%s_%s" % [local, field]) if local != "" else SHAPE_FIELDS[kind][field][0]])
+	return "Box3D.%s { %s }" % [kind, ", ".join(f)]
+
+
+func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
+	var v = s.value
+	if v == null:
+		return false
+	var kind := _shape_kind(v)
+	if kind != "":
+		locals[s.name] = "Shape:" + kind
+		for field in SHAPE_FIELDS[kind]:
+			var d: Array = SHAPE_FIELDS[kind][field]
+			out.append({"text": "%s%s%s %s_%s = %s;" % [pad, "mut " if _sets_attr(rest, s.name, field) else "", TYPES[d[1]], s.name, field, d[0]], "line": s.line})
+		return true
+	if v.k == "call" and v.callee.k == "attr" and v.callee.name == "new" and v.callee.obj.k == "name" and v.callee.obj.id == "PhysicsShapeQueryParameters3D":
+		locals[s.name] = "ShapeQuery"
+		_shape_queries[s.name] = {"shape": "", "at": "float3(0.0, 0.0, 0.0)", "rot": "quaternion.identity", "motion": "",
+			"mask": ALL_LAYERS, "exclude": false, "areas": false}
+		return true
+	if not (v.k == "call" and v.callee.k == "attr" and v.callee.name in ["intersect_shape", "cast_motion"]):
+		return false
+	var space: Dictionary = v.callee.obj
+	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space")):
+		err(v, "PGD0089", "a simulated shape query is made on the world's space state: `get_world_3d().direct_space_state.%s(query)`." % v.callee.name)
+		return true
+	if v.args.is_empty() or v.args[0].k != "name" or not _shape_queries.has(v.args[0].id):
+		err(v, "PGD0089", "`%s` takes a query made in a local: `var query := PhysicsShapeQueryParameters3D.new()`, its shape and transform set." % v.callee.name)
+		return true
+	var q: Dictionary = _shape_queries[v.args[0].id]
+	if q.shape == "":
+		err(v, "PGD0089", "`%s`'s shape isn't set: `%s.shape = SphereShape3D.new()` (a box, sphere or capsule, set in this function)." % [v.args[0].id, v.args[0].id])
+		return true
+	needs.physics = true
+	lower.physics = true
+	var ignore := "default"
+	if q.exclude and body_class:
+		needs.xf = maxi(needs.xf, 1)
+		ignore = "body"
+	if v.callee.name == "intersect_shape":
+		# Every body the shape overlaps or touches, this one passed by where it's excluded (Provisional: max_results isn't
+		# applied, every body is there)
+		locals[s.name] = "ShapeHits"
+		out.append({"text": "%sphysics.Overlap(%s, %s, %s, out mut var %s, %s%s);" % [pad, q.shape, q.at, q.rot, s.name,
+			"true" if q.areas else "false", PurrLower.ray_mark(q.mask)], "line": s.line})
+		if q.exclude:
+			out.append({"text": "%s%s.Remove(%s);" % [pad, s.name, me()], "line": s.line})
+		return true
+	if q.motion == "":
+		err(v, "PGD0089", "`cast_motion` moves the shape by the query's `motion`: set `%s.motion` first." % v.args[0].id)
+		return true
+	# [safe, unsafe]: how far it moves before it meets something, 1 for all the way (Provisional: one fraction for both)
+	locals[s.name] = "Motion"
+	out.append({"text": "%sbool %s_hit = physics.Cast(%s, %s, %s, %s + %s, out var %s_cast, %s, %s, true%s);" % [pad, s.name,
+		q.shape, q.at, q.rot, q.at, q.motion, s.name, ignore, "true" if q.areas else "false", PurrLower.ray_mark(q.mask)], "line": s.line})
+	out.append({"text": "%sfloat %s_fraction = %s_hit ? %s_cast.fraction : 1.0;" % [pad, s.name, s.name, s.name], "line": s.line})
+	return true
+
+
+# `ball.radius = 2.0` of a shape local; `query.shape = ball`, `.transform`, `.motion`, `.collision_mask`, `.exclude`,
+# `.collide_with_areas` of a shape query
+func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
+	var t: Dictionary = s.target
+	if t.k != "attr" or t.obj.k != "name":
+		return false
+	var local: String = locals.get(t.obj.id, "")
+	if local.begins_with("Shape:"):
+		var kind := local.substr(6)
+		if not SHAPE_FIELDS[kind].has(t.name):
+			err(t, "PGD0089", "a %sShape3D in simulated code has %s: `%s` isn't lowered yet." % [kind, ", ".join(SHAPE_FIELDS[kind].keys()), t.name])
+			return true
+		var v := expr(s.value)
+		if v[0] != "":
+			out.append({"text": "%s%s_%s %s %s;" % [pad, t.obj.id, t.name, s.op, v[0]], "line": s.line})
+		return true
+	if not _shape_queries.has(t.obj.id):
+		return false
+	var q: Dictionary = _shape_queries[t.obj.id]
+	match t.name:
+		"shape":
+			var kind := _shape_kind(s.value)
+			if kind != "":
+				q.shape = _shape_value(kind, "")
+			elif s.value.k == "name" and str(locals.get(s.value.id, "")).begins_with("Shape:"):
+				q.shape = _shape_value(locals[s.value.id].substr(6), s.value.id)
+			else:
+				err(s.value, "PGD0089", "a simulated shape query's shape is a BoxShape3D, SphereShape3D or CapsuleShape3D made in this function: `var ball := SphereShape3D.new()`.")
+		"transform":
+			var v = s.value
+			if v.k == "name" and v.id == "global_transform":
+				q.at = expr({"k": "name", "id": "global_position", "line": v.line, "col": v.col})[0]
+				q.rot = expr({"k": "name", "id": "quaternion", "line": v.line, "col": v.col})[0]
+			elif v.k == "call" and v.callee.k == "name" and v.callee.id == "Transform3D" and v.args.size() == 2:
+				var basis: Dictionary = v.args[0]
+				var made: bool = basis.k == "call" and basis.callee.k == "name" and basis.callee.id == "Basis"
+				if (made and basis.args.is_empty()) or (basis.k == "attr" and basis.obj.k == "name" and basis.obj.id == "Basis" and basis.name == "IDENTITY"):
+					q.rot = "quaternion.identity"
+				elif made and basis.args.size() == 1 and expr(basis.args[0])[1] == "Quaternion":
+					q.rot = expr(basis.args[0])[0]
+				else:
+					err(basis, "PGD0089", "a simulated shape query is turned by `Basis()` or `Basis(quaternion)`.")
+					return true
+				var at := expr(v.args[1])
+				if at[1] != "Vector3":
+					err(v.args[1], "PGD0089", "a shape query's transform is at a Vector3.")
+					return true
+				q.at = at[0]
+			else:
+				err(v, "PGD0089", "a simulated shape query is put at `global_transform`, or `Transform3D(Basis(), position)`.")
+		"motion":
+			var m := expr(s.value)
+			if m[1] != "Vector3":
+				err(s.value, "PGD0089", "a shape query's motion is a Vector3.")
+			else:
+				q.motion = m[0]
+		"collision_mask":
+			var m := _mask(s.value)
+			if m >= 0:
+				q.mask = m
+		"exclude":
+			var r := _exclude(s.value)
+			if r >= 0:
+				q.exclude = r == 1
+		"collide_with_areas":
+			if s.value.k == "bool":
+				q.areas = s.value.value
+			else:
+				err(s.value, "PGD0089", "`collide_with_areas` is set to true or false here, as written.")
+		"collide_with_bodies":
+			if not (s.value.k == "bool" and s.value.value):
+				err(s.value, "PGD0089", "a simulated shape query always meets bodies: leave `collide_with_bodies` as it is.")
+		_:
+			err(t, "PGD0089", "a shape query's `%s` isn't lowered yet: a simulated one sets `shape`, `transform`, `motion`, `collision_mask`, `exclude = [self]` and `collide_with_areas`." % t.name)
+	return true
+
+
+# ---------------------------------------------------------------------------
+# A body's collision layer and mask, set from code: Godot's values kept in GodotLayers, its CollisionFilter set from
+# them by Godot.Filter, a lookup of every (layer, mask) the build finds code can reach from the scenes' bodies'
+#
+#     collision_layer = 4                   layers.layer = 4; filter = Godot.Filter(layers.layer, layers.mask, false);
+#     set_collision_mask_value(3, false)    layers.mask = layers.mask & ~0x4; filter = Godot.Filter(...);
+#     if get_collision_layer_value(2):      if ((layers.layer & 0x2) != 0)
+
+const LAYER_FIELDS := {"collision_layer": "layer", "collision_mask": "mask"}
+
+
+func _is_layer_name(e: Dictionary) -> String:
+	if not body_class:
+		return ""
+	var id := ""
+	if e.k == "name" and not locals.has(e.id):
+		id = e.id
+	elif e.k == "attr" and e.obj.k == "name" and e.obj.id == "self":
+		id = e.name
+	if not LAYER_FIELDS.has(id) or info.fields.has(id) or lower.declaring(info.get("name", ""), "fields", id) != "":
+		return ""
+	return LAYER_FIELDS[id]
+
+
+func _layers_read(write: bool) -> void:
+	needs.layers = maxi(needs.layers, 2 if write else 1)
+	lower._helpers_used["Layers"] = true
+
+
+func _layer_set(e: Dictionary, field: String, op: String, value: int, pad: String, out: Array) -> void:
+	_layers_read(true)
+	var area: bool = info.base == "SimulatedArea3D"
+	if not planning:
+		lower._layer_ops.append({"field": field, "op": op, "value": value, "area": area})
+	var v := "0x%x" % value
+	var text: String = {"set": v, "on": "layers.%s | %s" % [field, v], "off": "layers.%s & ~%s" % [field, v]}[op]
+	out.append({"text": "%slayers.%s = %s;" % [pad, field, text], "line": e.line})
+	out.append({"text": "%sfilter = Godot.Filter(layers.layer, layers.mask, %s);" % [pad, "true" if area else "false"], "line": e.line})
+
+
+# `collision_layer = 4`, `collision_mask |= 0b10`: a number written there, as the build works out every layer a body has
+func _layer_assign(s: Dictionary, pad: String, out: Array) -> bool:
+	var field := _is_layer_name(s.target)
+	if field == "":
+		return false
+	var v := _const_int(s.value)
+	if v < 0 or not s.op in ["=", "|="]:
+		err(s, "PGD0090", "a simulated body's `collision_%s` is set to a number written there, `= 4` or `|= 0b10`, or one layer at a time with `set_collision_%s_value(3, true)`: the build works out from them every layer it can be on." % [field, field])
+		return true
+	_layer_set(s, field, "set" if s.op == "=" else "on", v, pad, out)
+	return true
+
+
+# `set_collision_layer_value(n, on)`, `set_collision_mask_value(n, on)`, on this body
+func _layer_call(s: Dictionary, pad: String, out: Array) -> bool:
+	var e: Dictionary = s.e
+	if e.k != "call" or not body_class:
+		return false
+	var c: Dictionary = e.callee
+	var name: String = c.id if c.k == "name" else (c.name if c.obj.k == "name" and c.obj.id == "self" else "")
+	if not name in ["set_collision_layer_value", "set_collision_mask_value"]:
+		return false
+	var field := "layer" if name == "set_collision_layer_value" else "mask"
+	var n := _const_int(e.args[0]) if e.args.size() == 2 else -1
+	if n < 1 or n > 32 or e.args[1].k != "bool":
+		err(e, "PGD0090", "`%s` takes a layer's number and true or false, written there (`%s(3, true)`): the build works out from them every layer the body can be on." % [name, name])
+		return true
+	_layer_set(e, field, "on" if e.args[1].value else "off", 1 << (n - 1), pad, out)
+	return true
 
 
 # `match x:` as an if/else chain on x, worked out once: the first branch whose value equals it (or whose `when` holds)
@@ -589,6 +868,9 @@ func expr(e: Dictionary, target := false) -> Array:
 		"index":
 			if e.obj.k == "name" and locals.get(e.obj.id, "") == "Ray" and e.index.k == "str" and not target:
 				return _ray_field(e, e.obj.id, e.index.text)
+			# cast_motion's [safe, unsafe] fractions, one in the match
+			if e.obj.k == "name" and locals.get(e.obj.id, "") == "Motion" and e.index.k == "num" and not e.index.is_float and not target:
+				return ["%s_fraction" % e.obj.id, "float"]
 		"array", "dictionary":
 			err(e, "PGD0029", "an %s isn't the match's state yet: a simulated script holds ints, floats, bools, vectors and quaternions in its fields, and counts with `for i in range(n):`." % e.k)
 			return ["", ""]
@@ -630,6 +912,20 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	if not (renamed.has(id) or locals.has(id) or (not info.is_empty() and lower.declaring(info.name, "fields", id) != "")):
 		return false
 	var o := _name(t.obj, false)
+	# Its place, `other.global_position = v`: its body's or its Transform's, set through the World
+	var place: String = {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}.get(t.name, "")
+	if place != "" and o[1].begins_with("Entity") and not lower.declaring(o[1].substr(7), "fields", t.name) and o[0] != me():
+		var v := expr(s.value)
+		if v[0] == "":
+			return true
+		var value: String = v[0]
+		if s.op != "=":
+			lower._helpers_used[place] = true
+			value = "Godot.%s(world, %s) %s (%s)" % [place, o[0], s.op.substr(0, s.op.length() - 1), v[0]]
+		lower._helpers_used["Set" + place] = true
+		needs.world = 2
+		out.append({"text": "%sGodot.Set%s(world, %s, %s);" % [pad, place, o[0], value], "line": s.line})
+		return true
 	if not o[1].begins_with("Entity:") or lower.declaring(o[1].substr(7), "fields", t.name) == "":
 		return false
 	if o[1].substr(7) == info.get("name", "") and o[0] == me():
@@ -691,6 +987,11 @@ func _name(e: Dictionary, target: bool) -> Array:
 		if t == "Space" or t == "RayQuery":
 			err(e, "PGD0077", "`%s` is used to cast a ray, `intersect_ray`, and nothing else in simulated code." % id)
 			return ["", ""]
+		if t == "ShapeQuery" or t.begins_with("Shape:") or t == "Motion":
+			err(e, "PGD0089", "`%s` is used in a shape query, set and passed to `intersect_shape` or `cast_motion`%s, and nothing else in simulated code." % [id, ", its fraction read as `%s[0]`" % id if t == "Motion" else ""])
+			return ["", ""]
+		if t == "ShapeHits":
+			return ["(%s.count > 0)" % id, "bool"]   # `if hits:`, as an Array that isn't empty
 		if id == delta_name:
 			delta_used = true
 		return [id, t]
@@ -711,6 +1012,13 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return ["", ""]
 	if not info.is_empty() and lower.declaring(info.name, "signals", id) != "":
 		return [me(), "Signal:" + id]
+	var layer := _is_layer_name(e)
+	if layer != "":
+		if target:
+			err(e, "PGD0090", "a simulated body's `collision_%s` is set alone, `collision_%s = 4`, or with `set_collision_%s_value(3, true)`." % [layer, layer, layer])
+			return ["", ""]
+		_layers_read(false)
+		return ["int(layers.%s)" % layer, "int"]   # Provisional: layer 32 doesn't fit a simulated int (Purr's is 32-bit)
 	var xf := _transform(id, e, target)
 	if not xf.is_empty():
 		return xf
@@ -814,6 +1122,12 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			err(e, "PGD0079", "what a ray hit is read, not set.")
 			return ["", ""]
 		return _ray_field(e, obj.id, name)
+	# What a shape overlapped, `for r in hits: r.collider`: the entity itself
+	if obj.k == "name" and locals.get(obj.id, "") == "ShapeHit":
+		if name != "collider" or target:
+			err(e, "PGD0089", "a simulated shape query's result has `collider` (the body it met), read: `%s` isn't lowered yet." % name)
+			return ["", ""]
+		return [obj.id, "Entity"]
 	# A node found by Simulated.find_all: its fields read, its signals emitted
 	if obj.k == "name" and str(locals.get(obj.id, "")).begins_with("Row:"):
 		var cls: String = locals[obj.id].substr(4)
@@ -889,6 +1203,21 @@ func _call(e: Dictionary) -> Array:
 		return _super_call(e, fname if callee.k == "name" else callee.name)
 	if callee.k == "attr" and callee.obj.k == "name" and locals.get(callee.obj.id, "") == "Ray" and callee.name == "is_empty":
 		return ["!%s_found" % callee.obj.id, "bool"]
+	var getter: String = callee.id if callee.k == "name" else (callee.name if callee.obj.k == "name" and callee.obj.id == "self" else "")
+	if body_class and getter in ["get_collision_layer_value", "get_collision_mask_value"]:
+		var n := _const_int(e.args[0]) if e.args.size() == 1 else -1
+		if n < 1 or n > 32:
+			err(e, "PGD0090", "`%s` takes a layer's number written there, 1 to 32: `%s(3)`." % [getter, getter])
+			return ["", ""]
+		_layers_read(false)
+		return ["((layers.%s & 0x%x) != 0)" % ["layer" if getter.contains("layer") else "mask", 1 << (n - 1)], "bool"]
+	if callee.k == "attr" and callee.obj.k == "name" and locals.get(callee.obj.id, "") == "ShapeHits":
+		if callee.name == "is_empty":
+			return ["(%s.count == 0)" % callee.obj.id, "bool"]
+		if callee.name == "size":
+			return ["%s.count" % callee.obj.id, "int"]
+		err(e, "PGD0089", "what a simulated shape query found is counted, `size()` and `is_empty()`, and gone through, `for r in %s:`." % callee.obj.id)
+		return ["", ""]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Simulated" and callee.name == "find_all":
 		if e.args.size() != 1 or e.args[0].k != "name" or not lower._classes.has(e.args[0].id):
 			err(e, "PGD0068", "`Simulated.find_all` takes a simulated class: `Simulated.find_all(Enemy)`.")
@@ -962,6 +1291,10 @@ func _call(e: Dictionary) -> Array:
 		return _emit_signal(e, "", o[1].substr(12), args)
 	if o[1] == "PackedScene" and name == "instantiate":
 		return [o[0], "Instance"]
+	if o[1].begins_with("Row:"):
+		var row := _other_call(e, o[0] + ".entity", o[1].substr(4), name, texts)
+		if not row.is_empty():
+			return row
 	if o[1].begins_with("Entity"):
 		match name:
 			"queue_free":
@@ -974,6 +1307,13 @@ func _call(e: Dictionary) -> Array:
 				needs.world = maxi(needs.world, 1)
 				lower._helpers_used["AuthorityOf"] = true
 				return ["Godot.AuthorityOf(world, %s)" % o[0], "PlayerID"]
+		if o[1].begins_with("Entity:"):
+			var call := _other_call(e, o[0], o[1].substr(7), name, texts)
+			if not call.is_empty():
+				return call
+		elif lower._classes.values().any(func(c): return c.funcs.any(func(f): return f.name == name)):
+			err(e, "PGD0071", "`%s()` of a node whose class isn't known here: say it, `(node as Target).%s()`, or type the variable (`var t: Target`)." % [name, name])
+			return ["", ""]
 		err(e, "PGD0071", "`%s()` of another node isn't lowered yet: emit a signal it handles." % name)
 		return ["", ""]
 	if o[1].begins_with("Vector") and VECTOR_METHODS.has(name):
@@ -1023,6 +1363,211 @@ func _own_call(e: Dictionary, name: String) -> Array:
 				err(e, "PGD0072", "`%s` is a command (@rpc): this machine's code sends it with Simulated.command(node, &\"%s\"); simulated code calls a helper." % [name, name])
 				return ["", ""]
 	return []
+
+
+# `enemy.is_alive()`, `target.score_for(player)`: a helper of another node's class (or one it inherits), handed that
+# node's component, its ancestors' and its Transform or body as the match has them. It reads them: a helper that
+# changes its node is that node's to call, from a signal's handler, as its fields are set there. [] for none.
+func _other_call(e: Dictionary, o: String, other: String, name: String, texts: PackedStringArray) -> Array:
+	if not lower._classes.has(other) or name.begins_with("_"):
+		return []
+	var chain: Array = lower._classes[other].get("chain", [other])
+	var found := {}
+	var cls := ""
+	for i in range(chain.size() - 1, -1, -1):
+		var c: String = chain[i]
+		if not lower._classes.has(c):
+			continue
+		var copy: Dictionary = lower._classes[c].copies.get(name, {})
+		if not copy.is_empty():
+			found = copy
+		for f in lower._classes[c].funcs:
+			if found.is_empty() and f.name == name and f.read:
+				found = f
+		if not found.is_empty():
+			cls = c
+			break
+	if found.is_empty():
+		return []
+	if found.get("rpc", false):
+		err(e, "PGD0072", "`%s` is a command (@rpc): this machine's code sends it with Simulated.command(node, &\"%s\"); simulated code calls a helper." % [name, name])
+		return ["", ""]
+	var key: String = "%s.%s" % [cls, found.name]
+	var n: Needs = lower._needs.get(key, Needs.new())
+	# Each class below `other` that writes it again: the node runs its own class's, as Godot's does
+	var variants := [[cls, found]]
+	for c in lower._classes:
+		var below: Array = lower._classes[c].get("chain", [])
+		if c == other or not below.has(other):
+			continue
+		for i in range(below.size() - 1, below.find(other), -1):
+			var d: String = below[i]
+			var own: Dictionary = lower._classes[d].copies.get(name, {})
+			if own.is_empty():
+				for f in lower._classes[d].funcs:
+					if f.name == name and f.read:
+						own = f
+			if not own.is_empty():
+				if not variants.any(func(v): return v[0] == d):
+					variants.append([d, own])
+				break
+	if variants.size() > 1 or n.comp == 2 or n.xf == 2 or n.world == 2 or n.layers == 2 or n.parents.values().has(2):
+		return _call_on(o, other, name, found, variants, texts)
+	# What it reads of the world and the match is this code's to hand it
+	var mine := Needs.new()
+	mine.time = n.time
+	mine.devices = n.devices
+	mine.physics = n.physics
+	mine.queries = n.queries.duplicate()
+	mine.world = 1
+	needs.merge(mine)
+	var args := Array(texts)
+	var ci: Dictionary = lower._classes[cls]
+	if n.comp > 0:
+		args.append("world.Get<%s>(%s)" % [cls, o])
+	for p in n.parents:
+		args.append("world.Get<%s>(%s)" % [p, o])
+	if n.xf > 0:
+		args.append("world.Get<%s>(%s)" % ["Box3D.Body" if PurrLower.BASES[ci.base] != "" else "Transform", o])
+	if n.time:
+		args.append("time")
+	if n.devices:
+		args.append("devices")
+	if n.world > 0:
+		args.append("world")
+	if n.physics:
+		args.append("physics")
+	for q in n.queries:
+		args.append("every" + q)
+	if n.me:
+		args.append(o)
+	var ret := lower._ctx_type(found.ret) if found.ret != "" and found.ret != "void" else "void"
+	return ["%s_%s(%s)" % [cls, found.name, ", ".join(args)], ret]
+
+
+# A helper of another node that changes it, or that a class below `other` writes again: `Godot.Call_Enemy_hurt(world,
+# enemy, 2)`, a function the lowering writes once a helper, which edits through the World what the helper changes, as
+# another node's field is set (`_other_assign`), and runs the version of the node's own class, the most derived first:
+#
+#     int Call_Enemy_hurt(mut World world, Entity e, int a0)
+#     {
+#         mut int r = default;
+#         if (world.Has<Boss>(e))
+#         {
+#             world.Edit<Boss>(e, c0), world.Edit<Enemy>(e, c1) { r = Boss_hurt(a0, c0, c1); }
+#         }
+#         else
+#         {
+#             world.Edit<Enemy>(e, c0) { r = Enemy_hurt(a0, c0); }
+#         }
+#         return r;
+#     }
+#
+# A node that's gone runs nothing and gives the type's default, as a field of one reads.
+func _call_on(o: String, other: String, name: String, base: Dictionary, variants: Array, texts: PackedStringArray) -> Array:
+	var ret := "void"
+	if base.ret != "" and base.ret != "void":
+		ret = lower._purr_type(base.ret)
+	var params := PackedStringArray()
+	var given := PackedStringArray()
+	for i in base.params.size():
+		params.append("%s a%d" % [lower._purr_type(base.params[i].type), i])
+		given.append("a%d" % i)
+	# What the versions read of the match besides the node: the caller's to hand on
+	var mine := Needs.new()
+	mine.world = 1
+	var arms := []
+	variants.sort_custom(func(a, b): return lower._classes[a[0]].get("chain", []).size() > lower._classes[b[0]].get("chain", []).size())
+	for v in variants:
+		var d: String = v[0]
+		var n: Needs = lower._needs.get("%s.%s" % [d, v[1].name], Needs.new())
+		mine.time = mine.time or n.time
+		mine.devices = mine.devices or n.devices
+		mine.physics = mine.physics or n.physics
+		for q in n.queries:
+			mine.queries[q] = mine.queries.get(q, false) or n.queries[q]
+		var edits := PackedStringArray()
+		var args := Array(given)
+		var each := []   # [component, read (1) or edited (2)], in the helper's parameters' order (PurrLower._params)
+		if n.comp > 0:
+			each.append([d, n.comp])
+		for p in n.parents:
+			each.append([p, n.parents[p]])
+		if n.xf > 0:
+			each.append(["Box3D.Body" if PurrLower.BASES[lower._classes[d].base] != "" else "Transform", n.xf])
+		for c in each:
+			if c[1] == 2:
+				edits.append("world.Edit<%s>(e, c%d)" % [c[0], edits.size()])
+				args.append("c%d" % (edits.size() - 1))
+			else:
+				args.append("world.Get<%s>(e)" % c[0])
+		for k in [["time", n.time], ["devices", n.devices]]:
+			if k[1]:
+				args.append(k[0])
+		if n.world > 0:
+			args.append("world")
+		if n.physics:
+			args.append("physics")
+		if n.layers == 2:
+			edits.append("world.Edit<GodotLayers>(e, c%d)" % edits.size())
+			args.append("c%d" % (edits.size() - 1))
+			edits.append("world.Edit<Box3D.CollisionFilter>(e, c%d)" % edits.size())
+			args.append("c%d" % (edits.size() - 1))
+		elif n.layers == 1:
+			args.append("world.Get<GodotLayers>(e)")
+		for q in n.queries:
+			args.append("every" + q)
+		if n.me:
+			args.append("e")
+		var call := "%s_%s(%s)" % [d, v[1].name, ", ".join(args)]
+		if ret != "void":
+			call = "r = " + call
+		if edits.is_empty():
+			arms.append([d, "%s;" % call])
+		else:
+			arms.append([d, "%s { %s; }" % [", ".join(edits), call]])
+		if edits.size() > 0 or n.world == 2:
+			mine.world = 2
+	needs.merge(mine)
+	# The function's own parameters: what any version reads of the match, as the caller has it
+	var more := PackedStringArray()
+	if mine.time:
+		more.append("Time time")
+	if mine.devices:
+		more.append("Devices devices")
+	if mine.physics:
+		more.append("Box3D.Physics physics")
+	for q in mine.queries:
+		more.append("query (%s) every%s" % [("%s %s" % [q, PurrLower._comp_name(q)]) if mine.queries[q] else "with " + q, q])
+	var fn := "Call_%s_%s" % [other, name]
+	if not planning:
+		var body := PackedStringArray()
+		if ret != "void":
+			body.append("        mut %s r = default;" % ret)
+		for i in arms.size():
+			if arms.size() == 1:
+				body.append("        " + arms[i][1])
+				continue
+			var last: bool = i == arms.size() - 1
+			body.append("        " + ("else" if last else "%sif (world.Has<%s>(e))" % ["else " if i > 0 else "", arms[i][0]]))
+			body.append("        {\n            %s\n        }" % arms[i][1])
+		if ret != "void":
+			body.append("        return r;")
+		lower._calls["%s.%s" % [other, name]] = "    %s %s(%sWorld world, Entity e%s%s%s)\n    {\n%s\n    }" % [ret, fn,
+			"mut " if mine.world == 2 else "", ", " if params.size() > 0 else "", ", ".join(params),
+			(", " + ", ".join(more)) if more.size() > 0 else "", "\n".join(body)]
+		lower._helpers_used["Call"] = true
+	var call_args := PackedStringArray(["world", o])
+	call_args.append_array(texts)
+	if mine.time:
+		call_args.append("time")
+	if mine.devices:
+		call_args.append("devices")
+	if mine.physics:
+		call_args.append("physics")
+	for q in mine.queries:
+		call_args.append("every" + q)
+	return ["Godot.%s(%s)" % [fn, ", ".join(call_args)], lower._ctx_type(base.ret) if ret != "void" else "void"]
 
 
 # `super(...)` in `_tick` (or `super.name(...)`): the nearest ancestor's `name`, which the lowering also writes as a
@@ -1125,8 +1670,21 @@ func _input(e: Dictionary, name: String) -> Array:
 			var a := [_action_of(e, 0), _action_of(e, 1), _action_of(e, 2), _action_of(e, 3)]
 			if "" in a:
 				return ["", ""]
+			# As Godot's: the actions' raw strengths, then one round deadzone for the whole stick, the one given or the
+			# four actions' average
+			var deadzone := 0.0
+			if e.args.size() > 4:
+				var d: Dictionary = e.args[4]
+				if d.get("k", "") != "num":
+					err(d, "PGD0086", "`Input.get_vector`'s deadzone is a number written there (`Input.get_vector(\"left\", \"right\", \"up\", \"down\", 0.2)`): the match reads it as the build finds it.")
+					return ["", ""]
+				deadzone = float(d.text)
+			if deadzone < 0.0 or e.args.size() <= 4:
+				deadzone = 0.0
+				for i in 4:
+					deadzone += lower.action_deadzone(e.args[i].text) * 0.25
 			lower._vector_used = true
-			return ["Godot.Vector(float2(%s.Strength(devices) - %s.Strength(devices), %s.Strength(devices) - %s.Strength(devices)))" % [a[1], a[0], a[3], a[2]], "Vector2"]
+			return ["Godot.Vector(float2(%s.Raw(devices) - %s.Raw(devices), %s.Raw(devices) - %s.Raw(devices)), %s)" % [a[1], a[0], a[3], a[2], PurrLower._float_text(minf(deadzone, 0.99))], "Vector2"]
 	err(e, "PGD0025", "`Input.%s` isn't read in simulated code yet: is_action_pressed, is_action_just_pressed, is_action_just_released, get_action_strength, get_axis, get_vector and is_physical_key_pressed are." % name)
 	return ["", ""]
 

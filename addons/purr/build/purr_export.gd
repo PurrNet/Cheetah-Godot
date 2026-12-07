@@ -26,7 +26,6 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, _path: String, 
 		return
 	for file in DirAccess.get_files_at(staged.folder):
 		add_shared_object(staged.folder.path_join(file), PackedStringArray(), TARGET)
-	print("Purr: the export brings the game (%s)" % ", ".join(DirAccess.get_files_at(staged.folder)))
 
 
 # The editor's side of the addon (the build, the lowering, this) extends editor classes an export doesn't have
@@ -50,7 +49,13 @@ static func refusal(features: PackedStringArray) -> String:
 ## Builds the export's game and stages what an exported game loads: {folder, error}
 static func stage() -> Dictionary:
 	var build := PurrBuild.new()
-	if not build.run(true, true):
+	var built := build.run(true, true)
+	# An export waits for the addon's own purr where it's on its way, as it waits for the build
+	while not built and build.waiting:
+		while PurrToolchain.the().phase == PurrToolchain.Phase.FETCHING:
+			OS.delay_msec(100)
+		built = build.run(true, true)
+	if not built:
 		var lines := PackedStringArray()
 		for d in build.diagnostics:
 			lines.append(PurrDock.line_of(d))

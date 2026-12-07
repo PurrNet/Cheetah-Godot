@@ -18,10 +18,13 @@ var diagnostics: Array[Dictionary] = []
 var output := ""
 var ok := false
 var purr_path := ""
+## The addon's own purr is on its way (PurrToolchain): the build wasn't made, and nothing is wrong
+var waiting := false
 
 
 ## Where the purr command is: the editor's setting (Editor Settings > Purr > Purr Path), the PURR environment variable,
-## or a purr on the PATH. "" for none.
+## the addon's own (a released addon's, PurrToolchain: "" until it's fetched), or (only where the addon names none) a
+## purr on the PATH. "" for none.
 static func find_purr() -> String:
 	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("purr/purr_path"):
 		var set: String = EditorInterface.get_editor_settings().get_setting("purr/purr_path")
@@ -30,6 +33,10 @@ static func find_purr() -> String:
 	var env := OS.get_environment("PURR")
 	if env != "":
 		return env
+	# A purr that happens to be on the PATH is another version's: a released addon's own comes first
+	var own := PurrToolchain.the()
+	if own.named():
+		return own.command() if own.phase == PurrToolchain.Phase.READY else ""
 	var exe := "purr.exe" if OS.get_name() == "Windows" else "purr"
 	for dir in OS.get_environment("PATH").split(";" if OS.get_name() == "Windows" else ":", false):
 		var p := dir.path_join(exe)
@@ -44,7 +51,22 @@ func run(full: bool, release := false) -> bool:
 	diagnostics.clear()
 	output = ""
 	ok = false
+	waiting = false
 	purr_path = find_purr()
+	var own := PurrToolchain.the()
+	if purr_path == "" and own.named():
+		if own.missing != "":
+			_general("Purr: " + own.missing)
+			return false
+		if own.phase == PurrToolchain.Phase.FAILED and not full:
+			_general("Purr: " + own.failure)
+			return false
+		# On its way: nothing is wrong, and the game is built when it's here (a Play pressed meanwhile plays then)
+		own.begin()
+		waiting = own.phase == PurrToolchain.Phase.FETCHING
+		if waiting:
+			return false
+		purr_path = find_purr()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s (from a release of the PurrNet Framework, or a build of PurrFramework-Core), or put it on the PATH, or set the PURR environment variable." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
@@ -250,6 +272,18 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 		return {}
 	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
 	var d := describe(root, root, simulated)
+	if not d.is_empty():
+		# Its nodes under the root the match has (bodies, simulated nodes, joints), each placed in the root's own frame,
+		# as code puts the root where it wants it
+		var nested := []
+		for child in root.get_children():
+			_walk(root, child, simulated, nested)
+		var to_root := (root as Node3D).transform.affine_inverse()
+		for n in nested:
+			var at: Dictionary = n.get("joint", n)
+			at.position = to_root * (at.position as Vector3)
+			at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
+		d["nested"] = nested
 	root.free()
 	return d
 
@@ -275,14 +309,15 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 	if cls == "" and body.get("type", "") in ["", "Area"]:
 		return {}
 	var t := _world_of(root, node as Node3D)
-	# A simulated node under another, neither a body: its entity is the other's child, and moves with it
+	# A simulated node under another, itself not a body: its entity is the other's child, and moves with it (under a
+	# body too, whose Transform follows the body: PurrLower._scene)
 	var parent := ""
 	if cls != "" and body.is_empty() and node != root:
 		var up := node.get_parent()
 		while up != null:
 			var s := up.get_script() as Script
 			if up is Node3D and s and simulated.has(s.resource_path):
-				parent = str(root.get_path_to(up)) if _body(up).is_empty() else ""
+				parent = str(root.get_path_to(up))
 				break
 			if up == root:
 				break
@@ -313,6 +348,35 @@ static func _joint(root: Node, j: Joint3D) -> Dictionary:
 		d.kind = "Slider"
 		d["lower"] = s.get_param(SliderJoint3D.PARAM_LINEAR_LIMIT_LOWER)
 		d["upper"] = s.get_param(SliderJoint3D.PARAM_LINEAR_LIMIT_UPPER)
+		d["turn_lower"] = s.get_param(SliderJoint3D.PARAM_ANGULAR_LIMIT_LOWER)
+		d["turn_upper"] = s.get_param(SliderJoint3D.PARAM_ANGULAR_LIMIT_UPPER)
+	elif j is ConeTwistJoint3D:
+		var c := j as ConeTwistJoint3D
+		d.kind = "ConeTwist"
+		d["swing"] = c.get_param(ConeTwistJoint3D.PARAM_SWING_SPAN)
+		d["twist"] = c.get_param(ConeTwistJoint3D.PARAM_TWIST_SPAN)
+	elif j is Generic6DOFJoint3D:
+		var g := j as Generic6DOFJoint3D
+		d.kind = "Generic6DOF"
+		# Each axis, x y z, of its frame: moving along it ("linear") and turning about it ("angular")
+		for way in ["linear", "angular"]:
+			var lin: bool = way == "linear"
+			var axes := []
+			for axis in 3:
+				var flag := func(f: int) -> bool: return [g.get_flag_x, g.get_flag_y, g.get_flag_z][axis].call(f)
+				var param := func(p: int) -> float: return [g.get_param_x, g.get_param_y, g.get_param_z][axis].call(p)
+				axes.append({
+					"limit": flag.call(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT if lin else Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_LIMIT),
+					"lower": param.call(Generic6DOFJoint3D.PARAM_LINEAR_LOWER_LIMIT if lin else Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT),
+					"upper": param.call(Generic6DOFJoint3D.PARAM_LINEAR_UPPER_LIMIT if lin else Generic6DOFJoint3D.PARAM_ANGULAR_UPPER_LIMIT),
+					"spring": flag.call(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_SPRING if lin else Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_SPRING),
+					"stiffness": param.call(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_STIFFNESS if lin else Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_STIFFNESS),
+					"damping": param.call(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_DAMPING if lin else Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_DAMPING),
+					"rest": param.call(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_EQUILIBRIUM_POINT if lin else Generic6DOFJoint3D.PARAM_ANGULAR_SPRING_EQUILIBRIUM_POINT),
+					"motor": flag.call(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_MOTOR if lin else Generic6DOFJoint3D.FLAG_ENABLE_MOTOR),
+					"speed": param.call(Generic6DOFJoint3D.PARAM_LINEAR_MOTOR_TARGET_VELOCITY if lin else Generic6DOFJoint3D.PARAM_ANGULAR_MOTOR_TARGET_VELOCITY),
+					"force": param.call(Generic6DOFJoint3D.PARAM_LINEAR_MOTOR_FORCE_LIMIT if lin else Generic6DOFJoint3D.PARAM_ANGULAR_MOTOR_FORCE_LIMIT)})
+			d[way] = axes
 	else:
 		d.kind = j.get_class()
 	return {"path": str(root.get_path_to(j)), "class": "", "joint": d}
@@ -379,8 +443,24 @@ static func _body(node: Node) -> Dictionary:
 			s.merge({"kind": "Sphere", "radius": (c.shape as SphereShape3D).radius})
 		elif c.shape is CapsuleShape3D:
 			s.merge({"kind": "Capsule", "radius": (c.shape as CapsuleShape3D).radius, "height": (c.shape as CapsuleShape3D).height})
+		elif c.shape is ConvexPolygonShape3D:
+			s.merge({"kind": "Hull", "points": Array((c.shape as ConvexPolygonShape3D).points)})
+		elif c.shape is CylinderShape3D:
+			# Box3D has no cylinder: a hull of its two rims, 16 points each (Provisional)
+			var cy := c.shape as CylinderShape3D
+			var points := []
+			for i in 16:
+				var a := TAU * i / 16.0
+				for y in [-cy.height / 2.0, cy.height / 2.0]:
+					points.append(Vector3(cos(a) * cy.radius, y, sin(a) * cy.radius))
+			s.merge({"kind": "Hull", "points": points})
+		elif c.shape is ConcavePolygonShape3D:
+			s.merge({"kind": "Mesh", "faces": Array((c.shape as ConcavePolygonShape3D).get_faces())})
+		elif c.shape is HeightMapShape3D:
+			var h := c.shape as HeightMapShape3D
+			s.merge({"kind": "HeightField", "columns": h.map_width, "rows": h.map_depth, "heights": Array(h.map_data)})
 		else:
-			continue
+			s.merge({"kind": "Unsupported", "class": c.shape.get_class(), "path": str(c.name)})
 		if material:
 			s["friction"] = material.friction
 			s["bounce"] = material.bounce

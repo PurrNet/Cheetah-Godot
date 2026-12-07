@@ -14,8 +14,12 @@ const FAILED := 4               # purr_disconnect_reason's PURR_DISCONNECT_FAILE
 ## Where a match this machine opens listens, and where a join's socket is bound: "*" every address (what others on
 ## the network reach), "127.0.0.1" this machine alone (tests; no firewall asks)
 var bind_address := "*"
+## The game a match this machine hosts is announced as, to finders on the LAN (PurrLanFinder): "" announces nothing
+var game := ""
 
 var _serial := -1
+var _room := ""
+var _announced_at := -1
 var _ask := IDLE
 var _socket: PacketPeerUDP
 var _peers := {}        # hosting: "<ip>:<port>" -> the peer's number
@@ -60,6 +64,8 @@ func after_frame(sim: Object) -> void:
 		elif _ask == JOIN:
 			_socket.put_packet(data)
 		i += 8 + ((size + 3) & ~3)
+	if _ask == HOST and _socket != null and game != "" and (_announced_at < 0 or Time.get_ticks_msec() - _announced_at >= PurrLanFinder.EVERY_MS):
+		_announce()
 	var n: Dictionary = sim.network_of()
 	if n.get("serial", -1) != _serial:
 		_start(sim, n)
@@ -72,6 +78,17 @@ func close() -> void:
 	_peers.clear()
 	_addresses.clear()
 	_next_peer = 1
+	_room = ""
+	_announced_at = -1
+
+
+# The room, said to the LAN's finders: broadcast, or to this machine alone when the match listens only here
+func _announce() -> void:
+	_announced_at = Time.get_ticks_msec()
+	var alone := bind_address.begins_with("127.")
+	_socket.set_broadcast_enabled(not alone)
+	_socket.set_dest_address("127.0.0.1" if alone else "255.255.255.255", PurrLanFinder.PORT)
+	_socket.put_packet(PurrLanFinder.announcement(game, _room))
 
 
 func _start(sim: Object, n: Dictionary) -> void:
@@ -86,7 +103,8 @@ func _start(sim: Object, n: Dictionary) -> void:
 			_socket = null
 			sim.network_failed(_serial, FAILED, "Godot can't listen on UDP port %d at %s (%s): another program has it, or the address isn't this machine's. Open on another port." % [port, bind_address, error_string(err)])
 			return
-		sim.network_address(_serial, "%s:%d" % [_shown_address(), port])
+		_room = "%s:%d" % [_shown_address(), port]
+		sim.network_address(_serial, _room)
 	elif _ask == JOIN:
 		var text: String = n.text
 		var host := text
