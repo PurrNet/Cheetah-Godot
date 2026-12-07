@@ -1,0 +1,84 @@
+## The editor's Purr panel: what the last build or check found, a row a problem, at its script's line. Double-click a
+## row to open the script there.
+@tool
+class_name PurrDock
+extends VBoxContainer
+
+var _summary: Label
+var _list: Tree
+
+
+func _init() -> void:
+	custom_minimum_size = Vector2(0, 160)
+	_summary = Label.new()
+	_summary.text = "Purr: the game is built before Play, and checked as a simulated script is saved."
+	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(_summary)
+	_list = Tree.new()
+	_list.hide_root = true
+	_list.columns = 2
+	_list.set_column_expand(0, false)
+	_list.set_column_custom_minimum_width(0, 260)
+	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_list.item_activated.connect(_open)
+	add_child(_list)
+
+
+## `res://player.gd:12:5: error PGD0018: ...`: a problem as one line, as the Output panel shows it
+static func line_of(d: Dictionary) -> String:
+	var at: String = d.file
+	if d.line > 0:
+		at += ":%d:%d" % [d.line, d.col]
+	var head := "%s: %s%s: %s" % [at, d.severity, (" " + d.code) if d.code != "" else "", d.message] if at != "" \
+		else "%s: %s" % [d.severity, d.message]
+	for n in d.notes:
+		head += "\n    note: " + n
+	return head
+
+
+func show_result(build: PurrBuild, full: bool) -> void:
+	_list.clear()
+	var root := _list.create_item()
+	var errors := 0
+	var warnings := 0
+	for d in build.diagnostics:
+		if d.severity == "error":
+			errors += 1
+		else:
+			warnings += 1
+		var row := _list.create_item(root)
+		var at: String = d.file.get_file() if d.file != "" else "Purr"
+		if d.line > 0:
+			at += ":%d" % d.line
+		row.set_text(0, at)
+		row.set_tooltip_text(0, d.file)
+		row.set_text(1, ("%s: " % d.code if d.code != "" else "") + d.message)
+		row.set_tooltip_text(1, line_of(d))
+		row.set_custom_color(1, get_theme_color("error_color", "Editor") if d.severity == "error" else get_theme_color("warning_color", "Editor"))
+		row.set_metadata(0, d)
+		for n in d.notes:
+			var sub := _list.create_item(row)
+			sub.set_text(1, n)
+			sub.set_metadata(0, d)
+	if errors == 0 and warnings == 0:
+		_summary.text = "Purr: %s, no problems." % ("built the game" if full else "the simulated scripts check")
+	else:
+		_summary.text = "Purr: %d error%s, %d warning%s%s. Double-click one to open its script at the line." % [
+			errors, "" if errors == 1 else "s", warnings, "" if warnings == 1 else "s",
+			": Play waits until they're fixed" if full and errors > 0 else ""]
+
+
+func _open() -> void:
+	var row := _list.get_selected()
+	if row == null:
+		return
+	var d: Dictionary = row.get_metadata(0)
+	var file: String = d.file
+	if file == "" or not file.begins_with("res://") or not ResourceLoader.exists(file):
+		return
+	var res := load(file)
+	if res is Script:
+		EditorInterface.edit_script(res, max(int(d.line), 1), max(int(d.col) - 1, 0))
+		EditorInterface.set_main_screen_editor("Script")
+	else:
+		EditorInterface.edit_resource(res)
