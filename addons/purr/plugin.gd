@@ -18,6 +18,12 @@ func _enter_tree() -> void:
 	settings.set_initial_value(SETTING, "", false)
 	settings.add_property_info({"name": SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_GLOBAL_FILE,
 		"hint_string": "*.exe" if OS.get_name() == "Windows" else ""})
+	# Off unless the game turns it on: a game that keeps visibility or storage can't change hands, and says so when built
+	if not ProjectSettings.has_setting(PurrBuild.HOST_MIGRATION):
+		ProjectSettings.set_setting(PurrBuild.HOST_MIGRATION, false)
+	ProjectSettings.set_initial_value(PurrBuild.HOST_MIGRATION, false)
+	ProjectSettings.set_as_basic(PurrBuild.HOST_MIGRATION, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.HOST_MIGRATION, "type": TYPE_BOOL})
 	if not ProjectSettings.has_setting("autoload/" + AUTOLOAD):
 		add_autoload_singleton(AUTOLOAD, "res://addons/purr/runtime/purr_runner.gd")
 	_dock = PurrDock.new()

@@ -29,6 +29,8 @@ var physics := false
 var scene_reader: Callable
 ## Godot's gravity, down, in meters a second squared (Project Settings > Physics > 3D)
 var gravity := 9.8
+## Whether a player takes the match over when its host leaves (Project Settings > Purr > Host Migration)
+var host_migration := false
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
 var events_scripts: Array = []
@@ -105,7 +107,8 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		if BASES[_classes[name].base] != "":
 			physics = true
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
-	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = 4; }" % [_escape(title), Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30], "", 0)
+	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = 4;%s }" % [_escape(title), Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30,
+		" hostMigration = true;" if host_migration else ""], "", 0)
 	_emit("scene Main { }", "", 0)
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
 	_emit("component GodotScene { int scene; } // Which scene an entity code instantiated stands for", "", 0)

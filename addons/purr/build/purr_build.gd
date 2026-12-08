@@ -10,6 +10,8 @@ const OUT := "res://.godot/purr"
 const RELEASE_OUT := "res://.godot/purr-export"
 const SOURCE := "res://.godot/purr/src"
 const GAME := "game.purr"
+## Project Settings > Purr > Host Migration: a player takes the match over when its host leaves
+const HOST_MIGRATION := "purr/host_migration"
 
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
@@ -110,6 +112,7 @@ func lower_project() -> PurrLower:
 	var simulated := _simulated_paths(scripts)
 	lower.scene_reader = func(path: String) -> Dictionary: return _scene_root(path, simulated)
 	lower.gravity = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
+	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
 	lower.events_scripts = _events_scripts()
 	lower.lower(scripts, scene, actions, title)
 	for e in lower.errors:
