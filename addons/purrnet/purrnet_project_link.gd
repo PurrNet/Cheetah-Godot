@@ -27,6 +27,17 @@ var _client := PurrNetClient.new()
 var _busy := false
 var _waiting := false   # for the browser's sign-in, to link after it
 
+static var _shared: PurrNetProjectLink
+
+
+## The editor's one link, which every place that shows it (the Purr panel, a PurrRunner's inspector) shares, so a
+## link made in one is seen in the others
+static func shared() -> PurrNetProjectLink:
+	if not is_instance_valid(_shared):
+		_shared = PurrNetProjectLink.new()
+		(Engine.get_main_loop() as SceneTree).root.add_child.call_deferred(_shared)
+	return _shared
+
 
 func _ready() -> void:
 	add_child(_auth)

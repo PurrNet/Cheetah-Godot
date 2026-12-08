@@ -12,26 +12,20 @@ enum Item { PACKAGES, STUDIOS, PASTE_KEY }
 
 var _window: PurrNetPackagesWindow
 var _purrnet: PopupMenu         # Project > Tools > PurrNet
-var _link: PurrNetProjectLink   # Sign In & Link Free Project, on a PurrRunner's inspector
-var _inspector: EditorInspectorPlugin
+var _inspector: EditorInspectorPlugin   # Sign In & Link Free Project, on a PurrRunner's inspector (and the Purr panel)
 
 
 func _enter_tree() -> void:
 	# What an earlier install or removal set aside while Godot held it open
 	PurrNetCatalog.clean_old()
 	_add_menu()
-	_link = PurrNetProjectLink.new()
-	add_child(_link)
 	_inspector = preload("purrnet_link_inspector.gd").new()
-	_inspector.link = _link
 	add_inspector_plugin(_inspector)
 
 
 func _exit_tree() -> void:
 	remove_inspector_plugin(_inspector)
 	_inspector = null
-	_link.queue_free()
-	_link = null
 	_remove_menu()
 	if _window:
 		_window.queue_free()

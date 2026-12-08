@@ -17,8 +17,15 @@ func show_note(text: String) -> void:
 	_note.visible = text != ""
 
 
+## The PurrNet project's link (addons/purrnet), on top: the autoload that runs the match has no inspector, so this is
+## where a project links
+const LINK_ROW := "res://addons/purrnet/purrnet_link_row.gd"
+
+
 func _init() -> void:
 	custom_minimum_size = Vector2(0, 160)
+	if ResourceLoader.exists(LINK_ROW):
+		add_child(load(LINK_ROW).new())
 	_note = Label.new()
 	_note.visible = false
 	add_child(_note)
