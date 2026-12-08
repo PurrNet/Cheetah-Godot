@@ -15,10 +15,11 @@ enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6,
 @export var tick_rate := 0
 ## Where purr builds the game; empty for the project's (res://.godot/purr)
 @export var build_folder := ""
-## The match goes on Godot's own UDP (PurrUdpNetwork): Open listens on a port, Join takes "<address>:<port>". Off:
-## Purr's own rooms and ports, through its relay (PURR_RELAY, or Purr's own). Set from code, it's what the next match
-## opened or joined goes on
-@export var godot_network := true:
+## Off (the default): Purr's rooms, through PurrLay, PurrNet's relay, counted for the project linked on this
+## inspector (or the relay PURR_RELAY names: a ws:// one is Purr's own, with the players on WebRTC); Open gives a
+## room's code to Join by. On: the match goes on Godot's own UDP (PurrUdpNetwork): Open listens on a port, Join takes "<address>:<port>", and find_hosts finds it on the LAN. Set
+## from code, it's what the next match opened or joined goes on
+@export var godot_network := false:
 	set(value):
 		godot_network = value
 		if simulation:
@@ -27,17 +28,9 @@ enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6,
 @export var bind_address := "*":
 	set(value):
 		bind_address = value
-		if _network is PurrUdpNetwork:
+		if _network:
 			_network.bind_address = value
-## A MultiplayerPeer of the game's (ENet, WebRTC, Steam's) that carries the next match in place of either: made a
-## server before Open, a client of the host before Join, as Godot's own multiplayer takes one. Null: godot_network says
-var multiplayer_peer: MultiplayerPeer:
-	set(value):
-		multiplayer_peer = value
-		if simulation:
-			_supply()
-
-var _network: RefCounted   # PurrUdpNetwork or PurrPeerNetwork: before_frame, after_frame, close
+var _network: PurrUdpNetwork   # while godot_network is on: before_frame, after_frame, close
 
 ## Each frame, after the packet was read
 signal frame_shown(packet: PurrPacket)
@@ -67,6 +60,16 @@ var status: Dictionary = {}
 var error := ""
 
 const DEFAULT_FOLDER := "res://.godot/purr"
+## The PurrNet project rooms on PurrLay are counted for, as Project > Tools > PurrNet > Link Free Project keeps it:
+## project settings, so an exported game carries them. notes/purrlay.md.
+const PROJECT_KEY_SETTING := "purrnet/project/public_key"
+const PROJECT_ID_SETTING := "purrnet/project/id"
+const PROJECT_NAME_SETTING := "purrnet/project/name"
+
+
+## The linked project's public key, "" when none is linked (PurrLay's anonymous test relay then)
+static func project_key() -> String:
+	return str(ProjectSettings.get_setting(PROJECT_KEY_SETTING, "")).strip_edges()
 
 
 func _ready() -> void:
@@ -77,7 +80,7 @@ func _ready() -> void:
 		return
 	simulation = ClassDB.instantiate("PurrSimulation")
 	var folder := game_folder()
-	if not simulation.open(folder, arguments, tick_rate):
+	if not simulation.open(folder, arguments, tick_rate, project_key()):
 		_fail(simulation.last_error())
 		_drain_log()
 		return
@@ -90,14 +93,10 @@ func _ready() -> void:
 	_supply()
 
 
-# What carries the next match: the game's MultiplayerPeer, Godot's UDP (godot_network), or Purr's rooms
+# What carries the next match: Godot's UDP (godot_network), or Purr's rooms
 func _supply() -> void:
-	if multiplayer_peer != null:
-		if not (_network is PurrPeerNetwork and _network.peer == multiplayer_peer):
-			_network = PurrPeerNetwork.new(multiplayer_peer)
-			simulation.network_supply(true, PurrUdpNetwork.DATAGRAM)
-	elif godot_network:
-		if not _network is PurrUdpNetwork:
+	if godot_network:
+		if _network == null:
 			_network = PurrUdpNetwork.new()
 			_network.bind_address = bind_address
 			_network.game = _game_name()
