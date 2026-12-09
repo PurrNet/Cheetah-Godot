@@ -8,9 +8,15 @@
 class_name PurrLower
 extends RefCounted
 
-## The Simulated bases, and the physics body each node of one is: "" none (a Transform), or Box3D's
+## The Simulated bases, and the physics body each node of one is: "" none (a Transform), or Box3D's (Box2D's for the
+## 2D ones: FLAT_BASES)
 const BASES := {"SimulatedIdentity": "", "SimulatedRigidBody3D": "Dynamic", "SimulatedAnimatableBody3D": "Kinematic",
-	"SimulatedArea3D": "Area"}
+	"SimulatedArea3D": "Area", "SimulatedRigidBody2D": "Dynamic", "SimulatedAnimatableBody2D": "Kinematic",
+	"SimulatedCharacterBody2D": "Character", "SimulatedArea2D": "Area"}
+const FLAT_BASES := ["SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D"]
+## What Box2D is told a meter is, in Godot's 2D units (pixels): its tolerances, sleep and speeds are a meter's, and a
+## Godot game's bodies are tens of pixels (Provisional: notes/godot/physics2d.md)
+const PIXELS_PER_METER := 100.0
 
 ## [{file, line, col, code, message}]: what's wrong, at the scripts' lines (1-based)
 var errors: Array[Dictionary] = []
@@ -29,6 +35,10 @@ var physics := false
 var scene_reader: Callable
 ## Godot's gravity, down, in meters a second squared (Project Settings > Physics > 3D)
 var gravity := 9.8
+## Godot's 2D gravity, in pixels a second squared, its way (Project Settings > Physics > 2D)
+var gravity_2d := Vector2(0.0, 980.0)
+## Whether the game's physics is 2D (Box2D's): its bodies are Godot's 2D ones. A game is one or the other.
+var flat := false
 ## Whether a player takes the match over when its host leaves (Project Settings > Purr > Host Migration)
 var host_migration := false
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
@@ -57,6 +67,13 @@ var _super_targets := {} # "<Class>.<func>": an ancestor's `_tick`... a child ca
 var _filters := {}       # "<layer>:<mask>:<area>" of each body: its bit in Box3D's categories, in the order met
 var _layer_ops := []     # what code does to a body's layer or mask: {field, op ("set", "on", "off"), value, area}
 var _calls := {}         # "<Class>.<helper>": Godot.Call_<Class>_<helper>, a helper called on another node (PurrLowerCtx._call_on)
+var _class_masks := {}   # a 2D class: the collision mask of the first node of it the build met (move_and_slide's)
+var _characters := {}    # a 2D character's class: its shape for move_and_slide, {kind, ...}, or {} where it has none to cast
+
+
+## The physics package's namespace: Box2D for a 2D game, Box3D for a 3D one
+func box() -> String:
+	return "Box2D" if flat else "Box3D"
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +123,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	for name in _classes:
 		if BASES[_classes[name].base] != "":
 			physics = true
+	_dimensions(scene)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
 	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = 4;%s }" % [_escape(title), Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30,
 		" hostMigration = true;" if host_migration else ""], "", 0)
@@ -138,6 +156,8 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		_emit("\n// A scene's root destroyed: what was made under it goes with it (a body is placed in the world, under no parent)\nevent(Destroyed) Godot_PartsGo(with GodotScene, query (GodotPart part) parts)\n{\n    foreach (var p in parts)\n    {\n        if (p.part.root == this) p.entity.Destroy();\n    }\n}", "", 0)
 	if _helpers_used.has("Layers"):
 		_emit("component GodotLayers { long layer; long mask; } // A body's collision layer and mask as Godot's, which code reads or sets", "", 0)
+	if _classes.values().any(func(c): return c.base == "SimulatedCharacterBody2D"):
+		_character_code()
 	_heard_taps()
 	_godot_helpers()
 	_actions(actions)
@@ -149,6 +169,36 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 			return a.file < b.file
 		return a.line < b.line or (a.line == b.line and a.col < b.col))
 	return errors.is_empty()
+
+
+# Whether the game's physics is 2D or 3D: its scripts' bases and the main scene's bodies and joints. Both is said
+# (PGD0091): Box2D's world and Box3D's are apart, and a 2D body can't meet a 3D one, as in Godot.
+func _dimensions(scene: Array) -> void:
+	var flat_at := ""
+	var deep_at := ""
+	for name in _classes:
+		var base: String = _classes[name].base
+		if base in FLAT_BASES:
+			flat_at = flat_at if flat_at != "" else "%s (extends %s)" % [name, base]
+		elif BASES[base] != "":
+			deep_at = deep_at if deep_at != "" else "%s (extends %s)" % [name, base]
+	for n in scene:
+		var is_flat: bool = n.get("flat", false) or n.get("joint", {}).get("flat", false)
+		var has_body: bool = not n.get("body", {}).is_empty() or n.has("joint")
+		if not has_body:
+			continue
+		if is_flat:
+			flat_at = flat_at if flat_at != "" else "the main scene's %s" % n.path
+		else:
+			deep_at = deep_at if deep_at != "" else "the main scene's %s" % n.path
+	flat = flat_at != ""
+	if flat:
+		for n in scene:
+			if n.get("flat", false) and n.get("class", "") != "" and not _class_masks.has(n["class"]):
+				_class_masks[n["class"]] = n.get("body", {}).get("mask", 1)
+	if flat_at != "" and deep_at != "":
+		_file = ProjectSettings.get_setting("application/run/main_scene", "")
+		_error(0, 0, "PGD0091", "the game has 2D physics (%s) and 3D physics (%s): the match's 2D bodies (Box2D's) and 3D bodies (Box3D's) never meet, as Godot's 2D and 3D worlds don't, so a game has one or the other. Make its bodies all 2D or all 3D." % [flat_at, deep_at])
 
 
 func _error(line: int, col: int, code: String, message: String) -> void:
@@ -174,7 +224,9 @@ const TYPES := {"int": "int", "float": "float", "bool": "bool", "Vector2": "floa
 	"Vector2i": "int2", "Vector3i": "int3", "Quaternion": "quaternion", "Color": "Color"}
 ## A field or parameter of these types holds another node of the match: an Entity
 const NODE_TYPES := ["Node", "Node3D", "SimulatedIdentity", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D",
-	"SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D"]
+	"SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D",
+	"Node2D", "SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
+	"PhysicsBody2D", "RigidBody2D", "CollisionObject2D", "Area2D", "StaticBody2D", "AnimatableBody2D", "CharacterBody2D"]
 
 
 func _declare(c: Dictionary) -> void:
@@ -454,9 +506,9 @@ func _function(info: Dictionary, f: Dictionary) -> void:
 		var sig: String = f.name.substr(4)
 		if sig == "body_entered" or sig == "body_exited":
 			if BASES[info.base] == "":
-				_error(f.line, 1, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D to be touched." % [f.name, info.name])
+				_error(f.line, 1, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D (SimulatedArea2D, SimulatedRigidBody2D, SimulatedAnimatableBody2D or SimulatedCharacterBody2D in 2D) to be touched." % [f.name, info.name])
 			else:
-				_handler(info, f, "Box3D.Touched" if sig == "body_entered" else "Box3D.Parted", "t", ["other"])
+				_handler(info, f, box() + (".Touched" if sig == "body_entered" else ".Parted"), "t", ["other"])
 		elif _signals.has(sig):
 			var names := []
 			for p in _signals[sig].params:
@@ -506,8 +558,10 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 	for p in n.parents:
 		out.append("%s%s %s" % ["mut " if n.parents[p] == 2 else "", p, _comp_name(p)])
 	if n.xf > 0:
-		var xf := "Box3D.Body body" if BASES[info.base] != "" else "Transform transform"
+		var xf := "%s.Body body" % box() if BASES[info.base] != "" else "Transform transform"
 		out.append(("mut " if n.xf == 2 else "") + xf)
+	if n.character > 0:
+		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
 	if n.time:
 		out.append("Time time")
 	if n.devices:
@@ -515,10 +569,10 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 	if n.world > 0:
 		out.append(("mut " if n.world == 2 else "") + "World world")
 	if n.physics:
-		out.append("Box3D.Physics physics")
+		out.append("%s.Physics physics" % box())
 	if n.layers == 2:
 		out.append("mut GodotLayers layers")
-		out.append("mut Box3D.CollisionFilter filter")
+		out.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
 		out.append("GodotLayers layers")
 	for q in n.queries:
@@ -537,6 +591,8 @@ func _args(info: Dictionary, n: PurrLowerCtx.Needs, me: String) -> Array:
 		out.append(_comp_name(p))
 	if n.xf > 0:
 		out.append("body" if BASES[info.base] != "" else "transform")
+	if n.character > 0:
+		out.append("character")
 	if n.time:
 		out.append("time")
 	if n.devices:
@@ -615,7 +671,7 @@ func _tick(info: Dictionary, f: Dictionary) -> void:
 	if ctx.delta_used:
 		ctx.needs.time = true
 		pre.append("float %s = time.dt;" % f.params[0].name)
-	var before := "[Before(Box3D.PhysicsStages.Step)]\n" if physics else ""
+	var before := "[Before(%s.PhysicsStages.Step)]\n" % box() if physics else ""
 	_emit_body(ctx, f, info.file, "\n%ssystem %s_Tick(%s)" % [before, info.name, ", ".join(_params(info, ctx.needs, "system") + _withouts(info, f.name))], pre)
 
 
@@ -636,7 +692,7 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 	for i in fields.size():
 		var p: Dictionary = f.params[i]
 		var t := ctx.locals.get(p.name, "")
-		if event.begins_with("Box3D."):
+		if event.begins_with("Box3D.") or event.begins_with("Box2D."):
 			t = "Entity"
 		elif t == "" or t == p.type:
 			var sp: Dictionary = _signals[f.name.substr(4)].params[i]
@@ -664,7 +720,7 @@ func _global(info: Dictionary, f: Dictionary, event: String, params_of: Array) -
 		ctx.renamed[f.params[i].name] = "e." + params_of[i].name
 	ctx.run(f.body)
 	var n: PurrLowerCtx.Needs = ctx.needs
-	if n.xf > 0 or (n.comp == 2 and n.world > 0):
+	if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
 		_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a handler of the whole match's event isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % f.name)
 		return
 	if not n.parents.is_empty():
@@ -777,11 +833,20 @@ func _helper(info: Dictionary, f: Dictionary) -> void:
 func _scene(scene: Array) -> void:
 	var params := "with Main"
 	if physics:
-		params += ", mut Box3D.Physics physics"
+		params += ", mut %s.Physics physics" % box()
 	if scene.any(func(n): return not n.has("joint")):
 		params += ", mut GodotBuilt built"
+	if physics and flat:
+		# Box2D in Godot's units: a meter is PIXELS_PER_METER of them, told before every step (and here, before the
+		# first), and the world's speeds Box2D's own a meter (Godot's gravity is already in pixels)
+		_emit("\n// Box2D's world in Godot's 2D units: a meter is %s pixels, told before each step (a machine that joins from a\n// snapshot never had FillMain)\n[Before(Box2D.PhysicsStages.Step)]\nsystem Godot_Pixels()\n{\n    Box2D.UseLengthUnits(%s);\n}" % [_float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
 	_emit("\nevent(EarlySpawned) FillMain(%s)\n{" % params, "", 0)
-	if physics:
+	if physics and flat:
+		_emit("    Box2D.UseLengthUnits(%s);" % _float(PIXELS_PER_METER), "", 0)
+		_emit("    physics.gravity = %s;" % _float2(gravity_2d), "", 0)
+		_emit("    physics.contactSpeed = %s;\n    physics.bounceSpeed = %s;\n    physics.hitSpeed = %s;" % [
+			_float(3.0 * PIXELS_PER_METER), _float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
+	elif physics:
 		_emit("    physics.gravity = float3(0.0, %s, 0.0);" % _float(-gravity), "", 0)
 	var joints := []
 	var joined := {}   # the paths of bodies a joint names
@@ -803,10 +868,11 @@ func _scene(scene: Array) -> void:
 		var cls: String = n.get("class", "")
 		if not _shapes_held(n):
 			continue
-		var parts := _place(n, _float3(n.position), _quat(n.rotation))
+		var parts := _place(n, _float2(n.position), _float(n.angle)) if n.get("flat", false) else _place(n, _float3(n.position), _quat(n.rotation))
 		if parts.is_empty():
 			continue
-		_height_fields(n)
+		if not n.get("flat", false):
+			_height_fields(n)
 		# A body a simulated node is nested under has a Transform too, for it to be under: where the body is after
 		# each step (Godot_FollowBody)
 		if above.has(n.path) and not n.get("body", {}).is_empty():
@@ -835,7 +901,7 @@ func _scene(scene: Array) -> void:
 			spawned[n.path] = {"name": name, "node": nodes.size() - 1}
 		var lines := ["%sSpawn(%s); // %s" % ["var %s = " % name if name != "" else "", ", ".join(parts), n.path]]
 		for p in extra:
-			lines.append("Spawn(Box3D.Part { of = %s }, %s);" % [name, ", ".join(p)])
+			lines.append("Spawn(%s.Part { of = %s }, %s);" % [box(), name, ", ".join(p)])
 		for l in lines:
 			_emit("    " + l, "", 0)
 		if not up.is_empty():
@@ -907,6 +973,9 @@ func _refill() -> void:
 # spawned is under `root`, for it to go when the root does; `out` takes the lines, with `pad` before each
 func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad := "    ") -> void:
 	var d: Dictionary = j.joint
+	if d.get("flat", false):
+		_joint_2d(j, bodies)
+		return
 	var kinds := {"Pin": "SphericalJoint", "Hinge": "RevoluteJoint", "Slider": "PrismaticJoint", "ConeTwist": "SphericalJoint",
 		"Generic6DOF": ""}
 	_file = scene if scene != "" else ProjectSettings.get_setting("application/run/main_scene", "")
@@ -983,9 +1052,98 @@ func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad
 	out.append("%sSpawn(%s, Box3D.%s { %s }, GodotPart { root = root, node = -1 }); // %s" % [pad, joint, kind, ", ".join(settings), j.path])
 
 
+# A Joint2D of the main scene, as Box2D's (PurrBuild2D._joint): a PinJoint2D a revolute joint where the pin is, a
+# GrooveJoint2D a wheel joint (the groove along the joint's own y, from its place, as long as its Length; Body B's
+# anchor Initial Offset along it; B turns freely), a DampedSpringJoint2D a distance joint with a spring (from the
+# joint's place on A to Length along its y on B, at its Rest Length). A joint to the world (a node left empty) is to a
+# static body of its own where the joint is. Each frame is the joint's place and turn taken into its body's, so the
+# joint's angle is 0 where the scene has the bodies.
+func _joint_2d(j: Dictionary, bodies: Dictionary) -> void:
+	var d: Dictionary = j.joint
+	var kinds := {"Pin": "RevoluteJoint", "Groove": "WheelJoint", "DampedSpring": "DistanceJoint"}
+	_file = ProjectSettings.get_setting("application/run/main_scene", "")
+	if not kinds.has(d.kind):
+		_error(0, 0, "PGD0075", "%s is a %s, which the match doesn't join yet: use a PinJoint2D, GrooveJoint2D or DampedSpringJoint2D." % [j.path, d.kind])
+		_file = ""
+		return
+	var ends := []
+	for end in [d.a, d.b]:
+		if end == "":
+			ends.append({})
+		elif bodies.has(end):
+			ends.append(bodies[end])
+		else:
+			_error(0, 0, "PGD0076", "%s joins %s, which isn't a physics body of the scene: set the joint's Node A and Node B to RigidBody2D, StaticBody2D, AnimatableBody2D or CharacterBody2D nodes (or leave one empty for the world)." % [j.path, end.trim_prefix("?")])
+			_file = ""
+			return
+	if ends[0].is_empty() and ends[1].is_empty():
+		_file = ""
+		return
+	var at: Vector2 = d.position
+	var down: Vector2 = d.down
+	var turn: float = d.angle
+	var anchors := [at, at]   # where on A and on B, in the scene
+	var kind: String = kinds[d.kind]
+	var settings := PackedStringArray()
+	match d.kind:
+		"Pin":
+			if d.limit:
+				settings.append("enableLimit = true, lowerAngle = %s, upperAngle = %s" % [_float(d.lower), _float(d.upper)])
+			if d.motor:
+				# Provisional: Godot's pin motor has no greatest torque; the match's is one no body here reaches
+				settings.append("enableMotor = true, motorSpeed = %s, maxMotorTorque = 1e12" % _float(d.speed))
+		"Groove":
+			# Box2D's wheel moves along its frame's x: the frame turned so x is the joint's y
+			turn = down.angle()
+			anchors[1] = at + down * float(d.offset)
+			settings.append("enableSpring = false, enableLimit = true, lowerTranslation = 0.0, upperTranslation = %s" % _float(d.length))
+		"DampedSpring":
+			anchors[1] = at + down * float(d.length)
+			var rest: float = d.rest if d.rest > 0.0 else d.length
+			var mass := 0.0
+			var each := []
+			for e in ends:
+				var b: Dictionary = e.get("node", {}).get("body", {}) if not e.is_empty() else {}
+				if b.get("type", "") == "Dynamic":
+					each.append(float(b.get("mass", 1.0)))
+			if each.size() == 1:
+				mass = each[0]
+			elif each.size() == 2:
+				mass = each[0] * each[1] / (each[0] + each[1])
+			if mass <= 0.0 or d.stiffness <= 0.0:
+				_error(0, 0, "PGD0075", "%s is a spring%s: a DampedSpringJoint2D the match has joins a RigidBody2D, with a Stiffness above 0." % [j.path, " with a Stiffness of 0" if d.stiffness <= 0.0 else " between bodies that don't move"])
+				_file = ""
+				return
+			settings.append("length = %s, enableSpring = true, hertz = %s, dampingRatio = %s" % [_float(rest),
+				_float(sqrt(d.stiffness / mass) / TAU), _float(d.damping / (2.0 * sqrt(d.stiffness * mass)))])
+	_file = ""
+	var names := []
+	var frames := []
+	for k in 2:
+		var e: Dictionary = ends[k]
+		var p: Vector2 = anchors[k]
+		if e.is_empty():
+			var name := "world_%s" % j.path.validate_node_name().replace("/", "_")
+			_emit("    var %s = Spawn(Box2D.Body { type = Box2D.BodyType.Static, position = %s }); // %s's world" % [name, _float2(p), j.path], "", 0)
+			frames.append("anchor%s = float2(0.0, 0.0), angle%s = %s" % ["AB"[k], "AB"[k], _float(turn)])
+			names.append(name)
+			continue
+		var place: Vector2 = e.node.position
+		var angle: float = e.node.angle
+		names.append(e.name)
+		frames.append("anchor%s = %s, angle%s = %s" % ["AB"[k], _float2((p - place).rotated(-angle)), "AB"[k], _float(wrapf(turn - angle, -PI, PI))])
+	var joint := "Box2D.Joint { a = %s, b = %s, %s, %s%s }" % [names[0], names[1], frames[0], frames[1], ", collideConnected = true" if d.collide else ""]
+	_emit("    Spawn(%s, Box2D.%s { %s }); // %s" % [joint, kind, ", ".join(settings), j.path], "", 0)
+
+
 ## A shown node's entry in godot.json, with a body's scale where it has one: the runner places the node with it, as
 ## Godot's physics writes a RigidBody3D's transform back with none
 static func _scaled(entry: Dictionary, n: Dictionary) -> Dictionary:
+	if n.get("flat", false):
+		var f: Vector2 = n.get("scale", Vector2.ONE)
+		if not n.get("body", {}).is_empty() and not f.is_equal_approx(Vector2.ONE):
+			entry["scale"] = [f.x, f.y]
+		return entry
 	var s: Vector3 = n.get("scale", Vector3.ONE)
 	if not n.get("body", {}).is_empty() and not s.is_equal_approx(Vector3.ONE):
 		entry["scale"] = [s.x, s.y, s.z]
@@ -1085,6 +1243,8 @@ static func _joint_mass(ends: Array, at: Vector3, axis: Vector3, lin: bool) -> f
 ## The components that place a node: its body and shapes, or its Transform; [] for a node that's neither
 func _place(n: Dictionary, position: String, rotation: String) -> Array:
 	var body: Dictionary = n.get("body", {})
+	if n.get("flat", false):
+		return _place_2d(n, position, rotation)
 	if body.is_empty():
 		if n.get("class", "") == "":
 			return []
@@ -1113,9 +1273,143 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 	return out
 
 
+## A 2D node's components (PurrBuild2D's description): its Box2D.Body at `position` and `angle` with Godot's settings,
+## its filter's mark, its first shape of each kind (_shapes_2d), and a CharacterBody2D's GodotCharacter2D
+func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
+	var body: Dictionary = n.get("body", {})
+	if body.is_empty():
+		return []
+	var type: String = {"Character": "Kinematic", "Area": "Kinematic"}.get(body.type, body.type)
+	var b := PackedStringArray(["type = Box2D.BodyType." + type, "position = " + position])
+	if angle != "0.0":
+		b.append("angle = " + angle)
+	if body.type == "Dynamic":
+		if body.get("gravity_scale", 1.0) != 1.0:
+			b.append("gravityScale = " + _float(body.gravity_scale))
+		if body.get("linear_damp", 0.0) != 0.0:
+			b.append("linearDamping = " + _float(body.linear_damp))
+		if body.get("angular_damp", 0.0) != 0.0:
+			b.append("angularDamping = " + _float(body.angular_damp))
+		b.append("sleepSpeed = " + _float(body.get("sleep_speed", 2.0) if body.get("can_sleep", true) else 0.0))
+		if body.get("lock_rotation", false):
+			b.append("fixedRotation = true")
+		if body.get("continuous", false):
+			b.append("bullet = true")
+		if body.get("sleeping", false):
+			b.append("asleep = true")
+	var out := ["Box2D.Body { %s }" % ", ".join(b), _filter_mark(body)]
+	var shapes := _shapes(n)
+	if not shapes.is_empty():
+		out.append_array(shapes[0])   # the first shape of each kind is the body's own; _parts gives the rest
+	if body.type == "Character" and n.get("class", "") != "":
+		out.append(_character(n))
+	return out
+
+
+# A simulated CharacterBody2D's GodotCharacter2D: its velocity and Godot's settings of move_and_slide as the scene has
+# them, and the one shape it moves by (_shapes_held said where it hasn't one Box2D casts)
+func _character(n: Dictionary) -> String:
+	var c: Dictionary = n.body.character
+	var f := PackedStringArray()
+	if c.velocity != Vector2.ZERO:
+		f.append("velocity = " + _float2(c.velocity))
+	f.append_array(["up = " + _float2(c.up), "floorMaxAngle = " + _float(c.floor_max_angle), "snap = " + _float(c.snap),
+		"margin = " + _float(c.margin), "slides = %d" % c.slides])
+	if not c.stop_on_slope:
+		f.append("stopOnSlope = false")
+	var shapes: Array = n.body.get("shapes", [])
+	var s: Dictionary = shapes[0] if shapes.size() == 1 else {}
+	_characters[n["class"]] = s
+	match s.get("kind", ""):
+		"Box": f.append_array(["shape = 0", "size = " + _float2(s.size), "offset = " + _float2(s.offset)])
+		"Circle": f.append_array(["shape = 1", "radius = " + _float(s.radius), "offset = " + _float2(s.offset)])
+		"Capsule": f.append_array(["shape = 2", "a = " + _float2(s.a), "b = " + _float2(s.b), "radius = " + _float(s.radius)])
+	return "GodotCharacter2D { %s }" % ", ".join(f)
+
+
+# A 2D body's shapes as Box2D's, grouped as _shapes' are: each solid one weighing the body's mass over its area (Box2D
+# weighs a shape by its density and area, Godot spreads a body's mass over its shapes by their areas)
+func _shapes_2d(n: Dictionary) -> Array:
+	var body: Dictionary = n.get("body", {})
+	var area := 0.0
+	for s in body.get("shapes", []):
+		area += float(s.get("area", 0.0))
+	var density := float(body.get("mass", 1.0)) / area if body.get("type", "") == "Dynamic" and area > 0.0 else 1.0
+	var own := []
+	var extra := []
+	var kinds := {}
+	for s in body.get("shapes", []):
+		if s.kind == "Unsupported" or s.has("one_way"):
+			continue   # _shapes_held said it
+		var f := PackedStringArray()
+		match s.kind:
+			"Box":
+				f.append("size = " + _float2(s.size))
+				if s.offset != Vector2.ZERO:
+					f.append("offset = " + _float2(s.offset))
+			"Circle":
+				f.append("radius = " + _float(s.radius))
+				if s.offset != Vector2.ZERO:
+					f.append("offset = " + _float2(s.offset))
+			"Capsule":
+				f.append_array(["a = " + _float2(s.a), "b = " + _float2(s.b), "radius = " + _float(s.radius)])
+			"Polygon":
+				f.append("points = [%s]" % ", ".join(s.points.map(func(p): return _float2(p))))
+			"Segment":
+				f.append_array(["a = " + _float2(s.a), "b = " + _float2(s.b)])
+		if s.kind != "Segment" and density != 1.0:
+			f.append("density = " + _float(density))
+		f.append("friction = " + _float(s.get("friction", 1.0)))
+		if s.get("bounce", 0.0) != 0.0:
+			f.append("bounce = " + _float(s.bounce))
+		if body.get("type", "") == "Area":
+			f.append("sensor = true")
+		var text := "Box2D.%s { %s }" % [s.kind, ", ".join(f)]
+		if kinds.has(s.kind):
+			extra.append([text, _filter_mark(body)])
+		else:
+			kinds[s.kind] = true
+			own.append(text)
+	if own.is_empty():
+		return []
+	return [own] + extra
+
+
+# Whether the match holds each shape and setting of a 2D body: a shape Box2D has no kind for (a WorldBoundaryShape2D,
+# a SeparationRayShape2D), a one-way shape, a body's own center of mass or inertia, a floating character and a
+# character with no one shape to move by are said
+func _shapes_held_2d(n: Dictionary, scene := "") -> bool:
+	var body: Dictionary = n.get("body", {})
+	var path: String = n.get("path", scene)
+	var problems := []
+	for s in body.get("shapes", []):
+		if s.has("one_way"):
+			problems.append(["PGD0092", "%s's %s collides one way, which the match doesn't carry yet: turn One Way Collision off (a platform the match lets through from below is not built)." % [path, s.one_way]])
+		elif s.kind == "Unsupported":
+			problems.append(["PGD0087", "%s's %s is a %s, which the match doesn't have: use a rectangle, circle, capsule, segment, convex or concave polygon shape, or a CollisionPolygon2D (a floor as wide as the level for a WorldBoundaryShape2D)." % [path, s.path, s["class"]]])
+	if body.get("custom_center", false):
+		problems.append(["PGD0092", "%s has its own center of mass, which the match doesn't carry yet: set Center of Mass Mode to Auto." % path])
+	if body.get("inertia", 0.0) > 0.0:
+		problems.append(["PGD0092", "%s has an inertia of its own (%s), which the match doesn't carry yet: set Inertia to 0, its shapes', or Lock Rotation where it shouldn't turn." % [path, body.inertia]])
+	if body.get("type", "") == "Character" and n.get("class", "") != "":
+		var shapes: Array = body.get("shapes", [])
+		if body.character.floating:
+			problems.append(["PGD0093", "%s moves in Floating mode, which the match's move_and_slide doesn't yet: set Motion Mode to Grounded." % path])
+		elif shapes.size() != 1 or not shapes[0].kind in ["Box", "Circle", "Capsule"]:
+			problems.append(["PGD0093", "%s has %s, and the match's move_and_slide moves a character by one rectangle, circle or capsule: give it one CollisionShape2D of those." % [path, "no shape" if shapes.is_empty() else "%d shapes" % shapes.size() if shapes.size() > 1 else "a %s" % shapes[0].kind.to_lower()]])
+	if not problems.is_empty():
+		_file = scene if scene != "" else ProjectSettings.get_setting("application/run/main_scene", "")
+		for p in problems:
+			_error(0, 0, p[0], p[1])
+		_file = ""
+	return problems.is_empty()
+
+
 # Whether the match holds each shape of a main-scene node's body: a shape Box3D has no kind for, and a triangle mesh
 # or a height field on a body that moves, are said (Box3D's are static, as Godot's are meant to be)
 func _shapes_held(n: Dictionary, scene := "") -> bool:
+	if n.get("flat", false):
+		return _shapes_held_2d(n, scene)
 	var body: Dictionary = n.get("body", {})
 	var held := true
 	var path: String = n.get("path", scene)
@@ -1175,6 +1469,8 @@ func _parts(n: Dictionary) -> Array:
 # A body's shapes, scaled as the node and the CollisionShape3D are, grouped so that the first group holds one of each
 # kind (the body's own: Box3D takes one of each a body) and each group after it one shape (a part)
 func _shapes(n: Dictionary) -> Array:
+	if n.get("flat", false):
+		return _shapes_2d(n)
 	var body: Dictionary = n.get("body", {})
 	var scale: Vector3 = n.get("scale", Vector3.ONE)
 	var own := []
@@ -1282,7 +1578,7 @@ func _resolve_filters(s: String) -> String:
 	for k in keys:
 		active = active or not k.begins_with("1:1:")
 	if keys.size() > RAY_BIT:
-		_error(0, 0, "PGD0084", "the game's bodies have %d different collision layers and masks (with an Area3D's apart%s), and the match tells %d apart: give bodies that meet the same things the same layer and mask." % [keys.size(), ", and those code sets them to" if not _layer_ops.is_empty() else "", RAY_BIT])
+		_error(0, 0, "PGD0084", "the game's bodies have %d different collision layers and masks (with an Area's apart%s), and the match tells %d apart: give bodies that meet the same things the same layer and mask." % [keys.size(), ", and those code sets them to" if not _layer_ops.is_empty() else "", RAY_BIT])
 		return s
 	var lookup := PackedStringArray()
 	var layers := []
@@ -1307,14 +1603,14 @@ func _resolve_filters(s: String) -> String:
 				meets = (layers[i] & masks[j]) != 0 or (layers[j] & masks[i]) != 0
 			if meets:
 				met |= 1 << j
-		var filter := "Box3D.CollisionFilter { category = 0x%x, mask = 0x%x }" % [1 << i, met]
+		var filter := "%s.CollisionFilter { category = 0x%x, mask = 0x%x }" % [box(), 1 << i, met]
 		var text := (", " + filter) if active else ""
 		if _helpers_used.has("Layers"):
 			text += ", GodotLayers { layer = %d, mask = %d }" % [layers[i], masks[i]]
 		s = s.replace(", @@filter:%s@@" % keys[i], text)
 		lookup.append("        if (layer == %d && mask == %d && area == %s) return %s;" % [layers[i], masks[i], "true" if areas[i] else "false", filter])
 	# A body's filter where code sets its layer or mask: each one it can have, worked out above
-	s = s.replace("@@layer-filters@@", "    Box3D.CollisionFilter Filter(long layer, long mask, bool area)\n    {\n%s\n        return Box3D.CollisionFilter { category = 0, mask = 0 };\n    }" % "\n".join(lookup))
+	s = s.replace("@@layer-filters@@", "    %s.CollisionFilter Filter(long layer, long mask, bool area)\n    {\n%s\n        return %s.CollisionFilter { category = 0, mask = 0 };\n    }" % [box(), "\n".join(lookup), box()])
 	# A ray: what its mask has of each body's layer; nothing to write where it has every body's
 	var re := RegEx.create_from_string(", @@ray:(-?\\d+)@@")
 	for m in re.search_all(s):
@@ -1329,7 +1625,7 @@ func _resolve_filters(s: String) -> String:
 		# Where no body has a filter, a ray that meets layer 1 meets them all, as it does with none of its own
 		var text := ""
 		if active or (ray & 1) == 0:
-			text = ", Box3D.QueryFilter { category = 0x%x, mask = %s }" % [1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
+			text = ", %s.QueryFilter { category = 0x%x, mask = %s }" % [box(), 1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
 		s = s.replace(m.get_string(0), text)
 	return s
 
@@ -1395,6 +1691,11 @@ func _scenes_code() -> void:
 			values.append("        if (scene == %d) return %s { %s };" % [i, cls, ", ".join(_field_values(cls, info.get("fields", {})))])
 			if not _shapes_held(info, scenes[i].path):
 				continue
+			if info.get("flat", false) and not info.get("nested", []).is_empty():
+				_file = scenes[i].path
+				_error(0, 0, "PGD0095", "%s has nodes under its root (%s), and a 2D scene code instantiates is its root alone in the match yet: make the root the scene's one physics body, its CollisionShape2D children its shapes, and anything else of the scene this machine's (not simulated)." % [scenes[i].path, info.nested[0].path])
+				_file = ""
+				continue
 			var parts := _place(info, "position", "rotation")
 			parts.append_array(_chain_values(cls, info.get("fields", {})).slice(0, -1))   # its ancestors', as the scene has them
 			parts.append("value")
@@ -1434,8 +1735,9 @@ func _scenes_code() -> void:
 		_emit("    %s %s(int scene)\n    {\n%s\n        return %s { };\n    }" % [cls, cls, "\n".join(values), cls], "", 0)
 		for nest in nests:
 			_emit(nest, "", 0)
-		_emit("    void Spawn%s(int scene, float3 position, quaternion rotation, %s value, bool owned, PlayerID owner)\n    {\n%s\n        Debug.Log($\"Purr: no scene with a %s at its root is number {scene}: set the PackedScene in the Inspector\");\n    }" % [
-			cls, cls, "\n".join(spawns), cls], "", 0)
+		var place := "float2 position, float rotation" if _classes[cls].base in FLAT_BASES else "float3 position, quaternion rotation"
+		_emit("    void Spawn%s(int scene, %s, %s value, bool owned, PlayerID owner)\n    {\n%s\n        Debug.Log($\"Purr: no scene with a %s at its root is number {scene}: set the PackedScene in the Inspector\");\n    }" % [
+			cls, place, cls, "\n".join(spawns), cls], "", 0)
 	_emit("}", "", 0)
 
 
@@ -1528,6 +1830,125 @@ func _heard_taps() -> void:
 		_emit("[Embed] local event(verified %s heard) PurrEmbed_%s_Verified() { }" % [e, e], "", 0)
 
 
+# A CharacterBody2D's state and Godot's move_and_slide, as the match has them (notes/godot/physics2d.md, Characters):
+# its shape cast along its velocity by the tick's length, stopped where it meets something its mask has, slid along
+# that, up to `slides` times, each hit a floor, a wall or a ceiling by floor_max_angle against up_direction; kept on
+# the floor it stood on (floor_snap_length) while it doesn't go up. Box2D's cast stops a slop short of what it meets
+# (0.005 m) and says nothing of which way out where it starts that close, so a character is kept two slops away
+# (Provisional: Godot's keeps safe_margin, 0.08 pixels). The body is Box2D's kinematic one, given the speed that takes
+# it where the casts said over the step, so it pushes what it walks into; still after the step (Godot_CharacterStill).
+func _character_code() -> void:
+	var slop := 0.005 * PIXELS_PER_METER
+	_emit("""
+// A CharacterBody2D's velocity, Godot's move_and_slide settings, the shape it's cast as and what its last move met
+component GodotCharacter2D
+{
+    float2 velocity;
+    float2 up = float2(0.0, -1.0);
+    float floorMaxAngle = 0.785398;
+    float snap = 1.0;
+    float margin = 0.08;
+    int slides = 4;
+    bool stopOnSlope = true;
+    int shape; // 0 a rectangle (size, offset), 1 a circle (radius, offset), 2 a capsule (a, b, radius)
+    float2 size;
+    float2 offset;
+    float radius;
+    float2 a;
+    float2 b;
+    bool onFloor;
+    bool onWall;
+    bool onCeiling;
+    float2 floorNormal;
+    float2 wallNormal;
+}
+
+// A character moves only by move_and_slide, in the tick it's called
+[After(Box2D.PhysicsStages.Step)]
+system Godot_CharacterStill(mut Box2D.Body body, with GodotCharacter2D)
+{
+    body.velocity = float2(0.0, 0.0);
+}
+
+namespace Godot.Characters
+{
+    bool CastCharacter(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, out Box2D.RayHit hit, Box2D.QueryFilter filter)
+    {
+        if (c.shape == 1) return physics.Cast(Box2D.Circle { radius = c.radius, offset = c.offset }, from, body.angle, from + motion, out hit, body, false, filter);
+        if (c.shape == 2) return physics.Cast(Box2D.Capsule { a = c.a, b = c.b, radius = c.radius }, from, body.angle, from + motion, out hit, body, false, filter);
+        return physics.Cast(Box2D.Box { size = c.size, offset = c.offset }, from, body.angle, from + motion, out hit, body, false, filter);
+    }
+
+    bool MoveAndSlide(Box2D.Physics physics, mut Box2D.Body body, mut GodotCharacter2D c, float dt, Box2D.QueryFilter filter = default)
+    {
+        float slop = %s;
+        float gap = %s;
+        float floor = Math.Cos(c.floorMaxAngle) - 0.0001;
+        bool was = c.onFloor;
+        c.onFloor = false;
+        c.onWall = false;
+        c.onCeiling = false;
+        mut bool collided = false;
+        mut float2 at = body.position;
+        mut float2 motion = c.velocity * dt;
+        for (mut int i = 0; i < c.slides; i++)
+        {
+            if (Math.LengthSq(motion) < 0.000001) break;
+            bool met = CastCharacter(physics, body, c, at, motion, out var hit, filter);
+            if (!met)
+            {
+                at += motion;
+                break;
+            }
+            collided = true;
+            if (Math.LengthSq(hit.normal) < 0.5)
+            {
+                // It starts as close as a slop to something (placed touching it): out along up, and on
+                at += c.up * gap;
+                continue;
+            }
+            float2 n = hit.normal;
+            at += motion * hit.fraction + n * (gap - slop);
+            mut float2 rest = motion * (1.0 - hit.fraction);
+            float up = Math.Dot(n, c.up);
+            if (up >= floor)
+            {
+                c.onFloor = true;
+                c.floorNormal = n;
+                // What pulls it down doesn't slide it down a floor
+                if (c.stopOnSlope && Math.Dot(rest, c.up) < 0.0) rest -= c.up * Math.Dot(rest, c.up);
+            }
+            else if (-up >= floor)
+            {
+                c.onCeiling = true;
+            }
+            else
+            {
+                c.onWall = true;
+                c.wallNormal = n;
+            }
+            motion = rest - n * Math.Dot(rest, n);
+            float into = Math.Dot(c.velocity, n);
+            if (into < 0.0) c.velocity -= n * into;
+        }
+        // On the floor it stood on, while it doesn't go up: down to it by as much as floor_snap_length
+        if (!c.onFloor && was && Math.Dot(c.velocity, c.up) <= 0.0)
+        {
+            float2 down = c.up * -(c.snap + gap);
+            bool met = CastCharacter(physics, body, c, at, down, out var under, filter);
+            if (met && Math.Dot(under.normal, c.up) >= floor)
+            {
+                at += down * under.fraction + under.normal * (gap - slop);
+                c.onFloor = true;
+                c.floorNormal = under.normal;
+            }
+        }
+        body.velocity = (at - body.position) / dt;
+        return collided;
+    }
+}""".replace("\r", "") % [_float(slop), _float(2.0 * slop)], "", 0)   # (a checkout's line ends aren't the text's)
+
+
 func _godot_helpers() -> void:
 	if _helpers_used.is_empty():
 		return
@@ -1535,7 +1956,12 @@ func _godot_helpers() -> void:
 	if _helpers_used.has("AuthorityOf"):
 		_emit("    PlayerID AuthorityOf(World world, Entity e)\n    {\n        if (world.TryGet<Owner>(e, out var o)) return o.player;\n        return default;\n    }", "", 0)
 	if _helpers_used.has("IsDynamic"):
-		_emit("    bool IsDynamic(World world, Entity e)\n    {\n        return world.TryGet<Box3D.Body>(e, out var b) && b.type == Box3D.BodyType.Dynamic;\n    }", "", 0)
+		_emit("    bool IsDynamic(World world, Entity e)\n    {\n        return world.TryGet<%s.Body>(e, out var b) && b.type == %s.BodyType.Dynamic;\n    }" % [box(), box()], "", 0)
+	# Another 2D node's place and turn: its body's, in the world (zero once it's gone)
+	if _helpers_used.has("PositionOf2D"):
+		_emit("    float2 PositionOf2D(World world, Entity e)\n    {\n        if (world.TryGet<Box2D.Body>(e, out var b)) return b.position;\n        return default;\n    }", "", 0)
+	if _helpers_used.has("AngleOf2D"):
+		_emit("    float AngleOf2D(World world, Entity e)\n    {\n        if (world.TryGet<Box2D.Body>(e, out var b)) return b.angle;\n        return 0.0;\n    }", "", 0)
 	# Another node's place: a body's is its body's (in the world), any other's its Transform's, the world's through
 	# LocalToWorld (its parents' too)
 	var places := {"PositionOf": ["float3", "position", "if (world.Has<Transform>(e)) return world.LocalToWorld(e).c3.xyz;"],
@@ -1558,7 +1984,7 @@ func _godot_helpers() -> void:
 	for key in _calls:
 		_emit(_calls[key], "", 0)
 	if _helpers_used.has("Impulse"):
-		_emit("    void Impulse(mut World world, Entity e, float3 impulse)\n    {\n        if (world.Has<Box3D.Body>(e)) world.Edit<Box3D.Body>(e, b) { b.impulse += impulse; }\n    }", "", 0)
+		_emit("    void Impulse(mut World world, Entity e, %s impulse)\n    {\n        if (world.Has<%s.Body>(e)) world.Edit<%s.Body>(e, b) { b.impulse += impulse; }\n    }" % ["float2" if flat else "float3", box(), box()], "", 0)
 	if not _layer_ops.is_empty():
 		_emit("@@layer-filters@@", "", 0)   # Filter(layer, mask, area), written when every layer is known (_resolve_filters)
 	_emit("}", "", 0)
@@ -1577,6 +2003,10 @@ static func _value(v) -> String:
 		TYPE_QUATERNION: return _quat(v)
 		TYPE_COLOR: return "Color(%s, %s, %s, %s)" % [_float(v.r), _float(v.g), _float(v.b), _float(v.a)]
 	return ""
+
+
+static func _float2(v: Vector2) -> String:
+	return "float2(%s, %s)" % [_float(v.x), _float(v.y)]
 
 
 static func _float3(v: Vector3) -> String:

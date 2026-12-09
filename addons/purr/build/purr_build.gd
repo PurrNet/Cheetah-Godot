@@ -112,6 +112,8 @@ func lower_project() -> PurrLower:
 	var simulated := _simulated_paths(scripts)
 	lower.scene_reader = func(path: String) -> Dictionary: return _scene_root(path, simulated)
 	lower.gravity = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
+	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
+		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
 	lower.events_scripts = _events_scripts()
 	lower.lower(scripts, scene, actions, title)
@@ -126,7 +128,7 @@ func lower_project() -> PurrLower:
 	# The physics package, where the game has bodies
 	var packages := SOURCE.path_join("purr.packages")
 	if lower.physics:
-		_write(packages, "box3d\n")
+		_write(packages, "box2d\n" if lower.flat else "box3d\n")
 	elif FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
@@ -156,7 +158,7 @@ func _errors() -> int:
 	return n
 
 
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedArea3D)\\b"
+const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 
 const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
@@ -230,7 +232,7 @@ func _gd_files(dir: String, out: Array) -> void:
 static func is_simulated(script: Script) -> bool:
 	var s := script
 	while s:
-		if s.get_global_name() in ["SimulatedIdentity", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D", "SimulatedArea3D"]:
+		if s.get_global_name() in PurrLower.BASES:
 			return s != script
 		s = s.get_base_script()
 	return false
@@ -264,6 +266,8 @@ func _walk(root: Node, node: Node, simulated: Dictionary, out: Array) -> void:
 	var d := describe(root, node, simulated)
 	if not d.is_empty():
 		out.append(d)
+		out.append_array(d.get("more", []))   # a TileMapLayer's other physics layers, each a body of its own
+		d.erase("more")
 	for child in node.get_children():
 		_walk(root, child, simulated, out)
 
@@ -281,6 +285,11 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 		var nested := []
 		for child in root.get_children():
 			_walk(root, child, simulated, nested)
+		if root is Node2D:
+			# A 2D scene's nodes under its root aren't carried yet: the lowering says so (PurrLower._nest)
+			d["nested"] = nested
+			root.free()
+			return d
 		var to_root := (root as Node3D).transform.affine_inverse()
 		for n in nested:
 			var at: Dictionary = n.get("joint", n)
@@ -294,6 +303,8 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 ## What the match has of a node: {path, class ("" for scenery), fields, position, rotation, scale (in the world), body
 ## ({} for none: {type, mass, ..., locks, shapes})}; {} for a node the match hasn't
 static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
+	if node is Node2D:
+		return PurrBuild2D.describe(root, node as Node2D, simulated)
 	if not (node is Node3D):
 		return {}
 	if node is Joint3D:

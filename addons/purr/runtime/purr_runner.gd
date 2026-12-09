@@ -191,9 +191,9 @@ func _find_nodes(folder: String) -> void:
 		_keep_scale(node, n)
 		if node == null:
 			push_warning("Purr: the build had a simulated node at %s, and this scene has none there: build the game again after changing the scene." % n.path)
-		elif node is RigidBody3D:
+		elif node is RigidBody3D or node is RigidBody2D:
 			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
-			_freeze(node as RigidBody3D)
+			_freeze(node)
 		_nodes.append(node)
 		_classes.append(n["class"])
 		_parents.append(int(n.get("parent", -1)))
@@ -288,26 +288,32 @@ func _show(p: PurrPacket) -> void:
 	_by_entity = shown
 
 
-# The RigidBody3Ds of a scene instantiated for the match: the match moves them, not Godot's physics
+# The RigidBody3Ds and RigidBody2Ds of a scene instantiated for the match: the match moves them, not Godot's physics
 func _freeze_bodies(node: Node) -> void:
-	if node is RigidBody3D:
-		_freeze(node as RigidBody3D)
+	if node is RigidBody3D or node is RigidBody2D:
+		_freeze(node)
 	for child in node.get_children():
 		_freeze_bodies(child)
 
 
-# A RigidBody3D the match moves
-func _freeze(body: RigidBody3D) -> void:
-	body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
-	body.freeze = true
+# A RigidBody3D or RigidBody2D the match moves
+func _freeze(body: Node) -> void:
+	if body is RigidBody2D:
+		(body as RigidBody2D).freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
+		(body as RigidBody2D).freeze = true
+		return
+	(body as RigidBody3D).freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	(body as RigidBody3D).freeze = true
 
 
 # A body's scale as the scene has it (godot.json's `scale`), which the node is placed with: Godot's physics writes a
-# RigidBody3D's transform back with no scale now and then, so the node's own can't be read back
+# RigidBody3D's transform back with no scale now and then, so the node's own can't be read back (a 2D body's too)
 static func _keep_scale(node: Node, entry: Dictionary) -> void:
 	var s: Array = entry.get("scale", [])
 	if node != null and s.size() == 3:
 		node.set_meta(&"purr_scale", Vector3(s[0], s[1], s[2]))
+	elif node != null and s.size() == 2:
+		node.set_meta(&"purr_scale", Vector2(s[0], s[1]))
 
 
 # One entity's node as the match has it this tick: its place, alive and whose, and its fields for later; `part` is
@@ -320,7 +326,12 @@ func _show_entity(e, node: Node, cls: String, key: String, me: int, shown: Dicti
 	var body = e.components.get("Box3D.Body")
 	var t = e.components.get("Transform")
 	var source = e.components.get("GodotSource")
-	if body != null and node is Node3D:
+	var flat = e.components.get("Box2D.Body") if body == null else null
+	if flat != null and node is Node2D:
+		# A 2D body: at its place and turn, with the scale the scene gives it (the match's shapes have it already)
+		var scale: Vector2 = node.get_meta(&"purr_scale") if node.has_meta(&"purr_scale") else (node as Node2D).global_scale
+		(node as Node2D).global_transform = Transform2D(flat.angle, scale, 0.0, flat.position)
+	elif body != null and node is Node3D:
 		# The node keeps its own scale: the match's shapes have it already
 		var scale: Vector3 = node.get_meta(&"purr_scale") if node.has_meta(&"purr_scale") else (node as Node3D).global_transform.basis.get_scale()
 		(node as Node3D).global_transform = Transform3D(Basis(body.rotation) * Basis.from_scale(scale), body.position)
@@ -339,7 +350,7 @@ func _show_entity(e, node: Node, cls: String, key: String, me: int, shown: Dicti
 		node.alive = true
 		var owner_of = e.components.get("Owner")
 		node.mine = owner_of != null and owner_of.player == me
-	if node is Node3D:
+	if node is Node3D or node is CanvasItem:
 		node.visible = true
 	# Its class's component, and each ancestor's (`extends Enemy`: an Enemy's fields are on the Enemy component)
 	for c in _chain_of(node, cls):
@@ -350,7 +361,8 @@ func _show_entity(e, node: Node, cls: String, key: String, me: int, shown: Dicti
 
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
-const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited"}
+const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box2D.Touched": "body_entered",
+	"Box2D.Parted": "body_exited"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 var _refused := {}   # "<node id>:<signal>" said once: connected to the match's own handler
