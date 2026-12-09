@@ -39,6 +39,9 @@ func _init() -> void:
 	_list.set_column_expand(0, false)
 	_list.set_column_custom_minimum_width(0, 260)
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Room for five rows whatever is above the list: the link's row is three lines tall while no project is linked,
+	# and a list squeezed into the panel's last 46 px has its first row under the toast of the problem it lists
+	_list.custom_minimum_size = Vector2(0, 120)
 	_list.item_activated.connect(_open)
 	add_child(_list)
 
