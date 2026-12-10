@@ -41,6 +41,8 @@ var gravity_2d := Vector2(0.0, 980.0)
 var flat := false
 ## Whether a player takes the match over when its host leaves (Project Settings > Purr > Host Migration)
 var host_migration := false
+## Historical collider query window in seconds (Project Settings > Purr > Max Rewind; 0 disables history)
+var max_rewind := 0.0
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
 var events_scripts: Array = []
@@ -125,8 +127,9 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 			physics = true
 	_dimensions(scene)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
-	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = 4;%s }" % [_escape(title), Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30,
-		" hostMigration = true;" if host_migration else ""], "", 0)
+	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = 4;%s%s }" % [_escape(title), Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30,
+		" hostMigration = true;" if host_migration else "",
+		(" maxRewind = %s;" % _float(max_rewind)) if max_rewind > 0.0 else ""], "", 0)
 	_emit("scene Main { }", "", 0)
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
 	_emit("component GodotScene { int scene; } // Which scene an entity code instantiated stands for", "", 0)
@@ -570,6 +573,8 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 		out.append(("mut " if n.world == 2 else "") + "World world")
 	if n.physics:
 		out.append("%s.Physics physics" % box())
+	if n.view_time:
+		out.append("ViewTime viewTime")
 	if n.layers == 2:
 		out.append("mut GodotLayers layers")
 		out.append("mut %s.CollisionFilter filter" % box())
@@ -601,6 +606,8 @@ func _args(info: Dictionary, n: PurrLowerCtx.Needs, me: String) -> Array:
 		out.append("world")
 	if n.physics:
 		out.append("physics")
+	if n.view_time:
+		out.append("viewTime")
 	if n.layers > 0:
 		out.append("layers")
 	if n.layers == 2:
@@ -1259,6 +1266,8 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 			b.append("linearDamping = " + _float(body.linear_damp))
 		if body.get("angular_damp", 0.0) != 0.0:
 			b.append("angularDamping = " + _float(body.angular_damp))
+	if body.get("rewind", false):
+		b.append("rewind = true")
 	var out := ["Box3D.Body { %s }" % ", ".join(b)]
 	var locks: Array = body.get("locks", [])
 	if not locks.is_empty():
@@ -1297,6 +1306,8 @@ func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 			b.append("bullet = true")
 		if body.get("sleeping", false):
 			b.append("asleep = true")
+	if body.get("rewind", false):
+		b.append("rewind = true")
 	var out := ["Box2D.Body { %s }" % ", ".join(b), _filter_mark(body)]
 	var shapes := _shapes(n)
 	if not shapes.is_empty():

@@ -17,6 +17,7 @@ class Needs:
 	var devices := false
 	var world := 0
 	var physics := false # Box3D's world, read: a raycast
+	var view_time := false # Owning player's engine-stamped ViewTime (Simulated.rewind_3d / rewind_2d)
 	var queries := {}    # class: whether its rows' fields are read
 	var me := false      # the entity itself (a helper's argument)
 	var layers := 0      # its collision layer and mask (GodotLayers): 1 read, 2 set (and its CollisionFilter with them)
@@ -32,6 +33,7 @@ class Needs:
 		devices = devices or o.devices
 		world = maxi(world, o.world)
 		physics = physics or o.physics
+		view_time = view_time or o.view_time
 		for q in o.queries:
 			queries[q] = queries.get(q, false) or o.queries[q]
 		me = me or o.me
@@ -40,7 +42,7 @@ class Needs:
 		return key() != before
 
 	func key() -> String:
-		return "%d%s%d%s%s%d%s%s%s%d%d" % [comp, parents, xf, time, devices, world, physics, queries, me, layers, character]
+		return "%d%s%d%s%s%d%s%s%s%s%d%d" % [comp, parents, xf, time, devices, world, physics, view_time, queries, me, layers, character]
 
 
 const TYPES := PurrLower.TYPES
@@ -253,6 +255,20 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	if v.k == "attr" and v.name == "direct_space_state":
 		locals[s.name] = "Space"
 		return true
+	if v.k == "call" and v.callee.k == "attr" and v.callee.obj.k == "name" and v.callee.obj.id == "Simulated" and v.callee.name in ["rewind_3d", "rewind_2d"]:
+		var want_flat: bool = v.callee.name == "rewind_2d"
+		if want_flat != lower.flat:
+			err(v, "PGD0077", "`Simulated.%s()` is for a %s game: use `Simulated.%s()` here." % [v.callee.name, "2D" if want_flat else "3D", "rewind_2d" if lower.flat else "rewind_3d"])
+			return true
+		if not v.args.is_empty():
+			err(v, "PGD0077", "`Simulated.%s()` takes no arguments." % v.callee.name)
+			return true
+		needs.physics = true
+		needs.view_time = true
+		lower.physics = true
+		locals[s.name] = "RewindSpace"
+		out.append({"text": "%sbool %s_ok = physics.Rewind(viewTime, out var %s);" % [pad, s.name, s.name], "line": s.line})
+		return true
 	if _is_query(v):
 		var q := _query(v)
 		if not q.is_empty():
@@ -265,8 +281,9 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	if not (v.k == "call" and v.callee.k == "attr" and v.callee.name == "intersect_ray"):
 		return false
 	var space: Dictionary = v.callee.obj
-	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space")):
-		err(v, "PGD0077", "a simulated ray is cast on the world's space state: `%s().direct_space_state.intersect_ray(query)`, or a `var space := %s().direct_space_state` first." % [_world_fn(), _world_fn()])
+	var rewound: bool = space.k == "name" and locals.get(space.id, "") == "RewindSpace"
+	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space") or rewound):
+		err(v, "PGD0077", "a simulated ray is cast on the world's space state: `%s().direct_space_state.intersect_ray(query)`, or a `var space := %s().direct_space_state` (or `Simulated.%s()`) first." % [_world_fn(), _world_fn(), "rewind_2d" if lower.flat else "rewind_3d"])
 		return true
 	if v.args.size() != 1:
 		err(v, "PGD0077", "`intersect_ray` takes its query: `intersect_ray(%s.create(from, to))`." % _ray_params())
@@ -296,8 +313,10 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	else:
 		err(a, "PGD0077", "a simulated ray's query is made here or in a local: `%s.create(from, to)`." % _ray_params())
 		return true
-	needs.physics = true
-	lower.physics = true
+	var receiver: String = space.id if rewound else "physics"
+	if not rewound:
+		needs.physics = true
+		lower.physics = true
 	var tail := ""
 	if exclude and body_class:
 		needs.xf = maxi(needs.xf, 1)
@@ -309,12 +328,12 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		# (Box2D's cast meets what it starts in at its start, with no flag to say so)
 		tail = (tail if tail != "" else ", default") + (", true" if areas else ", false") + ("" if lower.flat else ", true") + PurrLower.ray_mark(mask)
 		var point := "Box2D.Circle { radius = 0.0 }, %s, 0.0" if lower.flat else "Box3D.Sphere { radius = 0.0 }, %s, quaternion.identity"
-		line = {"text": "%sbool %s_found = physics.Cast(%s, %s, out var %s%s);" % [pad, s.name, point % from, to, s.name, tail], "line": s.line}
+		line = {"text": "%sbool %s_found = %s.Cast(%s, %s, out var %s%s);" % [pad, s.name, receiver, point % from, to, s.name, tail], "line": s.line}
 	else:
 		if areas:
 			tail = (tail if tail != "" else ", default") + ", true"
 		tail += PurrLower.ray_mark(mask)   # its QueryFilter, worked out when every body's layer is known
-		line = {"text": "%sbool %s_found = physics.Raycast(%s, %s, out var %s%s);" % [pad, s.name, from, to, s.name, tail], "line": s.line}
+		line = {"text": "%sbool %s_found = %s.Raycast(%s, %s, out var %s%s);" % [pad, s.name, receiver, from, to, s.name, tail], "line": s.line}
 	_rays[s.name] = {"line": line, "read": false}
 	out.append(line)
 	return true
@@ -553,7 +572,8 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 	if not (v.k == "call" and v.callee.k == "attr" and v.callee.name in ["intersect_shape", "cast_motion"]):
 		return false
 	var space: Dictionary = v.callee.obj
-	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space")):
+	var rewound: bool = space.k == "name" and locals.get(space.id, "") == "RewindSpace"
+	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space") or rewound):
 		err(v, "PGD0089", "a simulated shape query is made on the world's space state: `%s().direct_space_state.%s(query)`." % [_world_fn(), v.callee.name])
 		return true
 	if v.args.is_empty() or v.args[0].k != "name" or not _shape_queries.has(v.args[0].id):
@@ -564,8 +584,10 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 		err(v, "PGD0089", "`%s`'s shape isn't set: `%s.shape = %s.new()` (%s, set in this function)." % [v.args[0].id, v.args[0].id,
 			"CircleShape2D" if lower.flat else "SphereShape3D", "a rectangle, circle or capsule" if lower.flat else "a box, sphere or capsule"])
 		return true
-	needs.physics = true
-	lower.physics = true
+	var receiver: String = space.id if rewound else "physics"
+	if not rewound:
+		needs.physics = true
+		lower.physics = true
 	var ignore := "default"
 	if q.exclude and body_class:
 		needs.xf = maxi(needs.xf, 1)
@@ -574,7 +596,7 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 		# Every body the shape overlaps or touches, this one passed by where it's excluded (Provisional: max_results isn't
 		# applied, every body is there)
 		locals[s.name] = "ShapeHits"
-		out.append({"text": "%sphysics.Overlap(%s, %s, %s, out mut var %s, %s%s);" % [pad, q.shape, q.at, q.rot, s.name,
+		out.append({"text": "%s%s.Overlap(%s, %s, %s, out mut var %s, %s%s);" % [pad, receiver, q.shape, q.at, q.rot, s.name,
 			"true" if q.areas else "false", PurrLower.ray_mark(q.mask)], "line": s.line})
 		if q.exclude:
 			out.append({"text": "%s%s.Remove(%s);" % [pad, s.name, me()], "line": s.line})
@@ -584,7 +606,7 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 		return true
 	# [safe, unsafe]: how far it moves before it meets something, 1 for all the way (Provisional: one fraction for both)
 	locals[s.name] = "Motion"
-	out.append({"text": "%sbool %s_hit = physics.Cast(%s, %s, %s, %s + %s, out var %s_cast, %s, %s%s%s);" % [pad, s.name,
+	out.append({"text": "%sbool %s_hit = %s.Cast(%s, %s, %s, %s + %s, out var %s_cast, %s, %s%s%s);" % [pad, s.name, receiver,
 		q.shape, q.at, q.rot, q.at, q.motion, s.name, ignore, "true" if q.areas else "false", "" if lower.flat else ", true",
 		PurrLower.ray_mark(q.mask)], "line": s.line})
 	out.append({"text": "%sfloat %s_fraction = %s_hit ? %s_cast.fraction : 1.0;" % [pad, s.name, s.name, s.name], "line": s.line})
@@ -953,6 +975,12 @@ func _binary(e: Dictionary) -> Array:
 	var op: String = {"and": "&&", "or": "||", "&&": "&&", "||": "||"}.get(e.op, e.op)
 	if op == "is" or op == "as":
 		return _is_as(e, op)
+	if op in ["==", "!="]:
+		var l_rw: bool = e.l.k == "name" and locals.get(e.l.id, "") == "RewindSpace"
+		var r_rw: bool = e.r.k == "name" and locals.get(e.r.id, "") == "RewindSpace"
+		if (l_rw and e.r.k == "null") or (r_rw and e.l.k == "null"):
+			var sid: String = e.l.id if l_rw else e.r.id
+			return [("!" if op == "==" else "") + sid + "_ok", "bool"]
 	var l := expr(e.l)
 	var r := expr(e.r)
 	if op == "**":
@@ -1057,6 +1085,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 			return ["", ""]
 		if t == "Ray":
 			return [id + "_found", "bool"]   # `if hit:`, as a Dictionary that isn't empty
+		if t == "RewindSpace":
+			return [id + "_ok", "bool"]   # `if space:` / `if not space:`
 		if t == "Space" or t == "RayQuery":
 			err(e, "PGD0077", "`%s` is used to cast a ray, `intersect_ray`, and nothing else in simulated code." % id)
 			return ["", ""]
@@ -1120,7 +1150,7 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 	if body_class:
 		map = {"position": ["body.position", "Vector3"], "global_position": ["body.position", "Vector3"],
 			"quaternion": ["body.rotation", "Quaternion"], "linear_velocity": ["body.velocity", "Vector3"],
-			"angular_velocity": ["body.angularVelocity", "Vector3"]}
+			"angular_velocity": ["body.angularVelocity", "Vector3"], "rewind": ["body.rewind", "bool"]}
 	else:
 		map = {"position": ["transform.localPosition", "Vector3"], "global_position": ["transform.position", "Vector3"],
 			"quaternion": ["transform.localRotation", "Quaternion"], "scale": ["transform.localScale", "Vector3"]}
@@ -1139,7 +1169,7 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 # its global_position), and a character's velocity its GodotCharacter2D's (what move_and_slide moves it by)
 func _transform_2d(id: String, e: Dictionary, target: bool) -> Array:
 	var map := {"position": ["body.position", "Vector2"], "global_position": ["body.position", "Vector2"],
-		"rotation": ["body.angle", "float"], "global_rotation": ["body.angle", "float"]}
+		"rotation": ["body.angle", "float"], "global_rotation": ["body.angle", "float"], "rewind": ["body.rewind", "bool"]}
 	if info.base == "SimulatedCharacterBody2D":
 		if id == "velocity":
 			needs.character = 2 if target else maxi(needs.character, 1)
@@ -1347,6 +1377,9 @@ func _call(e: Dictionary) -> Array:
 			err(e, "PGD0069", "`multiplayer.get_remote_sender_id()` is who sent a command: read it in an @rpc function.")
 			return ["", ""]
 		return ["sender", "PlayerID"]
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "RandomNumberGenerator" and not locals.has("RandomNumberGenerator"):
+		err(e, "PGD0020", "`RandomNumberGenerator` isn't used in simulated code (the match seeds its own deterministic random): use `randf()`, `randi()`, `randf_range()`, or `randi_range()` instead.")
+		return ["", ""]
 	if callee.k == "name" and callee.id in ["preload", "load"]:
 		if e.args.size() != 1 or e.args[0].k != "str" or not str(e.args[0].text).ends_with(".tscn") and not str(e.args[0].text).ends_with(".scn"):
 			err(e, "PGD0070", "`%s` in simulated code takes a scene's path: `preload(\"res://bullet.tscn\")`." % callee.id)
@@ -1388,8 +1421,39 @@ func _call(e: Dictionary) -> Array:
 			if name.ends_with("f"):
 				type = "float"
 			return ["Math.%s(%s)" % [MATH[name], joined], type]
-		if name in ["randf", "randi", "randf_range", "randi_range", "randomize"]:
-			err(e, "PGD0020", "`%s` is Godot's own random, which isn't the same on every machine: the match's random numbers aren't lowered yet." % name)
+		if name in ["randf", "randi", "randf_range", "randi_range"]:
+			if kind == "const":
+				err(e, "PGD0017", "a field's first value is a literal (`= 2.0`, `= Vector3(0, 1, 0)`): `%s()` can't be worked out before the match." % name)
+				return ["", ""]
+			match name:
+				"randf":
+					if args.size() != 0:
+						err(e, "PGD0020", "`randf()` takes no arguments; for a range, use `randf_range(from, to)`.")
+						return ["", ""]
+					return ["Random.NextFloat()", "float"]
+				"randi":
+					if args.size() != 0:
+						err(e, "PGD0020", "`randi()` takes no arguments; for a range, use `randi_range(from, to)`.")
+						return ["", ""]
+					return ["Random.NextInt()", "int"]
+				"randf_range":
+					if args.size() != 2:
+						err(e, "PGD0020", "`randf_range(from, to)` takes two arguments: `randf_range(0.0, 1.0)`.")
+						return ["", ""]
+					if args[0][0] == "" or args[1][0] == "":
+						return ["", ""]
+					return ["Random.NextFloat(%s, %s)" % [args[0][0], args[1][0]], "float"]
+				"randi_range":
+					if args.size() != 2:
+						err(e, "PGD0020", "`randi_range(from, to)` takes two arguments: `randi_range(1, 6)`.")
+						return ["", ""]
+					if args[0][0] == "" or args[1][0] == "":
+						return ["", ""]
+					# Godot's randi_range(from, to) is inclusive on both ends; Purr's Random.NextInt(min, max) excludes max
+					var hi: String = "%s + 1" % args[1][0] if e.args[1].k in ["num", "name", "attr", "call"] else "(%s) + 1" % args[1][0]
+					return ["Random.NextInt(%s, %s)" % [args[0][0], hi], "int"]
+		if name in ["randomize", "seed", "randfn", "rand_from_seed"]:
+			err(e, "PGD0020", "`%s` isn't used in simulated code (the match seeds its own deterministic random): use `randf()`, `randi()`, `randf_range()`, or `randi_range()` instead." % name)
 			return ["", ""]
 		err(e, "PGD0021", "`%s(...)` isn't a function simulated code can call yet." % name)
 		return ["", ""]

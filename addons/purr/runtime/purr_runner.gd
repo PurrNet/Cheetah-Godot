@@ -5,7 +5,8 @@ class_name PurrRunner
 extends Node
 
 ## What a frame's game said, by purr/embed.h's PURR_EMBED_LOG_*
-enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5 }
+## (PLACE: where the GAME line before it was said, `<file>:<line>`, which isn't a line of its own)
+enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, PLACE = 6 }
 ## purr_session_request_kind
 enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6, KICK = 7, KICK_ALL = 8, END = 9, BAN = 13, UNBAN = 14 }
 
@@ -51,11 +52,22 @@ var hosts_found: Array[String]:
 		return rooms
 
 var _finder := PurrLanFinder.new()
+var _monitors: PurrProfile.Monitors   # a debug build's Debugger > Monitors (purr_profile.gd)
 
 var simulation: Object
 var schema: PurrSchema
 var packet: PurrPacket
-var status: Dictionary = {}
+var _status_dirty := true
+var _status_cache: Dictionary = {}
+var status: Dictionary:
+	get:
+		if _status_dirty and simulation != null:
+			_status_cache = simulation.status()
+			_status_dirty = false
+		return _status_cache
+	set(value):
+		_status_cache = value
+		_status_dirty = false
 ## Why the game isn't running, "" while it is
 var error := ""
 
@@ -65,6 +77,9 @@ const DEFAULT_FOLDER := "res://.godot/purr"
 const PROJECT_KEY_SETTING := "purrnet/project/public_key"
 const PROJECT_ID_SETTING := "purrnet/project/id"
 const PROJECT_NAME_SETTING := "purrnet/project/name"
+## Project Settings > Purr > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
+## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
+const DESYNC_CHECK_SETTING := "purr/debug/desync_check"
 
 
 ## The linked project's public key, "" when none is linked (PurrLay's anonymous test relay then)
@@ -90,6 +105,15 @@ func _ready() -> void:
 		return
 	_folder = folder
 	Input.joy_connection_changed.connect(func(device: int, connected: bool) -> void: _pad_connection(device, connected))
+	# The debugger's Purr tab times the match while it records (purr_profile.gd): only a run with the editor's debugger
+	if EngineDebugger.is_active() and not EngineDebugger.has_profiler(PurrProfile.NAME):
+		EngineDebugger.register_profiler(PurrProfile.NAME, PurrProfile.Profiler.new(self))
+		EngineDebugger.send_message(PurrProfile.NAME + ":ready", [])   # the tab answers with its Record
+	if OS.is_debug_build() and _monitors == null:
+		_monitors = PurrProfile.Monitors.new(self)
+		_monitors.add()
+	if OS.is_debug_build() and bool(ProjectSettings.get_setting(DESYNC_CHECK_SETTING, false)):
+		simulation.desync_check(true)
 	_supply()
 
 
@@ -158,12 +182,35 @@ var _index := {}
 var _scenes: Array = []
 ## Every entity's node this frame and the last, by "<birth>:<lineage>"
 var _by_entity := {}
-## The nodes of entities gone this frame, hidden or being freed, which their `destroyed` is still emitted on
+## The nodes of entities gone this frame, hidden or being freed, keyed by slot, which their `destroyed` is still emitted on
 var _leaving := {}
+## Per-slot tables indexed by C's compact entity slot (O(1) per changed row, zero string keys per frame)
+var _slot_node: Array = []
+var _slot_key := PackedStringArray()
+var _slot_is_scene_node := PackedByteArray()
+var _slot_source_at := PackedInt32Array()
+var _slot_scene_id := PackedInt32Array()
+var _slot_part_node := PackedInt32Array()
+var _slot_part_parent: Array = []
+var _slot_scale3: Array = []
+var _slot_scale2: Array = []
+var _slot_has_entity := PackedByteArray()
+var _slot_is_3d := PackedByteArray()
+var _slot_is_2d := PackedByteArray()
+var _owner_of := {}      # slot: player id
+var _last_me := -1
+var _nested_local := {}  # _nodes index: [slot, Transform3D, parent _nodes index]
+var _part_local := {}    # slot: [GodotPart.node, slot, Transform3D, parent Node]
+var _watched_set := {}   # script class names watched for changed fields
+var _want_all_last := true
 ## Each script's properties that hold an Object (another node, a PackedScene), which the match's values don't go into
 ## as they are
 var _object_props := {}
 var _scene_root: Node
+
+const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body",
+	"PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden",
+	"Box3D.Touched", "Box3D.Parted", "Box2D.Touched", "Box2D.Parted"]
 
 
 func _find_nodes(folder: String) -> void:
@@ -202,90 +249,342 @@ func _find_nodes(folder: String) -> void:
 		if packed == null:
 			push_error("Purr: the build instantiates %s, and it can't be loaded: build the game again after moving or renaming a scene." % s.path)
 		_scenes.append({"path": s.path, "class": s["class"], "packed": packed, "parts": s.get("parts", [])})
+	_collect_watched_classes()
 
 
-# Each entity's node as the match has it: its place, its fields, hidden (a node of the main scene) or freed (one
-# instantiated for it) once the match destroyed it
-func _show(p: PurrPacket) -> void:
-	_leaving = {}
-	# An autoload is ready before the main scene is there: its nodes are found on the first frame that has it
-	if _folder != "" and (get_tree().current_scene != null or get_parent() != get_tree().root):
-		_find_nodes(_folder)
-		_folder = ""
-	if _nodes.is_empty() and _scenes.is_empty():
+func _collect_watched_classes() -> void:
+	_watched_set.clear()
+	for i in _nodes.size():
+		var node = _nodes[i]
+		var cls := _classes[i]
+		if node != null and is_instance_valid(node):
+			for c: String in _chain_of(node, cls):
+				if c != "":
+					_watched_set[c] = true
+		elif cls != "":
+			_watched_set[cls] = true
+	for s in _scenes:
+		var cls: String = s.get("class", "")
+		if cls != "":
+			_watched_set[cls] = true
+		for pt in s.get("parts", []):
+			var pcls: String = pt.get("class", "")
+			if pcls != "":
+				_watched_set[pcls] = true
+		var packed: PackedScene = s.get("packed")
+		if packed != null:
+			var st := packed.get_state()
+			for ni in st.get_node_count():
+				for pi in st.get_node_property_count(ni):
+					if st.get_node_property_name(ni, pi) == &"script":
+						var sc = st.get_node_property_value(ni, pi)
+						if sc is Script:
+							_add_script_chain(sc as Script)
+
+
+func _add_script_chain(script: Script) -> void:
+	var s := script
+	while s != null:
+		var cname := s.get_global_name()
+		if cname == "" and s.resource_path != "":
+			cname = s.resource_path.get_file().get_basename().to_pascal_case()
+		if cname != "":
+			_watched_set[cname] = true
+		s = s.get_base_script()
+
+
+func _sync_view_want() -> void:
+	if simulation == null or not simulation.is_running():
 		return
-	var me: int = status.get("player", 0)
-	var shown := {}
-	var fields_of := []
-	var nested := {}   # GodotSource.node: [node, its Transform, its parent's GodotSource.node]
-	var parted := []   # the entities of nodes under a scene's root (GodotPart), found once the roots are
-	var made_of := {}  # an instantiated root's key: its GodotScene.scene
-	var placed := []   # [GodotPart.node, node, its Transform, its parent's node] of a part placed under its parent's
-	for e in p.entities:
-		var node: Node = null
-		var cls := ""
-		var key := "%d:%d" % [e.birth, e.lineage]
-		var source = e.components.get("GodotSource")
-		var made = e.components.get("GodotScene")
-		if e.components.get("GodotPart") != null:
-			parted.append(e)
-			continue
-		if source != null and _index.has(source.node):
-			node = _nodes[_index[source.node]]
-			cls = _classes[_index[source.node]]
-		elif made != null and made.scene >= 0 and made.scene < _scenes.size():
-			cls = _scenes[made.scene]["class"]
-			made_of[key] = made.scene
-			node = _by_entity.get(key)
-			if node == null and _scenes[made.scene].packed != null and _scene_root != null:
-				node = _scenes[made.scene].packed.instantiate()
-				_freeze_bodies(node)
-				_scene_root.add_child(node)
-		_show_entity(e, node, cls, key, me, shown, fields_of, nested, placed)
-	for e in parted:
-		var part = e.components.GodotPart
-		var root_key := "%d:%d" % [part.root.birth, part.root.lineage]
-		var root: Node = shown.get(root_key)
-		var parts: Array = _scenes[made_of[root_key]].get("parts", []) if made_of.has(root_key) else []
-		if root == null or part.node < 0 or part.node >= parts.size():
-			continue
-		var at: Dictionary = parts[part.node]
-		var up: int = int(at.get("parent", -1))
-		var parent: Node = root if up < 0 or up >= parts.size() else root.get_node_or_null(NodePath(parts[up].path))
-		var node := root.get_node_or_null(NodePath(at.path))
-		if node != null and not node.has_meta(&"purr_scale"):
-			_keep_scale(node, at)
-		_show_entity(e, node, at["class"], "%d:%d" % [e.birth, e.lineage], me, shown, fields_of, nested, placed,
-			[part.node, parent])
-	# A part's place under its parent's node, parents first (the build numbers them first)
-	placed.sort_custom(func(a, b): return a[0] < b[0])
-	for n in placed:
-		if n[3] is Node3D and n[1] is Node3D:
-			(n[1] as Node3D).global_transform = (n[3] as Node3D).global_transform * (n[2] as Transform3D)
-	# A nested node's place is its Transform under its parent's, parents first (the build numbers them first)
-	var order := nested.keys()
-	order.sort()
-	for i in order:
-		var n: Array = nested[i]
-		var parent := _nodes[n[2]] as Node3D
-		if parent and n[0] is Node3D:
-			(n[0] as Node3D).global_transform = parent.global_transform * (n[1] as Transform3D)
-	# Fields last, so one that names another entity finds its node
-	for pair in fields_of:
-		_write_fields(pair[0], pair[1], shown)
-	for key in _by_entity:
-		if not shown.has(key):
-			var gone: Node = _by_entity[key]
-			if not is_instance_valid(gone):
+	var want_all := (_nodes.is_empty() and _scenes.is_empty()) or frame_shown.get_connections().size() > 0
+	_want_all_last = want_all
+	var wanted := PackedStringArray(CORE_WANTED)
+	var watched := PackedStringArray()
+	for c: String in _watched_set:
+		watched.append(c)
+	simulation.configure_view(wanted, watched, want_all)
+
+
+func _ensure_slot(s: int) -> void:
+	var need := s + 1
+	if need <= _slot_node.size():
+		return
+	var old := _slot_node.size()
+	_slot_node.resize(need)
+	_slot_key.resize(need)
+	_slot_is_scene_node.resize(need)
+	_slot_source_at.resize(need)
+	_slot_scene_id.resize(need)
+	_slot_part_node.resize(need)
+	_slot_part_parent.resize(need)
+	_slot_scale3.resize(need)
+	_slot_scale2.resize(need)
+	_slot_has_entity.resize(need)
+	_slot_is_3d.resize(need)
+	_slot_is_2d.resize(need)
+	for i in range(old, need):
+		_slot_source_at[i] = -1
+		_slot_scene_id[i] = -1
+		_slot_part_node[i] = -1
+
+
+# Applies only what changed this frame from C's purr_view_diff (view_step): gone/spawned entities, moving bodies and
+# transforms, ownership changes, changed script component fields, and heard events.
+func _apply_step(step: Array) -> void:
+	_leaving.clear()
+	var me: int = int(step[6])
+	var has_scene := not (_nodes.is_empty() and _scenes.is_empty())
+	var any_moved := false
+
+	var gone_slots = step[8]
+	if gone_slots != null:
+		for s: int in gone_slots:
+			if s >= 0 and s < _slot_node.size():
+				var was = _slot_node[s]   # untyped: a freed node can't be assigned to a Node
+				_slot_node[s] = null
+				var key := _slot_key[s]
+				if key != "":
+					_by_entity.erase(key)
+					_slot_key[s] = ""
+				_owner_of.erase(s)
+				_part_local.erase(s)
+				var src_at := _slot_source_at[s]
+				if src_at >= 0:
+					_nested_local.erase(src_at)
+				_slot_source_at[s] = -1
+				_slot_scene_id[s] = -1
+				_slot_part_node[s] = -1
+				_slot_part_parent[s] = null
+				_slot_scale3[s] = null
+				_slot_scale2[s] = null
+				if was != null and is_instance_valid(was):
+					var gone: Node = was
+					_leaving[s] = gone
+					if _slot_is_scene_node[s] != 0:
+						if _slot_has_entity[s] != 0:
+							gone.alive = false
+						gone.visible = false
+					else:
+						gone.queue_free()
+				_slot_is_scene_node[s] = 0
+				_slot_has_entity[s] = 0
+				_slot_is_3d[s] = 0
+				_slot_is_2d[s] = 0
+
+	var spawned = step[9]
+	if spawned != null and has_scene:
+		any_moved = true
+		var sc: PackedInt64Array = spawned
+		var i := 0
+		var n := sc.size()
+		while i < n:
+			var s := int(sc[i])
+			var birth := sc[i + 1]
+			var lineage := sc[i + 2]
+			var source_node := int(sc[i + 3])
+			var scene_id := int(sc[i + 4])
+			var part_node := int(sc[i + 5])
+			var part_root_slot := int(sc[i + 6])
+			var owner_player := int(sc[i + 7])
+			i += 8
+			_ensure_slot(s)
+			var key := "%d:%d" % [birth, lineage]
+			var node: Node = null
+			var cls := ""
+			var is_scene_node := 0
+			var src_at := -1
+			var part_parent: Node = null
+			if part_node >= 0:
+				var root_raw = _slot_node[part_root_slot] if part_root_slot >= 0 and part_root_slot < _slot_node.size() else null
+				var root: Node = root_raw if root_raw != null and is_instance_valid(root_raw) else null
+				var root_scene := _slot_scene_id[part_root_slot] if part_root_slot >= 0 and part_root_slot < _slot_scene_id.size() else -1
+				var parts: Array = _scenes[root_scene].get("parts", []) if root_scene >= 0 and root_scene < _scenes.size() else []
+				if root != null and part_node < parts.size():
+					var at_d: Dictionary = parts[part_node]
+					var up: int = int(at_d.get("parent", -1))
+					part_parent = root if up < 0 or up >= parts.size() else root.get_node_or_null(NodePath(parts[up].path))
+					node = root.get_node_or_null(NodePath(at_d.path))
+					cls = at_d["class"]
+					if node != null and not node.has_meta(&"purr_scale"):
+						_keep_scale(node, at_d)
+			elif source_node >= 0 and _index.has(source_node):
+				src_at = _index[source_node]
+				var found = _nodes[src_at]
+				node = found if is_instance_valid(found) else null
+				cls = _classes[src_at]
+				is_scene_node = 1
+			elif scene_id >= 0 and scene_id < _scenes.size():
+				cls = _scenes[scene_id]["class"]
+				var existing = _slot_node[s]
+				if existing != null and is_instance_valid(existing):
+					node = existing
+				elif _scenes[scene_id].packed != null and _scene_root != null:
+					node = _scenes[scene_id].packed.instantiate()
+					_freeze_bodies(node)
+					_scene_root.add_child(node)
+			if node == null:
 				continue
-			_leaving[key] = gone
-			if gone in _nodes:
-				if "alive" in gone:
-					gone.alive = false
-				gone.visible = false
+			_slot_node[s] = node
+			_slot_key[s] = key
+			_by_entity[key] = node
+			_slot_is_scene_node[s] = is_scene_node
+			_slot_source_at[s] = src_at
+			_slot_scene_id[s] = scene_id
+			_slot_part_node[s] = part_node
+			_slot_part_parent[s] = part_parent
+			var is3d := 1 if node is Node3D else 0
+			var is2d := 1 if node is Node2D else 0
+			_slot_is_3d[s] = is3d
+			_slot_is_2d[s] = is2d
+			_slot_scale3[s] = Basis.from_scale(node.get_meta(&"purr_scale")) if is3d != 0 and node.has_meta(&"purr_scale") else null
+			_slot_scale2[s] = node.get_meta(&"purr_scale") if is2d != 0 and node.has_meta(&"purr_scale") else null
+			var has_ent := 1 if "entity" in node else 0
+			_slot_has_entity[s] = has_ent
+			if has_ent != 0:
+				node.entity = {"birth": birth, "lineage": lineage}
+				node.alive = true
+				node.mine = owner_player > 0 and owner_player == me
+			if owner_player > 0:
+				_owner_of[s] = owner_player
 			else:
-				gone.queue_free()
-	_by_entity = shown
+				_owner_of.erase(s)
+			if is3d != 0 or node is CanvasItem:
+				node.visible = true
+			for c: String in _chain_of(node, cls):
+				if c != "" and not _watched_set.has(c):
+					_watched_set[c] = true
+					_sync_view_want()
+					break
+
+	var b3_slots = step[10]
+	if b3_slots != null:
+		any_moved = true
+		var slots: PackedInt32Array = b3_slots
+		var vals: PackedFloat32Array = step[11]
+		var j := 0
+		for idx in slots.size():
+			var s := slots[idx]
+			if s < _slot_node.size() and _slot_is_3d[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					var n3 := raw as Node3D
+					var basis := Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
+					var sb = _slot_scale3[s]
+					if sb != null:
+						basis = basis * (sb as Basis)
+					else:
+						basis = basis * Basis.from_scale(n3.global_transform.basis.get_scale())
+					n3.global_transform = Transform3D(basis, Vector3(vals[j], vals[j + 1], vals[j + 2]))
+			j += 7
+
+	var b2_slots = step[12]
+	if b2_slots != null:
+		var slots: PackedInt32Array = b2_slots
+		var vals: PackedFloat32Array = step[13]
+		var j := 0
+		for idx in slots.size():
+			var s := slots[idx]
+			if s < _slot_node.size() and _slot_is_2d[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					var n2 := raw as Node2D
+					var sc2 = _slot_scale2[s]
+					var scale: Vector2 = sc2 as Vector2 if sc2 != null else n2.global_scale
+					n2.global_transform = Transform2D(vals[j + 2], scale, 0.0, Vector2(vals[j], vals[j + 1]))
+			j += 3
+
+	var tr_slots = step[14]
+	if tr_slots != null:
+		any_moved = true
+		var slots: PackedInt32Array = tr_slots
+		var vals: PackedFloat32Array = step[15]
+		var j := 0
+		for idx in slots.size():
+			var s := slots[idx]
+			if s < _slot_node.size() and _slot_is_3d[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					var local := Transform3D(
+						Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
+						* Basis.from_scale(Vector3(vals[j + 7], vals[j + 8], vals[j + 9])),
+						Vector3(vals[j], vals[j + 1], vals[j + 2]))
+					var pnode := _slot_part_node[s]
+					if pnode >= 0:
+						_part_local[s] = [pnode, s, local, _slot_part_parent[s]]
+					else:
+						var at := _slot_source_at[s]
+						var up := _parents[at] if at >= 0 and at < _parents.size() else -1
+						if up >= 0:
+							_nested_local[at] = [s, local, up]
+						else:
+							(raw as Node3D).global_transform = local
+			j += 10
+
+	if any_moved:
+		if not _part_local.is_empty():
+			var placed := _part_local.values()
+			placed.sort_custom(func(a, b): return a[0] < b[0])
+			for item in placed:
+				var child_raw = _slot_node[item[1]]
+				var parent_raw = item[3]
+				if parent_raw != null and is_instance_valid(parent_raw) and parent_raw is Node3D \
+						and child_raw != null and is_instance_valid(child_raw) and child_raw is Node3D:
+					(child_raw as Node3D).global_transform = (parent_raw as Node3D).global_transform * (item[2] as Transform3D)
+		if not _nested_local.is_empty():
+			var order := _nested_local.keys()
+			order.sort()
+			for at_i in order:
+				var item: Array = _nested_local[at_i]
+				var child_raw = _slot_node[item[0]]
+				var under = _nodes[item[2]] if item[2] < _nodes.size() else null
+				var parent := under as Node3D if under != null and is_instance_valid(under) else null
+				if parent != null and child_raw != null and is_instance_valid(child_raw) and child_raw is Node3D:
+					(child_raw as Node3D).global_transform = parent.global_transform * (item[1] as Transform3D)
+
+	var own_changes = step[16]
+	if own_changes != null:
+		var oc: PackedInt32Array = own_changes
+		var i := 0
+		var n := oc.size()
+		while i < n:
+			var s := oc[i]
+			var pid := oc[i + 1]
+			i += 2
+			if pid > 0:
+				_owner_of[s] = pid
+			else:
+				_owner_of.erase(s)
+			if s >= 0 and s < _slot_node.size() and _slot_has_entity[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					raw.mine = pid > 0 and pid == me
+
+	if me != _last_me:
+		_last_me = me
+		for s: int in _owner_of:
+			if s < _slot_node.size() and _slot_has_entity[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					raw.mine = _owner_of[s] == me
+
+	var field_changes = step[17]
+	if field_changes != null:
+		var fc: Array = field_changes
+		var i := 0
+		var n := fc.size()
+		while i < n:
+			var s: int = fc[i]
+			var fname: StringName = fc[i + 1]
+			var val = fc[i + 2]
+			i += 3
+			if s >= 0 and s < _slot_node.size():
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					_write_field(raw as Node, fname, val)
+
+	var events = step[18]
+	if events != null:
+		_raise_step(events as Array)
 
 
 # The RigidBody3Ds and RigidBody2Ds of a scene instantiated for the match: the match moves them, not Godot's physics
@@ -316,49 +615,6 @@ static func _keep_scale(node: Node, entry: Dictionary) -> void:
 		node.set_meta(&"purr_scale", Vector2(s[0], s[1]))
 
 
-# One entity's node as the match has it this tick: its place, alive and whose, and its fields for later; `part` is
-# [GodotPart.node, its parent's node] for a node under a scene's root
-func _show_entity(e, node: Node, cls: String, key: String, me: int, shown: Dictionary, fields_of: Array,
-		nested: Dictionary, placed: Array, part: Array = []) -> void:
-	if node == null:
-		return
-	shown[key] = node
-	var body = e.components.get("Box3D.Body")
-	var t = e.components.get("Transform")
-	var source = e.components.get("GodotSource")
-	var flat = e.components.get("Box2D.Body") if body == null else null
-	if flat != null and node is Node2D:
-		# A 2D body: at its place and turn, with the scale the scene gives it (the match's shapes have it already)
-		var scale: Vector2 = node.get_meta(&"purr_scale") if node.has_meta(&"purr_scale") else (node as Node2D).global_scale
-		(node as Node2D).global_transform = Transform2D(flat.angle, scale, 0.0, flat.position)
-	elif body != null and node is Node3D:
-		# The node keeps its own scale: the match's shapes have it already
-		var scale: Vector3 = node.get_meta(&"purr_scale") if node.has_meta(&"purr_scale") else (node as Node3D).global_transform.basis.get_scale()
-		(node as Node3D).global_transform = Transform3D(Basis(body.rotation) * Basis.from_scale(scale), body.position)
-	elif t != null and node is Node3D:
-		var local := Transform3D(Basis(t.localRotation) * Basis.from_scale(t.localScale), t.localPosition)
-		var at: int = _index.get(source.node, -1) if source != null else -1
-		var up: int = _parents[at] if at >= 0 else -1
-		if not part.is_empty():
-			placed.append([part[0], node, local, part[1]])   # under its parent's node, once that is placed
-		elif up >= 0:
-			nested[at] = [node, local, up]   # placed under its parent's node once that is placed
-		else:
-			(node as Node3D).global_transform = local
-	if "entity" in node:
-		node.entity = {"birth": e.birth, "lineage": e.lineage}
-		node.alive = true
-		var owner_of = e.components.get("Owner")
-		node.mine = owner_of != null and owner_of.player == me
-	if node is Node3D or node is CanvasItem:
-		node.visible = true
-	# Its class's component, and each ancestor's (`extends Enemy`: an Enemy's fields are on the Enemy component)
-	for c in _chain_of(node, cls):
-		var fields = e.components.get(c)
-		if fields != null:
-			fields_of.append([node, fields])
-
-
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
 const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box2D.Touched": "body_entered",
@@ -368,40 +624,48 @@ const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown"
 var _refused := {}   # "<node id>:<signal>" said once: connected to the match's own handler
 
 
-# Each event the match sent an entity, as this machine heard it run the tick: emitted on its node, after the nodes
-# show the tick, so what a view connected to it hears at once (a hit's flash, a sound). The copy heard again once the
-# server confirmed the tick is emitted on the node's verified copy of the signal (Simulated.verified), where a view
-# asked for one. A player joining or leaving, sent to the world, is Simulated.player_joined / player_left.
-func _raise(p: PurrPacket) -> void:
-	for ev in p.events:
-		var predicted: bool = (ev.flags & PurrPacket.HEARD_PREDICTED) != 0
-		var verified: bool = (ev.flags & PurrPacket.HEARD_VERIFIED) != 0
-		if WORLD_SIGNALS.has(ev.name):
-			if ev.birth == 0 and ev.lineage == 0:
-				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ev.name], [int(ev.fields.get("player", 0))], predicted, verified)
+func _raise_step(events: Array) -> void:
+	var i := 0
+	var n := events.size()
+	while i < n:
+		var ename: String = events[i]
+		var flags: int = events[i + 1]
+		var birth: int = events[i + 3]
+		var lineage: int = events[i + 4]
+		var target_slot: int = events[i + 5]
+		var fields: Dictionary = events[i + 6]
+		i += 7
+		var predicted: bool = (flags & PurrPacket.HEARD_PREDICTED) != 0
+		var verified: bool = (flags & PurrPacket.HEARD_VERIFIED) != 0
+		if WORLD_SIGNALS.has(ename):
+			if birth == 0 and lineage == 0:
+				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], [int(fields.get("player", 0))], predicted, verified)
 			continue
-		# An events autoload's signal (SimulatedEvents), sent to the whole match: emitted on the autoload
-		if ev.birth == 0 and ev.lineage == 0 and ev.name.begins_with(SIGNALS):
-			var world_sig: String = ev.name.substr(SIGNALS.length())
+		if birth == 0 and lineage == 0 and ename.begins_with(SIGNALS):
+			var world_sig: String = ename.substr(SIGNALS.length())
 			for bus in get_tree().root.get_children():
 				if bus is SimulatedEvents and bus.has_signal(world_sig):
-					_emit_heard(bus, world_sig, _signal_args(ev), predicted, verified)
+					_emit_heard(bus, world_sig, _signal_args_dict(fields), predicted, verified)
 			continue
-		var key := "%d:%d" % [ev.birth, ev.lineage]
-		var node: Node = _by_entity.get(key, _leaving.get(key))
-		if node == null or not is_instance_valid(node):
+		var heard = null
+		if target_slot >= 0:
+			if target_slot < _slot_node.size() and _slot_node[target_slot] != null:
+				heard = _slot_node[target_slot]
+			elif _leaving.has(target_slot):
+				heard = _leaving[target_slot]
+		if heard == null or not is_instance_valid(heard):
 			continue
-		var name: String = ev.name
+		var node: Node = heard
 		var sig := ""
 		var args := []
-		if ENTITY_SIGNALS.has(name):
-			sig = ENTITY_SIGNALS[name]
-		elif name.begins_with(SIGNALS):
-			sig = name.substr(SIGNALS.length())
-			args = _signal_args(ev)
-		elif BODY_SIGNALS.has(name):
-			sig = BODY_SIGNALS[name]
-			var other := _node_of(ev.fields.get("other", {}))
+		if ENTITY_SIGNALS.has(ename):
+			sig = ENTITY_SIGNALS[ename]
+		elif ename.begins_with(SIGNALS):
+			sig = ename.substr(SIGNALS.length())
+			args = _signal_args_dict(fields)
+		elif BODY_SIGNALS.has(ename):
+			sig = BODY_SIGNALS[ename]
+			var other := _node_of(fields.get("other", {}))
 			if other == null:
 				continue
 			args = [other]
@@ -410,10 +674,9 @@ func _raise(p: PurrPacket) -> void:
 		_emit_heard(node, sig, args, predicted, verified)
 
 
-# A script's signal's arguments, in order: another entity as its node, null where it has none
-func _signal_args(ev: Dictionary) -> Array:
+func _signal_args_dict(fields: Dictionary) -> Array:
 	var args := []
-	for v in ev.fields.values():
+	for v in fields.values():
 		args.append(_node_of(v) if typeof(v) == TYPE_DICTIONARY and v.has("birth") else v)
 	return args
 
@@ -468,24 +731,25 @@ func _chain_of(node: Node, cls: String) -> Array:
 	return _chains[script]
 
 
-func _write_fields(node: Node, fields: Dictionary, shown: Dictionary) -> void:
-	var script: Script = node.get_script()
+func _object_props_of(script: Script) -> Dictionary:
 	if not _object_props.has(script):
 		var objects := {}
 		if script:
 			for p in script.get_script_property_list():
 				if p.type == TYPE_OBJECT:
+					objects[StringName(p.name)] = true
 					objects[p.name] = true
 		_object_props[script] = objects
-	var objects: Dictionary = _object_props[script]
-	for name in fields:
-		var v = fields[name]
-		if objects.has(name):
-			# Another node of the match, as its node; a PackedScene stays as the scene set it
-			if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
-				node.set(name, shown.get("%d:%d" % [v.birth, v.lineage]))
-			continue
-		node.set(name, v)
+	return _object_props[script]
+
+
+func _write_field(node: Node, fname: StringName, v) -> void:
+	var objects := _object_props_of(node.get_script())
+	if objects.has(fname):
+		if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
+			node.set(fname, _by_entity.get("%d:%d" % [v.birth, v.lineage]))
+		return
+	node.set(fname, v)
 
 
 ## Sends a node's @rpc function as the match's command (Simulated.command): run on every machine at one tick, with
@@ -500,23 +764,32 @@ func command(node: Node, method: StringName, values: Array = []) -> bool:
 	# The script's own command, or the nearest one it inherits (`extends Enemy`)
 	var script := node.get_script() as Script
 	var cls: String = script.get_global_name() if script else ""
-	var type := -1
-	while script and type < 0:
-		var name := script.get_global_name()
-		if name == "":
-			name = script.resource_path.get_file().get_basename().to_pascal_case()
-		type = schema.type_named("%s_%s" % [name, method])
+	var cmd_name := ""
+	while script and cmd_name == "":
+		var cname := script.get_global_name()
+		if cname == "":
+			cname = script.resource_path.get_file().get_basename().to_pascal_case()
+		var candidate := "%s_%s" % [cname, method]
+		var type := schema.type_named(candidate)
+		if type >= 0 and schema.type_at(type).get("kind", "") == "command":
+			cmd_name = candidate
 		script = script.get_base_script()
-	var t := schema.type_at(type) if type >= 0 else {}
-	if t.get("kind", "") != "command":
+	if cmd_name == "":
 		push_error("Purr: %s has no command `%s`: a command is an @rpc function of a simulated script, built with the game (build again after adding one)." % [cls, method])
 		return false
-	var packed := schema.encode(t, values, func(n: Object) -> Dictionary:
-		return n.entity if n is Node and "entity" in n and n.alive else {})
-	if packed.error != "":
-		push_error("Purr: %s's command `%s` %s: pass them in order, Simulated.command(node, &\"%s\", [...])." % [cls, method, packed.error, method])
-		return false
-	if not simulation.command(type, node.entity.birth, node.entity.lineage, packed.bytes):
+	var encoded_values := []
+	encoded_values.resize(values.size())
+	for i in values.size():
+		var v = values[i]
+		if v is Node:
+			if "entity" in v and v.alive:
+				encoded_values[i] = v.entity
+			else:
+				push_error("Purr: %s's command `%s` was given %s, which has no entity (not simulated, or gone)." % [cls, method, v.name])
+				return false
+		else:
+			encoded_values[i] = v
+	if not simulation.send_command(cmd_name, node.entity.birth, node.entity.lineage, encoded_values):
 		push_error(simulation.last_error())
 		return false
 	return true
@@ -537,6 +810,14 @@ func _process(delta: float) -> void:
 			host_gone.emit(room)
 	if simulation == null or not simulation.is_running():
 		return
+	# An autoload is ready before the main scene is there: find nodes and configure view_want before the first frame
+	if _folder != "" and (get_tree().current_scene != null or get_parent() != get_tree().root):
+		_find_nodes(_folder)
+		_folder = ""
+		_sync_view_want()
+	var want_all := (_nodes.is_empty() and _scenes.is_empty()) or frame_shown.get_connections().size() > 0
+	if want_all != _want_all_last:
+		_sync_view_want()
 	var viewport := get_viewport()
 	var size := viewport.get_visible_rect().size
 	var mouse := viewport.get_mouse_position()
@@ -547,17 +828,22 @@ func _process(delta: float) -> void:
 	simulation.frame(delta, size.x, size.y)
 	if _network:
 		_network.after_frame(simulation)
-	_drain_log()
-	status = simulation.status()
-	packet = PurrPacket.read(simulation.view(), schema)
-	if packet.error != "":
-		_fail(packet.error)
+	_status_dirty = true
+	var step: Array = simulation.view_step()
+	if step.is_empty() or not bool(step[0]):
+		_fail(simulation.last_error())
 		simulation.close()
 		return
-	_show(packet)
-	_raise(packet)
-	frame_shown.emit(packet)
-	if status.get("quit", false):
+	if step[19] != null:
+		_drain_log_records(step[19])
+	if packet == null:
+		packet = PurrPacket.new()
+	packet._set_header(simulation, schema, int(step[2]), int(step[3]), float(step[4]), bool(step[5]))
+	if bool(step[1]):
+		_apply_step(step)
+	if frame_shown.get_connections().size() > 0:
+		frame_shown.emit(packet)
+	if bool(step[7]):
 		get_tree().quit()
 
 
@@ -636,6 +922,10 @@ func _notification(what: int) -> void:
 		if simulation != null:
 			simulation.background(what == NOTIFICATION_APPLICATION_PAUSED)
 	elif what == NOTIFICATION_PREDELETE:
+		if EngineDebugger.has_profiler(PurrProfile.NAME):
+			EngineDebugger.unregister_profiler(PurrProfile.NAME)
+		if _monitors:
+			_monitors.remove()
 		_finder.stop()
 		if _network:
 			_network.close()
@@ -654,9 +944,15 @@ func request(kind: Request, text := "", number := 0) -> bool:
 
 
 func _drain_log() -> void:
-	for record in simulation.take_log():
+	_drain_log_records(simulation.take_log())
+
+
+func _drain_log_records(records: Array) -> void:
+	for record in records:
 		var kind: int = record.kind
 		var text: String = record.text
+		if kind == Log.PLACE:
+			continue
 		match kind:
 			Log.GAME: print(text)
 			Log.PROBLEM: push_error("Purr: " + text)
@@ -671,4 +967,5 @@ func _drain_log() -> void:
 			# added, and destroys those removed)
 			if _scene_root != null:
 				_find_nodes(game_folder())
+			_sync_view_want()
 		logged.emit(kind, text)

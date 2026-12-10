@@ -23,15 +23,66 @@ var tick: int
 var verified_tick: int
 var alpha: float
 var in_match: bool
+var _lazy_sim: Object = null
+var _lazy_schema: PurrSchema = null
+var _materialized := true
+var _entities: Array[Dictionary] = []
+var _singletons: Dictionary = {}
+var _events: Array[Dictionary] = []
 ## [{birth, lineage, flags, prefab, parent, components: {name: {field: value}}}]
-var entities: Array[Dictionary] = []
+var entities: Array[Dictionary]:
+	get:
+		_materialize()
+		return _entities
+	set(value):
+		_materialized = true
+		_entities = value
 ## {name: {field: value}}
-var singletons: Dictionary = {}
+var singletons: Dictionary:
+	get:
+		_materialize()
+		return _singletons
+	set(value):
+		_materialized = true
+		_singletons = value
 ## The match's events this machine heard since the last packet, in the order heard:
 ## [{name, flags, tick, birth, lineage (the entity it was sent to; zeros: the world), fields: {field: value}}]
-var events: Array[Dictionary] = []
+var events: Array[Dictionary]:
+	get:
+		_materialize()
+		return _events
+	set(value):
+		_materialized = true
+		_events = value
 ## Why the packet couldn't be read, "" when it was
 var error := ""
+
+
+## Updates header fields cheaply from the C view-step diff without decoding full entity Dictionaries until accessed.
+func _set_header(sim: Object, sc: PurrSchema, p_tick: int, p_verified: int, p_alpha: float, p_in_match: bool) -> void:
+	tick = p_tick
+	verified_tick = p_verified
+	alpha = p_alpha
+	in_match = p_in_match
+	error = ""
+	_lazy_sim = sim
+	_lazy_schema = sc
+	_materialized = false
+
+
+func _materialize() -> void:
+	if _materialized:
+		return
+	_materialized = true
+	_entities = []
+	_singletons = {}
+	_events = []
+	if _lazy_sim != null and _lazy_schema != null and _lazy_sim.is_running():
+		var full := PurrPacket.read(_lazy_sim.view(), _lazy_schema)
+		_entities = full._entities
+		_singletons = full._singletons
+		_events = full._events
+		error = full.error
 
 
 static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:

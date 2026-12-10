@@ -24,6 +24,16 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.HOST_MIGRATION, false)
 	ProjectSettings.set_as_basic(PurrBuild.HOST_MIGRATION, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.HOST_MIGRATION, "type": TYPE_BOOL})
+	if not ProjectSettings.has_setting(PurrBuild.MAX_REWIND):
+		ProjectSettings.set_setting(PurrBuild.MAX_REWIND, 0.0)
+	ProjectSettings.set_initial_value(PurrBuild.MAX_REWIND, 0.0)
+	ProjectSettings.set_as_basic(PurrBuild.MAX_REWIND, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.MAX_REWIND, "type": TYPE_FLOAT, "hint": PROPERTY_HINT_RANGE, "hint_string": "0.0,2.0,0.01,or_greater"})
+	# Off unless turned on: each tick runs twice while it's on
+	if not ProjectSettings.has_setting(PurrRunner.DESYNC_CHECK_SETTING):
+		ProjectSettings.set_setting(PurrRunner.DESYNC_CHECK_SETTING, false)
+	ProjectSettings.set_initial_value(PurrRunner.DESYNC_CHECK_SETTING, false)
+	ProjectSettings.add_property_info({"name": PurrRunner.DESYNC_CHECK_SETTING, "type": TYPE_BOOL})
 	if not ProjectSettings.has_setting("autoload/" + AUTOLOAD):
 		add_autoload_singleton(AUTOLOAD, "res://addons/purr/runtime/purr_runner.gd")
 	_dock = PurrDock.new()
@@ -31,18 +41,22 @@ func _enter_tree() -> void:
 	add_control_to_bottom_panel(_dock, "Purr")
 	add_tool_menu_item("Purr: Build", _build_now)
 	add_tool_menu_item("Purr: Check", _check_now)
+	add_tool_menu_item("Purr: Build Dedicated Server...", _build_server)
 	resource_saved.connect(_saved)
 	_actions = _input_map()
 	ProjectSettings.settings_changed.connect(_settings_changed)
 	EditorInterface.get_script_editor().editor_script_changed.connect(_highlight)
 	_export = PurrExport.new()
 	add_export_plugin(_export)
+	_debugger = PurrDebugger.new()
+	add_debugger_plugin(_debugger)   # the debugger's Purr tab: where the match's time goes
 	# A released addon's own purr, fetched the first time it's needed on this machine, without asking
 	PurrToolchain.the().begin()
 	set_process(true)
 
 
 var _export: PurrExport
+var _debugger: PurrDebugger
 var _play_when_fetched := false
 var _last_waiting := false
 var _watching := false   # a fetch of the addon's purr seen going on, whose end is answered
@@ -85,8 +99,12 @@ func _exit_tree() -> void:
 	if _export:
 		remove_export_plugin(_export)
 		_export = null
+	if _debugger:
+		remove_debugger_plugin(_debugger)
+		_debugger = null
 	remove_tool_menu_item("Purr: Build")
 	remove_tool_menu_item("Purr: Check")
+	remove_tool_menu_item("Purr: Build Dedicated Server...")
 	if _dock:
 		remove_control_from_bottom_panel(_dock)
 		_dock.queue_free()
@@ -116,6 +134,26 @@ func _build_now() -> void:
 
 func _check_now() -> void:
 	_run(false)
+
+
+# A dedicated server of the match, built by purr alone, where the developer picks (notes/godot/server.md)
+func _build_server() -> void:
+	var dialog := EditorFileDialog.new()
+	dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+	dialog.access = EditorFileDialog.ACCESS_FILESYSTEM
+	dialog.title = "Build Dedicated Server"
+	var name := String(ProjectSettings.get_setting("application/config/name", "game")).validate_filename().replace(" ", "_")
+	dialog.current_file = (name if name != "" else "game") + "-server" + (".exe" if OS.get_name() == "Windows" else "")
+	# A server is joined by games built as it is: an export's release build, or the editor's Play (DEBUG)
+	dialog.add_option("Joined by", PackedStringArray(["Exported games (release)", "The editor's Play (debug)"]), 0)
+	dialog.file_selected.connect(func(path: String) -> void:
+		var release: bool = dialog.get_selected_options().get("Joined by", 0) == 0
+		dialog.queue_free()
+		if _run(true, path.get_basename() if path.get_extension() == "exe" else path, release):
+			EditorInterface.get_editor_toaster().push_toast("Purr: the dedicated server is %s" % path))
+	dialog.canceled.connect(dialog.queue_free)
+	EditorInterface.get_base_control().add_child(dialog)
+	dialog.popup_file_dialog()
 
 
 # A saved simulated script is checked (purr schedule: no native build), and the dock shows what's wrong at once; while
@@ -177,10 +215,10 @@ static func _input_map() -> String:
 	return "\n".join(out)
 
 
-func _run(full: bool) -> bool:
+func _run(full: bool, server := "", release := false) -> bool:
 	_checking = true
 	var build := PurrBuild.new()
-	var ok := build.run(full)
+	var ok := build.run(full, release, server)
 	_checking = false
 	_last_waiting = build.waiting
 	if build.waiting:

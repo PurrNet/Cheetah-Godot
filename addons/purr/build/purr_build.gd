@@ -12,6 +12,8 @@ const SOURCE := "res://.godot/purr/src"
 const GAME := "game.purr"
 ## Project Settings > Purr > Host Migration: a player takes the match over when its host leaves
 const HOST_MIGRATION := "purr/host_migration"
+## Project Settings > Purr > Max Rewind: historical collider query window in seconds (0 disables history)
+const MAX_REWIND := "purr/max_rewind"
 
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
@@ -48,8 +50,11 @@ static func find_purr() -> String:
 
 
 ## `full`: build the game for the runner (before Play); otherwise only check it (as a script is saved). `release`: an
-## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own
-func run(full: bool, release := false) -> bool:
+## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own.
+## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
+## folder holds its .simulation); Godot games join it with Purr.request(CONNECT, "<address>/0", port)
+## (notes/godot/server.md)
+func run(full: bool, release := false, server := "") -> bool:
 	diagnostics.clear()
 	output = ""
 	ok = false
@@ -79,6 +84,8 @@ func run(full: bool, release := false) -> bool:
 	var src := ProjectSettings.globalize_path(SOURCE)
 	var out := ProjectSettings.globalize_path(RELEASE_OUT if release else OUT)
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
+	if server != "":
+		args = ["build", src, "--server", "--embedded-clients", "-o", server]
 	if full and release:
 		args.append("--release")
 	var lines := []
@@ -115,6 +122,7 @@ func lower_project() -> PurrLower:
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
+	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts()
 	lower.lower(scripts, scene, actions, title)
 	for e in lower.errors:
@@ -125,6 +133,10 @@ func lower_project() -> PurrLower:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SOURCE))
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
+	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
+	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
+	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines)):
+		return null
 	# The physics package, where the game has bodies
 	var packages := SOURCE.path_join("purr.packages")
 	if lower.physics:
@@ -134,6 +146,23 @@ func lower_project() -> PurrLower:
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
 		"nodes": lower.nodes, "scenes": lower.scenes}, "  "))
 	return lower
+
+
+## game.purr.map, as Unity's lowered C# has its own: a line for each line of game.purr a script's line became,
+## `purr line<TAB>path<TAB>line<TAB>column` (the script's path as this machine has it; the column 1)
+static func lines_map(lines: Array) -> String:
+	var out := PackedStringArray()
+	var paths := {}
+	for i in lines.size():
+		var from: Dictionary = lines[i]
+		var file: String = from.get("file", "")
+		var line: int = from.get("line", 0)
+		if file == "" or line <= 0:
+			continue
+		if not paths.has(file):
+			paths[file] = ProjectSettings.globalize_path(file).replace("\\", "/")
+		out.append("%d\t%s\t%d\t1" % [i + 1, paths[file], line])
+	return "\n".join(out) + "\n"
 
 
 func _write(path: String, text: String) -> bool:
@@ -444,6 +473,8 @@ static func _body(node: Node) -> Dictionary:
 	var co := node as CollisionObject3D
 	b["layer"] = co.collision_layer
 	b["mask"] = co.collision_mask
+	if node.get("rewind") == true:   # null on a body without the property, which bool() can't take
+		b["rewind"] = true
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
 	var shapes := []
 	for child in node.get_children():

@@ -99,3 +99,19 @@ static func command(node: Node, method: StringName, values: Array = []) -> bool:
 		push_error("Purr: Simulated.command needs the Purr autoload (the plugin adds it): turn the Purr plugin on in Project Settings > Plugins.")
 		return false
 	return runner.command(node, method, values)
+
+
+## Lag-compensated 3D physics space rewound to the owning player's validated view time (Box3D.Physics.Rewind).
+## Simulated code only: call in `_tick` or a simulated handler/helper (`var space := Simulated.rewind_3d()`).
+## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
+static func rewind_3d() -> PhysicsDirectSpaceState3D:
+	push_error("Purr: Simulated.rewind_3d() is for simulated code (_tick or a simulated handler/helper), not this machine's code.")
+	return null
+
+
+## Lag-compensated 2D physics space rewound to the owning player's validated view time (Box2D.Physics.Rewind).
+## Simulated code only: call in `_tick` or a simulated handler/helper (`var space := Simulated.rewind_2d()`).
+## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
+static func rewind_2d() -> PhysicsDirectSpaceState2D:
+	push_error("Purr: Simulated.rewind_2d() is for simulated code (_tick or a simulated handler/helper), not this machine's code.")
+	return null

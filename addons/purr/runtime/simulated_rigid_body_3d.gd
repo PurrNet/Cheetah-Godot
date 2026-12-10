@@ -4,6 +4,8 @@
 class_name SimulatedRigidBody3D
 extends RigidBody3D
 
+## Keep this body's collider history for lag-compensated Simulated.rewind_3d() queries (requires purr/max_rewind > 0)
+@export var rewind := false
 var entity: Dictionary = {}
 var alive := false
 ## Whether this machine's player owns the entity (its multiplayer authority, in the match)
