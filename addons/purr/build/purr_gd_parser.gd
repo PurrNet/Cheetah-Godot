@@ -493,6 +493,8 @@ func _skip_parens() -> void:
 func _type() -> String:
 	var t := _expect_ident()
 	var name: String = t.text
+	while _accept("."):
+		name += "." + _expect_ident().text
 	if _accept("["):
 		var args := PackedStringArray()
 		while not _is(_peek(), "]") and _peek().k != "eof":
@@ -519,6 +521,11 @@ func _var_decl(class_level := false) -> Dictionary:
 	else:
 		if _accept(":"):
 			v.type = _type()
+		# A class-level PurrAnimator field (`@onready var anim: PurrAnimator = $PurrAnimator`) binds this entity's
+		# Animator.Animated component; skip its scene-tree node initializer so `$PurrAnimator` isn't parsed as match code.
+		if class_level and v.type == "PurrAnimator":
+			_skip_func(false)
+			return v
 		if _accept("="):
 			v.value = _expr()
 	if _is(_peek(), ":") and v.value == null:
@@ -928,7 +935,7 @@ func _lambda(t: Dictionary) -> Dictionary:
 	var d := 0
 	while _peek().k != "eof":
 		var cur: Dictionary = _peek()
-		if d == 0 and (_is(cur, ")") or _is(cur, ",") or cur.k == "newline"):
+		if d == 0 and (_is(cur, ")") or _is(cur, "]") or _is(cur, ",") or cur.k == "newline"):
 			break
 		if _is(cur, "(") or _is(cur, "[") or _is(cur, "{"):
 			d += 1

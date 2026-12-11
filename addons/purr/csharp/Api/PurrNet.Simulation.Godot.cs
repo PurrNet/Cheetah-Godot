@@ -258,6 +258,10 @@ namespace PurrNet.Simulation
         public static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => default;
         public static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => default;
         public static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => default;
+        public static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => default;
+        public static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => default;
+        public static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent => default;
+        public static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => default;
         public static void Send<T>(T value) where T : struct, IEvent { }
         public static Found<T> FindAll<T>() => PurrGodotBridge.FindAll<T>();
 
@@ -287,6 +291,34 @@ namespace PurrNet.Simulation
         public static float T => PurrGodotBridge.T();
     }
 
+    /// <summary>Snapshot of the match's time-travel and replay state (<see cref="Session.Travel"/>).</summary>
+    public struct TravelInfo
+    {
+        public int State;
+        public int First;
+        public int Kept;
+        public int Last;
+        public int Shown;
+        public int TickRate;
+        public bool Paused;
+        public bool Replaying;
+        public bool Playing;
+        public int Checked;
+        public int Differs;
+        public int Unreadable;
+        public int OtherBuild;
+        public bool Background;
+        public int Followed;
+        public string Hash;
+        public string Expected;
+        public string Got;
+        public string Why;
+        public string Refused;
+        public int FieldsReset;
+        public int EntitiesDropped;
+        public int TasksDropped;
+    }
+
     public static class Session
     {
         public static string Room => PurrGodotBridge.SessionRoom();
@@ -301,6 +333,19 @@ namespace PurrNet.Simulation
         public static bool End() => PurrGodotBridge.SessionRequest(9);
         public static bool Ban(PlayerID player, string message = "") => PurrGodotBridge.SessionRequest(13, message, (int)player.Id);
         public static bool Unban(PlayerID player) => PurrGodotBridge.SessionRequest(14, "", (int)player.Id);
+
+        public static void SetTimeTravel(float seconds) => PurrGodotBridge.SetTimeTravel(seconds);
+        public static bool Pause() => PurrGodotBridge.Pause();
+        public static bool Resume() => PurrGodotBridge.Resume();
+        public static bool Step() => PurrGodotBridge.Step();
+        public static bool ShowTick(int tick) => PurrGodotBridge.ShowTick(tick);
+        public static bool ContinueFromHere() => PurrGodotBridge.ContinueFromHere();
+        public static byte[] Recording() => PurrGodotBridge.Recording();
+        public static bool SaveRecording(string path) => PurrGodotBridge.SaveRecording(path);
+        public static bool Replay(byte[] bytes) => PurrGodotBridge.Replay(bytes);
+        public static void EndReplay() => PurrGodotBridge.EndReplay();
+        public static TravelInfo Travel() => PurrGodotBridge.Travel();
+        public static byte[] InspectPacket() => PurrGodotBridge.InspectPacket();
     }
 
     public static class Simulated

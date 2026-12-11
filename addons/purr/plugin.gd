@@ -72,10 +72,31 @@ var _play_when_fetched := false
 var _last_waiting := false
 var _watching := false   # a fetch of the addon's purr seen going on, whose end is answered
 var _fetching_shown := -1.0
+var _bg_thread: Thread = null
+var _bg_build: PurrBuild = null
+var _bg_plan: Dictionary = {}
+var _bg_full := false
+var _bg_queued := false
+var _bg_queued_full := false
 
 
-# The addon's own purr on its way: the panel says how far, and a Play pressed meanwhile plays once it's here
+# The addon's own purr on its way, and any background save/hot-reload build: polled without blocking the editor thread
 func _process(_delta: float) -> void:
+	if _bg_thread != null and not _bg_thread.is_alive():
+		var res: Dictionary = _bg_thread.wait_to_finish()
+		var build := _bg_build
+		var plan := _bg_plan
+		var full := _bg_full
+		_bg_thread = null
+		_bg_build = null
+		_bg_plan = {}
+		var ok := build.finish(res, plan.lower, plan.args)
+		_present_result(build, full, ok)
+		if _bg_queued:
+			var next_full := _bg_queued_full
+			_bg_queued = false
+			_bg_queued_full = false
+			_run_async(next_full)
 	var own := PurrToolchain.the()
 	match own.phase:
 		PurrToolchain.Phase.FETCHING:
@@ -103,6 +124,7 @@ func _process(_delta: float) -> void:
 
 
 func _exit_tree() -> void:
+	_join_bg()
 	PurrToolchain.the().stop()
 	resource_saved.disconnect(_saved)
 	ProjectSettings.settings_changed.disconnect(_settings_changed)
@@ -181,7 +203,7 @@ func _saved(resource: Resource) -> void:
 		pass
 	elif not (resource is PackedScene):
 		return
-	_run(EditorInterface.is_playing_scene())
+	_run_async(EditorInterface.is_playing_scene())
 
 
 # The InputMap changed (Project Settings > Input Map): the actions the match reads are written from it, so check again
@@ -190,7 +212,7 @@ func _settings_changed() -> void:
 	if actions == _actions or _checking:
 		return
 	_actions = actions
-	_run(false)
+	_run_async(false)
 
 
 var _actions := ""
@@ -228,7 +250,48 @@ static func _input_map() -> String:
 	return "\n".join(out)
 
 
+func _join_bg() -> void:
+	if _bg_thread != null:
+		var res: Dictionary = _bg_thread.wait_to_finish()
+		if _bg_build != null and not _bg_plan.is_empty():
+			var ok := _bg_build.finish(res, _bg_plan.lower, _bg_plan.args)
+			_present_result(_bg_build, _bg_full, ok)
+		_bg_thread = null
+		_bg_build = null
+		_bg_plan = {}
+	_bg_queued = false
+	_bg_queued_full = false
+
+
+func _run_async(full: bool) -> void:
+	if _bg_thread != null:
+		_bg_queued = true
+		_bg_queued_full = _bg_queued_full or full
+		return
+	_checking = true
+	var build := PurrBuild.new()
+	var plan := build.prepare(full)
+	_checking = false
+	_last_waiting = build.waiting
+	if build.waiting:
+		_fetching_shown = -1.0
+		_watching = true
+		make_bottom_panel_item_visible(_dock)
+		return
+	if not plan.get("ok", false):
+		_present_result(build, full, false)
+		return
+	_bg_build = build
+	_bg_plan = plan
+	_bg_full = full
+	_bg_thread = Thread.new()
+	var exe: String = plan.purr_path
+	var args: PackedStringArray = plan.args
+	_bg_thread.start(func() -> Dictionary: return PurrBuild.invoke_purr(exe, args))
+
+
 func _run(full: bool, server := "", release := false) -> bool:
+	_join_bg()
 	_checking = true
 	var build := PurrBuild.new()
 	var ok := build.run(full, release, server)
@@ -239,6 +302,11 @@ func _run(full: bool, server := "", release := false) -> bool:
 		_watching = true
 		make_bottom_panel_item_visible(_dock)
 		return false
+	_present_result(build, full, ok)
+	return ok
+
+
+func _present_result(build: PurrBuild, full: bool, ok: bool) -> void:
 	_dock.show_result(build, full)
 	_diagnostics = build.diagnostics
 	_highlight()
@@ -252,4 +320,3 @@ func _run(full: bool, server := "", release := false) -> bool:
 		EditorInterface.get_editor_toaster().push_toast("Purr: %d problem%s: %s" % [errors, "" if errors == 1 else "s", first.message],
 			EditorToaster.SEVERITY_ERROR)
 		make_bottom_panel_item_visible(_dock)
-	return ok

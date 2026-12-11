@@ -56,7 +56,9 @@ static func find_purr() -> String:
 ## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
 ## folder holds its .simulation); Godot games join it with Purr.request(CONNECT, "<address>/0", port)
 ## (notes/godot/server.md)
-func run(full: bool, release := false, server := "") -> bool:
+## Prepares the project on the main thread (lowering scripts/scenes and writing game.purr, purr.packages, godot.json)
+## and returns the invocation plan {ok, waiting, purr_path, args, lower} so `invoke_purr` can run off the editor thread.
+func prepare(full: bool, release := false, server := "") -> Dictionary:
 	diagnostics.clear()
 	output = ""
 	ok = false
@@ -66,20 +68,20 @@ func run(full: bool, release := false, server := "") -> bool:
 	if purr_path == "" and own.named():
 		if own.missing != "":
 			_general("Purr: " + own.missing)
-			return false
+			return {"ok": false}
 		if own.phase == PurrToolchain.Phase.FAILED and not full:
 			_general("Purr: " + own.failure)
-			return false
+			return {"ok": false}
 		# On its way: nothing is wrong, and the game is built when it's here (a Play pressed meanwhile plays then)
 		own.begin()
 		waiting = own.phase == PurrToolchain.Phase.FETCHING
 		if waiting:
-			return false
+			return {"ok": false, "waiting": true}
 		purr_path = find_purr()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s (from a release of the PurrNet Framework, or a build of PurrFramework-Core), or put it on the PATH, or set the PURR environment variable." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
-		return false
+		return {"ok": false}
 	var lower: PurrLower = null
 	var cs_scripts := PurrBuildCSharp.find_scripts("res://")
 	var gd_scripts := []
@@ -89,11 +91,11 @@ func run(full: bool, release := false, server := "") -> bool:
 		if not cs_build.lower(purr_path, RELEASE_OUT if release else OUT, SOURCE):
 			diagnostics.append_array(cs_build.diagnostics)
 			output = cs_build.output
-			return false
+			return {"ok": false}
 	else:
 		lower = lower_project()
 		if lower == null:
-			return false
+			return {"ok": false}
 	var src := ProjectSettings.globalize_path(SOURCE)
 	var out := ProjectSettings.globalize_path(RELEASE_OUT if release else OUT)
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
@@ -101,9 +103,20 @@ func run(full: bool, release := false, server := "") -> bool:
 		args = ["build", src, "--server", "--embedded-clients", "-o", server]
 	if full and release:
 		args.append("--release")
+	return {"ok": true, "purr_path": purr_path, "args": args, "lower": lower}
+
+
+## Thread-safe invocation of the purr subprocess (no Godot scene/editor calls): safe to run on a worker Thread.
+static func invoke_purr(exe: String, args: PackedStringArray) -> Dictionary:
 	var lines := []
-	var code := OS.execute(purr_path, args, lines, true)
-	output = "".join(lines)
+	var code := OS.execute(exe, args, lines, true)
+	return {"code": code, "output": "".join(lines)}
+
+
+## Finishes a build on the main thread after `invoke_purr` completes, mapping diagnostics back to script lines.
+func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
+	var code: int = int(res.get("code", -1))
+	output = str(res.get("output", ""))
 	_read(output, lower)
 	if code == -1:
 		_general("Purr: couldn't start %s: check that it's purr, for this system, and that it runs." % purr_path)
@@ -112,6 +125,14 @@ func run(full: bool, release := false, server := "") -> bool:
 		_general("Purr: purr %s ended with code %d and said:\n%s" % [args[0], code, output.strip_edges()])
 	ok = code == 0
 	return ok
+
+
+func run(full: bool, release := false, server := "") -> bool:
+	var plan := prepare(full, release, server)
+	if not plan.get("ok", false):
+		return false
+	var res := invoke_purr(plan.purr_path, plan.args)
+	return finish(res, plan.lower, plan.args)
 
 
 ## Lowers every simulated script and the main scene into res://.godot/purr/src: the lowering, or null after saying
@@ -145,16 +166,30 @@ func lower_project() -> PurrLower:
 	if not lower.errors.is_empty():
 		return null
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SOURCE))
+	var cs_scene := SOURCE.path_join("scene.purr")
+	if FileAccess.file_exists(cs_scene):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(cs_scene))
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
 	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
 	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
 	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines)):
 		return null
-	# The physics package, where the game has bodies
+	# Built-in packages used by the game (physics, geometry, chunks, behaviortrees)
 	var packages := SOURCE.path_join("purr.packages")
+	var pkg_lines := PackedStringArray()
 	if lower.physics:
-		_write(packages, "box2d\n" if lower.flat else "box3d\n")
+		pkg_lines.append("box2d" if lower.flat else "box3d")
+	if lower.uses_geometry:
+		pkg_lines.append("geometry")
+	if lower.uses_chunks:
+		pkg_lines.append("chunks")
+	if lower.uses_behaviortrees:
+		pkg_lines.append("behaviortrees")
+	if lower.uses_animator:
+		pkg_lines.append("animator")
+	if not pkg_lines.is_empty():
+		_write(packages, "\n".join(pkg_lines) + "\n")
 	elif FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
@@ -201,7 +236,7 @@ func _errors() -> int:
 	return n
 
 
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedComponent|SimulatedSystem|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
+const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 
 const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
@@ -561,7 +596,21 @@ static func _body(node: Node) -> Dictionary:
 		if r.axis_lock_linear_z:
 			locks.append("lockPositionZ")
 		b["locks"] = locks
-	elif node is AnimatableBody3D or node is CharacterBody3D:
+	elif node is CharacterBody3D:
+		var cb := node as CharacterBody3D
+		b = {
+			"type": "Character",
+			"character": {
+				"velocity": cb.velocity,
+				"up": cb.up_direction.normalized() if cb.up_direction.length_squared() > 0.0 else Vector3.UP,
+				"floor_max_angle": cb.floor_max_angle,
+				"snap": cb.floor_snap_length,
+				"margin": cb.safe_margin,
+				"slides": maxi(cb.max_slides, 1),
+				"stop_on_slope": cb.floor_stop_on_slope,
+			}
+		}
+	elif node is AnimatableBody3D:
 		b = {"type": "Kinematic"}
 	elif node is StaticBody3D:
 		b = {"type": "Static"}
@@ -572,7 +621,7 @@ static func _body(node: Node) -> Dictionary:
 	var co := node as CollisionObject3D
 	b["layer"] = co.collision_layer
 	b["mask"] = co.collision_mask
-	if node.get("rewind") == true:   # null on a body without the property, which bool() can't take
+	if node.get("rewind") == true or node.get("Rewind") == true:   # null on a body without the property, which bool() can't take
 		b["rewind"] = true
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
 	var shapes := []
@@ -652,7 +701,8 @@ func _read(text: String, lower: PurrLower) -> void:
 			var col := int(m.get_string(3))
 			var d := {"file": file, "line": at, "col": col, "severity": "warning" if m.get_string(4) != "error" else "error",
 				"code": "", "message": m.get_string(5), "notes": []}
-			if file.replace("\\", "/").ends_with("/" + GAME) or file == GAME:
+			var norm := file.replace("\\", "/")
+			if norm == GAME or norm.ends_with("/.godot/purr/src/" + GAME) or norm.ends_with("/src/" + GAME) and not norm.contains("/packages/"):
 				var from: Dictionary = {}
 				if lower != null and at >= 1 and at <= lower.lines.size():
 					from = lower.lines[at - 1]

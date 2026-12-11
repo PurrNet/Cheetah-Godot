@@ -70,6 +70,80 @@ static func unban(player: int) -> bool:
 	return _ask(PurrRunner.Request.UNBAN, "", player)
 
 
+## Keeps the last `seconds` of ticks for time travel and recording (0 disables).
+static func set_time_travel(seconds: float) -> void:
+	var runner := _runner()
+	if runner:
+		runner.set_time_travel(seconds)
+
+
+## Pauses the match (or recording) to inspect or scrub kept ticks.
+static func pause() -> bool:
+	var runner := _runner()
+	return runner.pause() if runner else false
+
+
+## Resumes the match from its latest tick (or resumes recording playback).
+static func resume() -> bool:
+	var runner := _runner()
+	return runner.resume() if runner else false
+
+
+## While paused, steps one tick forward.
+static func step() -> bool:
+	var runner := _runner()
+	return runner.step() if runner else false
+
+
+## While paused or replaying, shows the world after `tick` ticks.
+static func show_tick(tick: int) -> bool:
+	var runner := _runner()
+	return runner.show_tick(tick) if runner else false
+
+
+## While paused on an earlier tick, rewinds the match to that tick and continues from there.
+static func continue_from_here() -> bool:
+	var runner := _runner()
+	return runner.continue_from_here() if runner else false
+
+
+## Returns the current `.purrrec` recording bytes (empty if time travel is off).
+static func recording() -> PackedByteArray:
+	var runner := _runner()
+	return runner.recording() if runner else PackedByteArray()
+
+
+## Saves the current `.purrrec` recording to `path`.
+static func save_recording(path: String) -> bool:
+	var runner := _runner()
+	return runner.save_recording(path) if runner else false
+
+
+## Replays a `.purrrec` recording from its first tick, paused.
+static func replay(bytes: PackedByteArray) -> bool:
+	var runner := _runner()
+	return runner.replay(bytes) if runner else false
+
+
+## Ends replay mode and returns to the match.
+static func end_replay() -> void:
+	var runner := _runner()
+	if runner:
+		runner.end_replay()
+
+
+## Returns the current time-travel status dictionary (`first`, `kept`, `last`, `shown`, `hash`, `paused`, ...).
+static func travel() -> Dictionary:
+	var runner := _runner()
+	return runner.travel() if runner else {}
+
+
+## Returns the full unblended inspect snapshot packet of the currently shown tick.
+static func inspect_packet() -> PackedByteArray:
+	var runner := _runner()
+	return runner.inspect_packet() if runner else PackedByteArray()
+
+
 static func _runner() -> PurrRunner:
 	var tree := Engine.get_main_loop() as SceneTree
 	return tree.root.get_node_or_null("Purr") as PurrRunner if tree else null

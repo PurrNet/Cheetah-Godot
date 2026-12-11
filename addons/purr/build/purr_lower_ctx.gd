@@ -24,6 +24,11 @@ class Needs:
 	var me := false      # the entity itself (a helper's argument)
 	var layers := 0      # its collision layer and mask (GodotLayers): 1 read, 2 set (and its CollisionFilter with them)
 	var character := 0   # a 2D character's GodotCharacter2D (velocity, move_and_slide's state): 1 read, 2 written
+	var character3d := 0 # a 3D character's GodotCharacter3D (velocity, move_and_slide's state): 1 read, 2 written
+	var chunks_streaming := 0 # Chunks.Streaming singleton: 1 read, 2 written
+	var behavior_agent := 0   # BehaviorTrees.Agent component: 2 written
+	var behavior_trees := {}  # "<Class>.<field>": true (tree holder singletons read)
+	var animator := 0         # Animator.Animated component: 1 read, 2 written
 
 	func merge(o: Needs) -> bool:
 		var before := key()
@@ -44,10 +49,16 @@ class Needs:
 		me = me or o.me
 		layers = maxi(layers, o.layers)
 		character = maxi(character, o.character)
+		character3d = maxi(character3d, o.character3d)
+		chunks_streaming = maxi(chunks_streaming, o.chunks_streaming)
+		behavior_agent = maxi(behavior_agent, o.behavior_agent)
+		animator = maxi(animator, o.animator)
+		for bt in o.behavior_trees:
+			behavior_trees[bt] = true
 		return key() != before
 
 	func key() -> String:
-		return "%d%s%s%d%s%d%s%d%s%s%s%s%d%d" % [comp, parents, statics, xf, time, match_time, devices, world, physics, view_time, queries, me, layers, character]
+		return "%d%s%s%d%s%d%s%d%s%s%s%s%d%d%d%d%d%d%s" % [comp, parents, statics, xf, time, match_time, devices, world, physics, view_time, queries, me, layers, character, character3d, chunks_streaming, behavior_agent, animator, behavior_trees]
 
 
 const TYPES := PurrLower.TYPES
@@ -195,6 +206,12 @@ func block(stmts: Array, depth: int) -> Array:
 				var t := expr(s.target, true)
 				var v := expr(s.value)
 				if t[0] == "" or v[0] == "":
+					continue
+				if str(t[0]).ends_with(".xy") and v[1] == "Vector2":
+					var t_str: String = str(t[0])
+					var base_xf: String = t_str.substr(0, t_str.length() - 3)
+					var z_val := "1.0" if base_xf.ends_with("localScale") and s.op == "=" else "0.0"
+					out.append({"text": "%s%s %s float3((%s).x, (%s).y, %s);" % [pad, base_xf, s.op, v[0], v[0], z_val], "line": s.line})
 					continue
 				out.append({"text": "%s%s %s %s;" % [pad, t[0], s.op, v[0]], "line": s.line})
 			"expr":
@@ -484,6 +501,8 @@ func _mask(e: Dictionary) -> int:
 
 # An int made of literals and | & << + alone; -1 for anything else
 static func _const_int(e: Dictionary) -> int:
+	if e.k == "paren":
+		return _const_int(e.e)
 	if e.k == "num" and not e.get("is_float", false):
 		var t: String = str(e.text).replace("_", "")
 		if t.begins_with("0x") or t.begins_with("0X"):
@@ -1019,6 +1038,7 @@ func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: S
 	# A 2D body is put at a Vector2 and turned by its rotation, a float
 	var flat: bool = lower._classes[cls].base in PurrLower.FLAT_BASES
 	var sp := {"cls": cls, "scene": scene, "position": "", "rotation": "", "owner": "", "has_owner": false, "fields": false,
+		"chunk": "", "viewer": "", "needs_ent": false, "ent": "%s__ent" % s.name,
 		"line": s.line, "col": s.col, "done": false, "flat": flat}
 	# What the lines after it set, before the node is added
 	for r in rest:
@@ -1031,6 +1051,10 @@ func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: S
 		elif r.k == "expr" and r.e.k == "call" and r.e.callee.k == "attr" and r.e.callee.obj.k == "name" \
 				and r.e.callee.obj.id == s.name and r.e.callee.name == "give_ownership":
 			sp.owner = "%s__owner" % s.name
+		elif r.k == "expr" and r.e.k == "call" and r.e.callee.k == "attr" and r.e.callee.obj.k == "name" \
+				and r.e.callee.obj.id == "Chunks" and r.e.callee.name in ["attach", "set_viewer"] and r.e.args.size() >= 2 \
+				and r.e.args[0].k == "name" and r.e.args[0].id == s.name:
+			sp.needs_ent = true
 	_spawns[s.name] = sp
 	locals[s.name] = "Spawn:" + cls
 	out.append({"text": "%s%s%s %s = Godot.Scenes.%s(%s);" % [pad, "mut " if sp.fields else "", cls, s.name, cls, scene], "line": s.line})
@@ -1090,15 +1114,52 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 			if sp.owner != "":
 				out.append({"text": "%s%s = default;" % [pad, sp.owner], "line": s.line})
 			return true
+	if e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "Chunks" and name == "attach" \
+			and e.args.size() == 2 and e.args[0].k == "name" and _spawns.has(e.args[0].id):
+		var sx: String = e.args[0].id
+		var spc: Dictionary = _spawns[sx]
+		lower.uses_chunks = true
+		var cv := expr(e.args[1])
+		if spc.done:
+			out.append({"text": "%s%s.Add(Visibility { group = %s.group });" % [pad, spc.ent, cv[0]], "line": s.line})
+		else:
+			spc.chunk = cv[0]
+			spc.needs_ent = true
+		return true
+	if e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "Chunks" and name == "set_viewer" \
+			and e.args.size() >= 2 and e.args.size() <= 4 and e.args[0].k == "name" and _spawns.has(e.args[0].id):
+		var sx: String = e.args[0].id
+		var spc: Dictionary = _spawns[sx]
+		lower.uses_chunks = true
+		var parts := PackedStringArray(["player = " + _as_player_id(expr(e.args[1]))])
+		if e.args.size() >= 3:
+			parts.append("radius = " + expr(e.args[2])[0])
+		if e.args.size() >= 4:
+			parts.append("dimension = " + expr(e.args[3])[0])
+		var viewer_lit := "Chunks.Viewer { %s }" % ", ".join(parts)
+		if spc.done:
+			out.append({"text": "%s%s.Add(%s);" % [pad, spc.ent, viewer_lit], "line": s.line})
+		else:
+			spc.viewer = viewer_lit
+			spc.needs_ent = true
+		return true
 	if name in ["add_child", "add_sibling"] and e.args.size() >= 1 and e.args[0].k == "name" and _spawns.has(e.args[0].id):
 		var x: String = e.args[0].id
 		var sp: Dictionary = _spawns[x]
 		sp.done = true
 		var owned_flag := "true" if sp.has_owner else "false"
-		out.append({"text": "%sGodot.Scenes.Spawn%s(%s, %s, %s, %s, %s, %s);" % [pad, sp.cls, sp.scene,
+		var spawn_call := "Godot.Scenes.Spawn%s(%s, %s, %s, %s, %s, %s)" % [sp.cls, sp.scene,
 			sp.position if sp.position != "" else ("float2(0.0, 0.0)" if sp.flat else "float3(0.0, 0.0, 0.0)"),
 			sp.rotation if sp.rotation != "" else ("0.0" if sp.flat else "quaternion.identity"),
-			x, owned_flag, sp.owner if sp.has_owner else "default"], "line": s.line})
+			x, owned_flag, sp.owner if sp.has_owner else "default"]
+		if sp.needs_ent:
+			out.append({"text": "%svar %s = %s;" % [pad, sp.ent, spawn_call], "line": s.line})
+			if sp.chunk != "":
+				out.append({"text": "%s%s.Add(Visibility { group = %s.group });" % [pad, sp.ent, sp.chunk], "line": s.line})
+			if sp.viewer != "":
+				out.append({"text": "%s%s.Add(%s);" % [pad, sp.ent, sp.viewer], "line": s.line})
+		else:
+			out.append({"text": "%s%s;" % [pad, spawn_call], "line": s.line})
 		return true
 	return false
 
@@ -1311,6 +1372,8 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		return ["world.Has<%s.Body>(%s)" % [lower.box(), l[0]], "bool"]
 	if cls in ["CharacterBody2D", "SimulatedCharacterBody2D"]:
 		return ["world.Has<GodotCharacter2D>(%s)" % l[0], "bool"]
+	if cls in ["CharacterBody3D", "SimulatedCharacterBody3D"]:
+		return ["world.Has<GodotCharacter3D>(%s)" % l[0], "bool"]
 	if cls in PurrLower.NODE_TYPES:
 		return ["%s != default" % l[0], "bool"]
 	err(r, "PGD0067", "`is %s`: a simulated node is asked for a simulated class, %s." % [cls, "RigidBody2D, CharacterBody2D or PhysicsBody2D" if lower.flat else "RigidBody3D or PhysicsBody3D"])
@@ -1355,6 +1418,9 @@ func _name(e: Dictionary, target: bool) -> Array:
 	var k := _const(const_class, id)
 	if not k.is_empty():
 		return k
+	if not info.is_empty() and info.get("animators", {}).has(id):
+		lower.uses_animator = true
+		return ["anim", "PurrAnimator"]
 	if not info.is_empty() and info.fields.has(id):
 		needs.comp = 2 if target else maxi(needs.comp, 1)
 		var t := lower._ctx_type(info.fields[id].type)
@@ -1365,6 +1431,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 		needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
 		return ["%s.%s" % [PurrLower._comp_name(owner), id], lower._ctx_type(lower._classes[owner].fields[id].type)]
 	# Simulated `static var` on this class or an ancestor (`<Class>Statics` singleton)
+	if not info.is_empty() and lower._behavior_trees.has("%s.%s" % [info.name, id]):
+		return ["", "BehaviorTree:%s.%s" % [info.name, id]]
 	var st_owner := lower.declaring(info.get("name", ""), "statics", id)
 	if st_owner != "":
 		needs.statics[st_owner] = 2 if target else maxi(needs.statics.get(st_owner, 0), 1)
@@ -1422,7 +1490,17 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 	var map := {}
 	if info.get("base", "") in PurrLower.FLAT_BASES:
 		return _transform_2d(id, e, target)
-	if body_class:
+	if info.get("base", "") == "SimulatedCharacterBody3D":
+		if id == "velocity":
+			needs.character3d = 2 if target else maxi(needs.character3d, 1)
+			return ["character.velocity", "Vector3"]
+		if id in ["linear_velocity", "angular_velocity"]:
+			err(e, "PGD0015", "a CharacterBody3D moves by its `velocity` and move_and_slide(): `%s` is a RigidBody3D's." % id)
+			return ["", ""]
+	if info.get("base", "") == "SimulatedIdentity2D":
+		map = {"position": ["transform.localPosition.xy", "Vector2"], "global_position": ["transform.position.xy", "Vector2"],
+			"scale": ["transform.localScale.xy", "Vector2"]}
+	elif body_class:
 		map = {"position": ["body.position", "Vector3"], "global_position": ["body.position", "Vector3"],
 			"quaternion": ["body.rotation", "Quaternion"], "linear_velocity": ["body.velocity", "Vector3"],
 			"angular_velocity": ["body.angularVelocity", "Vector3"], "rewind": ["body.rewind", "bool"]}
@@ -1578,6 +1656,21 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	if obj.k == "name" and obj.id == "Session" and not locals.has("Session"):
 		err(e, "PGD0100", "`Session` manages this machine's connection and isn't reached from simulated code: use `Session.%s` in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % name)
 		return ["", ""]
+	if obj.k == "name" and obj.id == "Chunks" and not locals.has("Chunks"):
+		if name == "size" or name == "linger":
+			lower.uses_chunks = true
+			needs.chunks_streaming = 2 if target else maxi(needs.chunks_streaming, 1)
+			return ["chunksStreaming." + name, "float" if name == "size" else "int"]
+	if obj.k == "name" and obj.id == "BehaviorStatus" and not locals.has("BehaviorStatus"):
+		var bmap := {"RUNNING": "Running", "SUCCESS": "Success", "FAILURE": "Failure"}
+		if bmap.has(name):
+			lower.uses_behaviortrees = true
+			return ["BehaviorTrees.Status." + bmap[name], "BehaviorStatus"]
+	if obj.k == "attr" and obj.obj.k == "name" and obj.obj.id == "BehaviorTree" and obj.name == "Status":
+		var bmap := {"RUNNING": "Running", "SUCCESS": "Success", "FAILURE": "Failure"}
+		if bmap.has(name):
+			lower.uses_behaviortrees = true
+			return ["BehaviorTrees.Status." + bmap[name], "BehaviorStatus"]
 	# An events autoload's signal (`Events.round_over`, the script extends SimulatedEvents): the whole match's
 	if obj.k == "name" and not locals.has(obj.id) and lower._autoloads.has(obj.id):
 		if lower._signals.get(name, {}).get("world", "") == obj.id:
@@ -1598,13 +1691,14 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		else:
 			axis = {"x": "transform.localScale.x, 0, 0", "y": "0, transform.localScale.y, 0", "z": "0, 0, transform.localScale.z"}[name]
 		return ["(%s * float3(%s))" % [rot, axis], "Vector3"]
-	if obj.k == "name" and obj.id in ["Vector3", "Vector2"] and not locals.has(obj.id):
-		var three: bool = obj.id == "Vector3"
+	if obj.k == "name" and obj.id in ["Vector3", "Vector2", "Vector3i", "Vector2i"] and not locals.has(obj.id):
+		var three: bool = obj.id.begins_with("Vector3")
+		var is_int: bool = obj.id.ends_with("i")
 		var c := {"ZERO": "0, 0, 0", "ONE": "1, 1, 1", "UP": "0, 1, 0", "DOWN": "0, -1, 0", "LEFT": "-1, 0, 0",
 			"RIGHT": "1, 0, 0", "FORWARD": "0, 0, -1", "BACK": "0, 0, 1"} if three else \
 			{"ZERO": "0, 0", "ONE": "1, 1", "UP": "0, -1", "DOWN": "0, 1", "LEFT": "-1, 0", "RIGHT": "1, 0"}
 		if c.has(name):
-			return ["float%d(%s)" % [3 if three else 2, c[name]], obj.id]
+			return ["%s%d(%s)" % ["int" if is_int else "float", 3 if three else 2, c[name]], obj.id]
 	if obj.k == "name" and obj.id == "Quaternion" and name == "IDENTITY":
 		return ["quaternion.identity", "Quaternion"]
 	# Another script's const or simulated static var, `Target.SWAY` / `Coin.collected`
@@ -1616,6 +1710,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["", ""]
 			return k
 		if lower._classes.has(obj.id):
+			if lower._behavior_trees.has("%s.%s" % [obj.id, name]):
+				return ["", "BehaviorTree:%s.%s" % [obj.id, name]]
 			var st_cls := lower.declaring(obj.id, "statics", name)
 			if st_cls != "":
 				needs.statics[st_cls] = 2 if target else maxi(needs.statics.get(st_cls, 0), 1)
@@ -1669,6 +1765,36 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		return ["%s.%s" % [o[0], name], "int" if o[1].ends_with("i") else "float"]
 	if o[1] == "Quaternion" and name in ["x", "y", "z", "w"]:
 		return ["%s.value.%s" % [o[0], name], "float"]
+	if o[1] == "Geometry.Mesh":
+		lower.uses_geometry = true
+		var gm := {"vertices": "Array[Vector3]", "normals": "Array[Vector3]", "tangents": "Array[Vector4]",
+			"uvs": "Array[Vector2]", "indices": "Array[int]"}
+		if gm.has(name):
+			return ["%s.%s" % [o[0], name], gm[name]]
+	if o[1] == "Geometry.Bounds":
+		lower.uses_geometry = true
+		var gb := {"min": "Vector3", "max": "Vector3", "empty": "bool"}
+		if gb.has(name):
+			return ["%s.%s" % [o[0], name], gb[name]]
+	if o[1] == "PurrAnimator":
+		return _animator_attr(e, o[0], name, target)
+	if o[1] == "PurrAnimatorStateInfo":
+		return _animator_state_attr(e, o[0], name, target)
+	if o[1] == "PurrAnimatorTransitionInfo":
+		return _animator_transition_attr(e, o[0], name, target)
+	if o[1] == "Chunks.Chunk":
+		lower.uses_chunks = true
+		match name:
+			"at": return ["%s.at" % o[0], "Vector3i"]
+			"dimension": return ["%s.dimension" % o[0], "int"]
+			"seen": return ["%s.seen" % o[0], "int"]
+			"unloading": return ["%s.unloading" % o[0], "bool"]
+			"center":
+				needs.chunks_streaming = maxi(needs.chunks_streaming, 1)
+				return ["((float3(%s.at) + float3(0.5)) * chunksStreaming.size)" % o[0], "Vector3"]
+			"key":
+				lower._extra_helpers["ChunkKey"] = "    string ChunkKey(Chunks.Chunk c)\n    {\n        return \"chunk:\" + c.at.x + \",\" + c.at.y + \",\" + c.at.z + \":\" + c.dimension;\n    }"
+				return ["Godot.ChunkKey(%s)" % o[0], "String"]
 	if o[1].begins_with("Entity"):
 		if name == "owner_id":
 			if target:
@@ -1745,6 +1871,8 @@ func _call(e: Dictionary) -> Array:
 		err(e, "PGD0089", "what a simulated shape query found is counted, `size()` and `is_empty()`, and gone through, `for r in %s:`." % callee.obj.id)
 		return ["", ""]
 	if callee.k == "attr" and callee.obj.k == "name" and sys_params.has(callee.obj.id):
+		if sys_params[callee.obj.id].kind == "animator":
+			return _animator_method(e, callee.obj.id, callee.name, callee.obj.id)
 		var spc := _sys_param_call(e, callee.obj.id, callee.name)
 		if not spc.is_empty():
 			return spc
@@ -1767,6 +1895,31 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Session" and not locals.has("Session"):
 		err(e, "PGD0100", "`Session.%s(...)` manages this machine's connection and isn't called from simulated code: call it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % callee.name)
 		return ["", ""]
+	# Geometry.MeshData.new() / Geometry.Mesh.new() / Geometry.Bounds.new()
+	if callee.k == "attr" and callee.name == "new" and callee.obj.k == "attr" \
+			and callee.obj.obj.k == "name" and callee.obj.obj.id == "Geometry":
+		if callee.obj.name == "Mesh" or callee.obj.name == "MeshData":
+			lower.uses_geometry = true
+			return ["Geometry.Mesh { }", "Geometry.Mesh"]
+		if callee.obj.name == "Bounds":
+			lower.uses_geometry = true
+			return ["Geometry.Bounds { }", "Geometry.Bounds"]
+	# PurrAnimator.string_to_hash("...")
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PurrAnimator" and not locals.has("PurrAnimator"):
+		if callee.name == "string_to_hash":
+			if e.args.size() != 1 or e.args[0].k != "str":
+				err(e, "PGD0022", "`PurrAnimator.string_to_hash` takes a constant string literal (`PurrAnimator.string_to_hash(\"Punch\")`).")
+				return ["", ""]
+			lower.uses_animator = true
+			return [_anim_hash_text(PurrLower.animator_hash(e.args[0].text)), "int"]
+		err(e, "PGD0022", "`PurrAnimator.%s(...)` isn't a static method of PurrAnimator (use `PurrAnimator.string_to_hash(\"...\")`)." % callee.name)
+		return ["", ""]
+	# PurrMeshCollider.set_mesh / set_triangles / clear
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PurrMeshCollider" and not locals.has("PurrMeshCollider"):
+		return _mesh_collider_call(e, callee.name)
+	# Chunks.chunk_at / set_viewer / remove_viewer / attach
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Chunks" and not locals.has("Chunks"):
+		return _chunks_call(e, callee.name)
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Basis" and callee.name == "looking_at":
 		if e.args.is_empty():
 			return ["", ""]
@@ -1813,6 +1966,7 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "name":
 		match name:
 			"Vector3": return ["float3(%s)" % joined, "Vector3"]
+			"Vector4": return ["float4(%s)" % joined, "Vector4"]
 			"Vector2": return ["float2(%s)" % joined, "Vector2"]
 			"Vector3i": return ["int3(%s)" % joined, "Vector3i"]
 			"Vector2i": return ["int2(%s)" % joined, "Vector2i"]
@@ -1827,6 +1981,9 @@ func _call(e: Dictionary) -> Array:
 			"float": return ["float(%s)" % joined, "float"]
 			"is_instance_valid":
 				return ["%s != default" % joined, "bool"]
+		if name in ["floori", "ceili", "roundi"]:
+			var fn: String = {"floori": "Floor", "ceili": "Ceil", "roundi": "Round"}[name]
+			return ["int(Math.%s(%s))" % [fn, joined], "int"]
 		if MATH.has(name):
 			var type: String = args[0][1] if not args.is_empty() else "float"
 			if name.ends_with("f"):
@@ -1866,7 +2023,12 @@ func _call(e: Dictionary) -> Array:
 		if name in ["randomize", "seed", "randfn", "rand_from_seed"]:
 			err(e, "PGD0020", "`%s` isn't used in simulated code (the match seeds its own deterministic random): use `randf()`, `randi()`, `randf_range()`, or `randi_range()` instead." % name)
 			return ["", ""]
-		err(e, "PGD0021", "`%s(...)` isn't a function simulated code can call: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % name)
+		var extra_hint := ""
+		if name in ["get_node", "get_node_or_null"]:
+			extra_hint = " In simulated code, reach other nodes through `@export` fields, `Simulated.find_all(Class)`, or a `SimulatedSystem` multi-component query (for `SimulatedComponent` children); use `get_node(...)` in `_ready()`, `_process()`, or `Simulated.view(...)`."
+		elif name.begins_with("_") and not name in ["_ready", "_process", "_physics_process", "_input", "_unhandled_input", "_enter_tree", "_exit_tree"]:
+			extra_hint = " Functions starting with `_` (not bound with `Simulated.on`/`command`) are local-only; remove the leading `_` to make it a simulated helper."
+		err(e, "PGD0021", "`%s(...)` isn't a function simulated code can call: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`.%s" % [name, extra_hint])
 		return ["", ""]
 	var mutating_recv: bool = name in PurrLower.MUTATING_METHODS
 	var o := expr(callee.obj, mutating_recv)
@@ -1874,6 +2036,18 @@ func _call(e: Dictionary) -> Array:
 		return ["", ""]
 	if o[1] == "String":
 		return _string_method(e, o[0], name, args, texts)
+	if o[1] == "Geometry.Mesh":
+		return _geometry_mesh_method(e, o[0], name, args, texts)
+	if o[1] == "Geometry.Bounds":
+		return _geometry_bounds_method(e, o[0], name, args)
+	if o[1] == "PurrAnimator":
+		return _animator_method(e, o[0], name, "")
+	if o[1] == "PurrAnimatorStateInfo":
+		return _animator_state_method(e, o[0], name)
+	if o[1] == "PurrAnimatorTransitionInfo":
+		return _animator_transition_method(e, o[0], name)
+	if o[1].begins_with("BehaviorTree:"):
+		return _behavior_tree_call(e, o[1].substr(13), name)
 	if o[1].begins_with("Array["):
 		return _array_method(e, o[0], o[1], name, args, texts)
 	if o[1].begins_with("Dictionary["):
@@ -1938,6 +2112,30 @@ func _own_call(e: Dictionary, name: String) -> Array:
 		var flat := _own_call_2d(e, name)
 		if not flat.is_empty():
 			return flat
+	if info.get("base", "") == "SimulatedCharacterBody3D":
+		var states3d := {
+			"is_on_floor": ["character.onFloor", "bool"], "is_on_wall": ["character.onWall", "bool"],
+			"is_on_ceiling": ["character.onCeiling", "bool"],
+			"is_on_floor_only": ["(character.onFloor && !character.onWall && !character.onCeiling)", "bool"],
+			"is_on_wall_only": ["(character.onWall && !character.onFloor && !character.onCeiling)", "bool"],
+			"is_on_ceiling_only": ["(character.onCeiling && !character.onFloor && !character.onWall)", "bool"],
+			"get_floor_normal": ["character.floorNormal", "Vector3"], "get_wall_normal": ["character.wallNormal", "Vector3"],
+		}
+		if states3d.has(name):
+			if not e.args.is_empty():
+				err(e, "PGD0093", "`%s` takes nothing: a character moves by its `velocity`." % name)
+				return ["", ""]
+			needs.character3d = maxi(needs.character3d, 1)
+			return states3d[name]
+		if name == "move_and_slide":
+			if not e.args.is_empty():
+				err(e, "PGD0093", "`move_and_slide` takes nothing: a character moves by its `velocity`.")
+				return ["", ""]
+			needs.xf = 2
+			needs.character3d = 2
+			needs.time = true
+			needs.physics = true
+			return ["Godot.Characters3D.MoveAndSlide(physics, body, character, time.dt)", "bool"]
 	match name:
 		"queue_free":
 			return ["%s.Destroy()" % me(), "void"]
@@ -2423,7 +2621,7 @@ func _action_of(e: Dictionary, i: int) -> String:
 
 const _VIEW_GLOBALS := ["str", "print", "prints", "printt", "printerr", "push_warning", "push_error",
 	"abs", "absf", "absi", "sign", "signf", "signi", "min", "minf", "mini", "max", "maxf", "maxi",
-	"clamp", "clampf", "clampi", "floor", "floorf", "ceil", "ceilf", "round", "roundf", "sqrt",
+	"clamp", "clampf", "clampi", "floor", "floorf", "floori", "ceil", "ceilf", "ceili", "round", "roundf", "roundi", "sqrt",
 	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "exp", "log", "lerp", "lerpf",
 	"deg_to_rad", "rad_to_deg", "smoothstep", "is_instance_valid", "typeof", "int", "float", "bool",
 	"range", "len", "load", "preload", "randf", "randi", "randf_range", "randi_range", "weakref"]
@@ -3126,3 +3324,380 @@ func _sys_helper_call(e: Dictionary, pid: String, sp: Dictionary, f: Dictionary,
 		texts.append("this")
 	var ret := lower._ctx_type(f.ret) if f.ret != "" and f.ret != "void" else "void"
 	return ["%s_%s(%s)" % [hcls, f.name, ", ".join(texts)], ret]
+
+
+# ---------------------------------------------------------------------------
+# Geometry, PurrMeshCollider, Chunks, BehaviorTree
+
+func _geometry_mesh_method(e: Dictionary, recv: String, name: String, args: Array, texts: PackedStringArray) -> Array:
+	lower.uses_geometry = true
+	match name:
+		"clear":
+			return ["%s.Clear()" % recv, "void"]
+		"add_box":
+			return ["%s.AddBox(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 2 else _bad_arity(e, "Geometry.Mesh.add_box", 2)
+		"add_grid":
+			if args.size() == 3:
+				return ["%s.AddGrid(%s, %s, %s, default)" % [recv, texts[0], texts[1], texts[2]], "void"]
+			if args.size() == 4:
+				return ["%s.AddGrid(%s)" % [recv, ", ".join(texts)], "void"]
+			return _bad_arity(e, "Geometry.Mesh.add_grid", 3)
+		"add_sphere":
+			return ["%s.AddSphere(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 4 else _bad_arity(e, "Geometry.Mesh.add_sphere", 4)
+		"add_cylinder":
+			return ["%s.AddCylinder(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 4 else _bad_arity(e, "Geometry.Mesh.add_cylinder", 4)
+		"append":
+			return ["%s.Append(%s)" % [recv, texts[0]], "void"] if args.size() == 1 else _bad_arity(e, "Geometry.Mesh.append", 1)
+		"weld":
+			var tol := texts[0] if args.size() == 1 else "0.0"
+			return ["%s.Weld(%s)" % [recv, tol], "void"] if args.size() <= 1 else _bad_arity(e, "Geometry.Mesh.weld", 1)
+		"recalculate_normals":
+			return ["%s.RecalculateNormals()" % recv, "void"]
+		"recalculate_tangents":
+			return ["%s.RecalculateTangents()" % recv, "void"]
+		"transform":
+			return ["%s.Transform(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 3 else _bad_arity(e, "Geometry.Mesh.transform", 3)
+		"flip_winding":
+			return ["%s.FlipWinding()" % recv, "void"]
+		"triangle_count":
+			return ["%s.TriangleCount()" % recv, "int"]
+		"get_bounds":
+			return ["%s.GetBounds()" % recv, "Geometry.Bounds"]
+		"valid":
+			return ["%s.Valid()" % recv, "bool"]
+	err(e, "PGD0022", "`Geometry.Mesh.%s(...)` isn't a method of Geometry.Mesh." % name)
+	return ["", ""]
+
+
+func _geometry_bounds_method(e: Dictionary, recv: String, name: String, args: Array) -> Array:
+	lower.uses_geometry = true
+	if name == "center" and args.is_empty():
+		return ["%s.Center()" % recv, "Vector3"]
+	if name == "extents" and args.is_empty():
+		return ["%s.Extents()" % recv, "Vector3"]
+	err(e, "PGD0022", "`Geometry.Bounds.%s(...)` isn't a method of Geometry.Bounds (use `center()` or `extents()`)." % name)
+	return ["", ""]
+
+
+func _mesh_collider_call(e: Dictionary, name: String) -> Array:
+	lower.physics = true
+	var args := []
+	for a in e.args:
+		args.append(expr(a))
+	match name:
+		"set_mesh":
+			if args.size() != 2:
+				return _bad_arity(e, "PurrMeshCollider.set_mesh", 2)
+			lower.uses_geometry = true
+			return ["%s.Add(Box3D.MeshCollider { vertices = %s.vertices, indices = %s.indices })" % [args[0][0], args[1][0], args[1][0]], "void"]
+		"set_triangles":
+			if args.size() != 3:
+				return _bad_arity(e, "PurrMeshCollider.set_triangles", 3)
+			return ["%s.Add(Box3D.MeshCollider { vertices = %s, indices = %s })" % [args[0][0], args[1][0], args[2][0]], "void"]
+		"clear":
+			if args.size() != 1:
+				return _bad_arity(e, "PurrMeshCollider.clear", 1)
+			return ["%s.Remove(Box3D.MeshCollider)" % args[0][0], "void"]
+	err(e, "PGD0022", "`PurrMeshCollider.%s(...)` isn't a method of PurrMeshCollider (use `set_mesh`, `set_triangles`, or `clear`)." % name)
+	return ["", ""]
+
+
+func _chunks_call(e: Dictionary, name: String) -> Array:
+	lower.uses_chunks = true
+	var args := []
+	for a in e.args:
+		args.append(expr(a))
+	match name:
+		"chunk_at":
+			if args.size() != 2:
+				return _bad_arity(e, "Chunks.chunk_at", 2)
+			return ["Chunks.ChunkAt(%s, %s)" % [args[0][0], args[1][0]], "Vector3i"]
+		"set_viewer":
+			if args.size() < 2 or args.size() > 4:
+				err(e, "PGD0022", "`Chunks.set_viewer(target, player[, radius[, dimension]])` takes 2 to 4 arguments.")
+				return ["", ""]
+			var parts := PackedStringArray(["player = " + _as_player_id(args[1])])
+			if args.size() >= 3:
+				parts.append("radius = " + args[2][0])
+			if args.size() >= 4:
+				parts.append("dimension = " + args[3][0])
+			return ["%s.Add(Chunks.Viewer { %s })" % [args[0][0], ", ".join(parts)], "void"]
+		"remove_viewer":
+			if args.size() != 1:
+				return _bad_arity(e, "Chunks.remove_viewer", 1)
+			return ["%s.Remove(Chunks.Viewer)" % args[0][0], "void"]
+		"attach":
+			if args.size() != 2:
+				return _bad_arity(e, "Chunks.attach", 2)
+			return ["%s.Add(Visibility { group = %s.group })" % [args[0][0], args[1][0]], "void"]
+	err(e, "PGD0022", "`Chunks.%s(...)` isn't a method of Chunks (use `chunk_at`, `set_viewer`, `remove_viewer`, or `attach`)." % name)
+	return ["", ""]
+
+
+func _behavior_tree_call(e: Dictionary, bt_key: String, name: String) -> Array:
+	if not lower._behavior_trees.has(bt_key):
+		err(e, "PGD0101", "`%s` isn't a declared BehaviorTree." % bt_key)
+		return ["", ""]
+	var bti: Dictionary = lower._behavior_trees[bt_key]
+	lower.uses_behaviortrees = true
+	bti.used = true
+	if name == "reset":
+		needs.behavior_agent = 2
+		return ["purrAgent.Reset()", "void"]
+	if name == "run":
+		needs.behavior_agent = 2
+		needs.time = true
+		needs.behavior_trees[bt_key] = true
+		var u: PurrLowerCtx.Needs = lower._bt_leaf_union(bti)
+		needs.merge(u)
+		var u_no_time := PurrLowerCtx.Needs.new()
+		u_no_time.merge(u)
+		u_no_time.time = false
+		var call_args := ["purrAgent", bti.param, "time"]
+		call_args.append_array(lower._args(lower._classes[bti.cls], u_no_time, me()))
+		return ["%s(%s)" % [bti.run, ", ".join(call_args)], "BehaviorStatus"]
+	err(e, "PGD0101", "`BehaviorTree.%s(...)` isn't a method (use `run(self)` or `reset(self)`)." % name)
+	return ["", ""]
+
+
+# ---------------------------------------------------------------------------
+# PurrAnimator (packages/animator)
+
+static func _anim_hash_text(h: int) -> String:
+	return "(-2147483647 - 1)" if h == -2147483648 else str(h)
+
+
+func _mark_animator(sys_pid: String, write: bool) -> void:
+	lower.uses_animator = true
+	var mode := 2 if write else 1
+	if sys_pid != "" and sys_params.has(sys_pid):
+		sys_params[sys_pid].mode = maxi(sys_params[sys_pid].mode, mode)
+	else:
+		needs.animator = maxi(needs.animator, mode)
+
+
+func _anim_param_expr(a: String, arg_node: Dictionary) -> String:
+	if arg_node.k == "str":
+		return "Animator.ParameterOfHash(%s.controller, %s)" % [a, _anim_hash_text(PurrLower.animator_hash(arg_node.text))]
+	var v := expr(arg_node)
+	if v[0] == "":
+		return ""
+	if v[1] == "int":
+		return "Animator.ParameterOfHash(%s.controller, %s)" % [a, v[0]]
+	return "Animator.ParameterIndex(%s.controller, %s)" % [a, v[0]]
+
+
+func _anim_state_expr(a: String, arg_node: Dictionary, layer_code: String) -> String:
+	if arg_node.k == "str":
+		return "Animator.StateOfHash(%s.controller, %s, %s)" % [a, _anim_hash_text(PurrLower.animator_hash(arg_node.text)), layer_code]
+	var v := expr(arg_node)
+	if v[0] == "":
+		return ""
+	if v[1] == "int":
+		return "Animator.StateOfHash(%s.controller, %s, %s)" % [a, v[0], layer_code]
+	return "Animator.StateIndex(%s.controller, %s, %s)" % [a, v[0], layer_code]
+
+
+func _animator_attr(e: Dictionary, a: String, name: String, target: bool) -> Array:
+	var sys_pid := a if sys_params.has(a) and sys_params[a].kind == "animator" else ""
+	match name:
+		"speed":
+			_mark_animator(sys_pid, target)
+			return ["%s.speed" % a, "float"]
+		"apply_root_motion":
+			_mark_animator(sys_pid, target)
+			return ["%s.applyRootMotion" % a, "bool"]
+		"layer_count":
+			if target:
+				err(e, "PGD0022", "`PurrAnimator.layer_count` is read-only.")
+				return ["", ""]
+			_mark_animator(sys_pid, false)
+			return ["%s.controller.layers.count" % a, "int"]
+		"parameter_count":
+			if target:
+				err(e, "PGD0022", "`PurrAnimator.parameter_count` is read-only.")
+				return ["", ""]
+			_mark_animator(sys_pid, false)
+			return ["%s.controller.parameters.count" % a, "int"]
+		"is_initialized":
+			if target:
+				err(e, "PGD0022", "`PurrAnimator.is_initialized` is read-only.")
+				return ["", ""]
+			_mark_animator(sys_pid, false)
+			return ["true", "bool"]
+	err(e, "PGD0022", "`PurrAnimator.%s` isn't a simulated property of PurrAnimator." % name)
+	return ["", ""]
+
+
+func _animator_state_attr(e: Dictionary, s: String, name: String, target: bool) -> Array:
+	if target:
+		err(e, "PGD0022", "`PurrAnimatorStateInfo.%s` is read-only." % name)
+		return ["", ""]
+	lower.uses_animator = true
+	var fmap := {
+		"full_path_hash": ["fullPathHash", "int"],
+		"short_name_hash": ["shortNameHash", "int"],
+		"normalized_time": ["normalizedTime", "float"],
+		"length": ["length", "float"],
+		"speed": ["speed", "float"],
+		"speed_multiplier": ["speedMultiplier", "float"],
+		"tag_hash": ["tagHash", "int"],
+		"loop": ["loop", "bool"],
+	}
+	if fmap.has(name):
+		return ["%s.%s" % [s, fmap[name][0]], fmap[name][1]]
+	err(e, "PGD0022", "`PurrAnimatorStateInfo` has no property `%s`." % name)
+	return ["", ""]
+
+
+func _animator_transition_attr(e: Dictionary, tr: String, name: String, target: bool) -> Array:
+	if target:
+		err(e, "PGD0022", "`PurrAnimatorTransitionInfo.%s` is read-only." % name)
+		return ["", ""]
+	lower.uses_animator = true
+	match name:
+		"user_name_hash": return ["%s.nameHash" % tr, "int"]
+		"normalized_time": return ["%s.normalizedTime" % tr, "float"]
+		"any_state": return ["%s.anyState" % tr, "bool"]
+	err(e, "PGD0022", "`PurrAnimatorTransitionInfo` has no property `%s`." % name)
+	return ["", ""]
+
+
+func _animator_state_method(e: Dictionary, s: String, name: String) -> Array:
+	lower.uses_animator = true
+	if name in ["is_name", "is_tag"]:
+		if e.args.size() != 1 or e.args[0].k != "str":
+			err(e, "PGD0022", "`%s` takes a constant string literal (`state.%s(\"Jab\")`)." % [name, name])
+			return ["", ""]
+		var h := _anim_hash_text(PurrLower.animator_hash(e.args[0].text))
+		if name == "is_name":
+			return ["(%s.shortNameHash == %s || %s.fullPathHash == %s)" % [s, h, s, h], "bool"]
+		return ["(%s.tagHash == %s)" % [s, h], "bool"]
+	err(e, "PGD0022", "`PurrAnimatorStateInfo.%s(...)` isn't a method (use `is_name` or `is_tag`)." % name)
+	return ["", ""]
+
+
+func _animator_transition_method(e: Dictionary, tr: String, name: String) -> Array:
+	lower.uses_animator = true
+	if name == "is_user_name":
+		if e.args.size() != 1 or e.args[0].k != "str":
+			err(e, "PGD0022", "`is_user_name` takes a constant string literal (`tr.is_user_name(\"Dodge\")`).")
+			return ["", ""]
+		return ["(%s.nameHash == %s)" % [tr, _anim_hash_text(PurrLower.animator_hash(e.args[0].text))], "bool"]
+	err(e, "PGD0022", "`PurrAnimatorTransitionInfo.%s(...)` isn't a method (use `is_user_name`)." % name)
+	return ["", ""]
+
+
+func _animator_method(e: Dictionary, a: String, name: String, sys_pid: String) -> Array:
+	var n: int = e.args.size()
+	match name:
+		"set_trigger":
+			if n != 1: return _bad_arity(e, "PurrAnimator.set_trigger", 1)
+			_mark_animator(sys_pid, true)
+			var p := _anim_param_expr(a, e.args[0])
+			return ["Animator.SetValue(%s, %s, 1.0)" % [a, p], "void"] if p != "" else ["", ""]
+		"reset_trigger":
+			if n != 1: return _bad_arity(e, "PurrAnimator.reset_trigger", 1)
+			_mark_animator(sys_pid, true)
+			var p := _anim_param_expr(a, e.args[0])
+			return ["Animator.SetValue(%s, %s, 0.0)" % [a, p], "void"] if p != "" else ["", ""]
+		"set_float":
+			if n != 2 and n != 4:
+				err(e, "PGD0022", "`PurrAnimator.set_float` takes `(param, value)` or `(param, value, damp_time, delta_time)`.")
+				return ["", ""]
+			_mark_animator(sys_pid, true)
+			var p := _anim_param_expr(a, e.args[0])
+			var v := expr(e.args[1])
+			if p == "" or v[0] == "": return ["", ""]
+			if n == 4:
+				var damp := expr(e.args[2])
+				var dt := expr(e.args[3])
+				if damp[0] == "" or dt[0] == "": return ["", ""]
+				return ["Animator.SetValue(%s, %s, %s, %s, %s)" % [a, p, v[0], damp[0], dt[0]], "void"]
+			return ["Animator.SetValue(%s, %s, %s)" % [a, p, v[0]], "void"]
+		"set_bool":
+			if n != 2: return _bad_arity(e, "PurrAnimator.set_bool", 2)
+			_mark_animator(sys_pid, true)
+			var p := _anim_param_expr(a, e.args[0])
+			var v := expr(e.args[1])
+			return ["Animator.SetValue(%s, %s, (%s) ? 1.0 : 0.0)" % [a, p, v[0]], "void"] if p != "" and v[0] != "" else ["", ""]
+		"set_integer":
+			if n != 2: return _bad_arity(e, "PurrAnimator.set_integer", 2)
+			_mark_animator(sys_pid, true)
+			var p := _anim_param_expr(a, e.args[0])
+			var v := expr(e.args[1])
+			return ["Animator.SetValue(%s, %s, float(%s))" % [a, p, v[0]], "void"] if p != "" and v[0] != "" else ["", ""]
+		"get_float":
+			if n != 1: return _bad_arity(e, "PurrAnimator.get_float", 1)
+			_mark_animator(sys_pid, false)
+			var p := _anim_param_expr(a, e.args[0])
+			return ["Animator.Value(%s, %s)" % [a, p], "float"] if p != "" else ["", ""]
+		"get_bool":
+			if n != 1: return _bad_arity(e, "PurrAnimator.get_bool", 1)
+			_mark_animator(sys_pid, false)
+			var p := _anim_param_expr(a, e.args[0])
+			return ["(Animator.Value(%s, %s) != 0.0)" % [a, p], "bool"] if p != "" else ["", ""]
+		"get_integer":
+			if n != 1: return _bad_arity(e, "PurrAnimator.get_integer", 1)
+			_mark_animator(sys_pid, false)
+			var p := _anim_param_expr(a, e.args[0])
+			return ["int(Animator.Value(%s, %s))" % [a, p], "int"] if p != "" else ["", ""]
+		"get_current_state_info", "get_next_state_info":
+			if n > 1: return _bad_arity(e, "PurrAnimator." + name, 1)
+			_mark_animator(sys_pid, false)
+			var layer: String = str(expr(e.args[0])[0]) if n == 1 else "0"
+			return ["Animator.Info(%s, %s, %s)" % [a, layer, "true" if name == "get_next_state_info" else "false"], "PurrAnimatorStateInfo"]
+		"get_transition_info":
+			if n > 1: return _bad_arity(e, "PurrAnimator.get_transition_info", 1)
+			_mark_animator(sys_pid, false)
+			var layer: String = str(expr(e.args[0])[0]) if n == 1 else "0"
+			return ["Animator.Transitioning(%s, %s)" % [a, layer], "PurrAnimatorTransitionInfo"]
+		"is_in_transition":
+			if n > 1: return _bad_arity(e, "PurrAnimator.is_in_transition", 1)
+			_mark_animator(sys_pid, false)
+			var layer: String = str(expr(e.args[0])[0]) if n == 1 else "0"
+			return ["Animator.InTransition(%s, %s)" % [a, layer], "bool"]
+		"get_layer_weight":
+			if n != 1: return _bad_arity(e, "PurrAnimator.get_layer_weight", 1)
+			_mark_animator(sys_pid, false)
+			return ["Animator.LayerWeight(%s, %s)" % [a, expr(e.args[0])[0]], "float"]
+		"set_layer_weight":
+			if n != 2: return _bad_arity(e, "PurrAnimator.set_layer_weight", 2)
+			_mark_animator(sys_pid, true)
+			return ["Animator.SetLayerWeight(%s, %s, %s)" % [a, expr(e.args[0])[0], expr(e.args[1])[0]], "void"]
+		"get_layer_index":
+			if n != 1: return _bad_arity(e, "PurrAnimator.get_layer_index", 1)
+			_mark_animator(sys_pid, false)
+			return ["Animator.LayerIndex(%s.controller, %s)" % [a, expr(e.args[0])[0]], "int"]
+		"has_state":
+			if n != 2: return _bad_arity(e, "PurrAnimator.has_state", 2)
+			_mark_animator(sys_pid, false)
+			var layer: String = str(expr(e.args[0])[0])
+			var st := _anim_state_expr(a, e.args[1], layer)
+			return ["(%s >= 0)" % st, "bool"] if st != "" else ["", ""]
+		"play":
+			if n < 1 or n > 3:
+				err(e, "PGD0022", "`PurrAnimator.play` takes `(state[, layer[, normalized_time]])`.")
+				return ["", ""]
+			_mark_animator(sys_pid, true)
+			var layer: String = str(expr(e.args[1])[0]) if n >= 2 else "-1"
+			var nt: String = str(expr(e.args[2])[0]) if n >= 3 else "(0.0 / 0.0)"
+			var st := _anim_state_expr(a, e.args[0], layer)
+			return ["Animator.Play(%s, %s, %s, %s)" % [a, st, layer, nt], "void"] if st != "" else ["", ""]
+		"cross_fade", "cross_fade_in_fixed_time":
+			if n < 2 or n > 4:
+				err(e, "PGD0022", "`PurrAnimator.%s` takes `(state, duration[, layer[, normalized_offset]])`." % name)
+				return ["", ""]
+			_mark_animator(sys_pid, true)
+			var dur: String = str(expr(e.args[1])[0])
+			var layer: String = str(expr(e.args[2])[0]) if n >= 3 else "-1"
+			var off: String = str(expr(e.args[3])[0]) if n >= 4 else "(0.0 / 0.0)"
+			var st := _anim_state_expr(a, e.args[0], layer)
+			var fixed := "true" if name == "cross_fade_in_fixed_time" else "false"
+			return ["Animator.CrossFade(%s, %s, %s, %s, %s, %s)" % [a, st, dur, fixed, layer, off], "void"] if st != "" else ["", ""]
+		"rebind":
+			if n != 0: return _bad_arity(e, "PurrAnimator.rebind", 0)
+			_mark_animator(sys_pid, true)
+			return ["Animator.Rebind(%s)" % a, "void"]
+	err(e, "PGD0022", "`PurrAnimator.%s(...)` isn't a simulated method of PurrAnimator." % name)
+	return ["", ""]

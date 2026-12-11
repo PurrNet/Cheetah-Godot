@@ -1,7 +1,7 @@
 ## A CharacterBody2D the match simulates (Box2D's kinematic body, moved by its own code): `velocity`,
 ## `move_and_slide()`, `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()`, `get_floor_normal()` and
 ## `get_wall_normal()` in simulated code, as Godot's, the same on every machine. Its one CollisionShape2D (or
-## CollisionPolygon2D) child is what moves and slides. SimulatedIdentity's rules. notes/godot/physics2d.md.
+## CollisionPolygon2D) child is what moves and slides. SimulatedIdentity's rules. See addons/purr/docs/getting-started.md.
 class_name SimulatedCharacterBody2D
 extends CharacterBody2D
 

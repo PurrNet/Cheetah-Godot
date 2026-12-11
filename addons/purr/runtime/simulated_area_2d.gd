@@ -1,6 +1,6 @@
 ## An Area2D the match simulates (Box2D's kinematic body with sensor shapes): connect `body_entered` and `body_exited`
 ## in `_ready` with `Simulated.on(body_entered, _touched)` for deterministic touches across every machine.
-## notes/godot/physics2d.md.
+## See addons/purr/docs/getting-started.md.
 class_name SimulatedArea2D
 extends Area2D
 

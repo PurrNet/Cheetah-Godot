@@ -6,6 +6,8 @@
        diagnostics and View(() => ...). -->
   <PropertyGroup>
     <LangVersion Condition="'$(LangVersion)' == '' or '$(LangVersion)' == 'default'">preview</LangVersion>
+    <InterceptorsNamespaces>$(InterceptorsNamespaces);PurrNet.Simulation.Generated</InterceptorsNamespaces>
+    <InterceptorsPreviewNamespaces>$(InterceptorsPreviewNamespaces);PurrNet.Simulation.Generated</InterceptorsPreviewNamespaces>
   </PropertyGroup>
   <ItemGroup>
     <!-- Exclude the addon's own API sources from the host project's default glob so they compile only in

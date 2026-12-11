@@ -1,6 +1,6 @@
 ## An AnimatableBody2D the match simulates (Box2D's kinematic body: it goes where simulated code puts it, and pushes
 ## dynamic bodies, the same on every machine). SimulatedIdentity's rules; its CollisionShape2D and CollisionPolygon2D
-## children are its shapes. notes/godot/physics2d.md.
+## children are its shapes. See addons/purr/docs/getting-started.md.
 class_name SimulatedAnimatableBody2D
 extends AnimatableBody2D
 

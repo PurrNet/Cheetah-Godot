@@ -10,14 +10,15 @@ extends RefCounted
 
 ## The Simulated bases, and the physics body each node of one is: "" none (a Transform), or Box3D's (Box2D's for the
 ## 2D ones: FLAT_BASES)
-const BASES := {"SimulatedIdentity": "", "SimulatedComponent": "", "SimulatedRigidBody3D": "Dynamic", "SimulatedAnimatableBody3D": "Kinematic",
-	"SimulatedArea3D": "Area", "SimulatedRigidBody2D": "Dynamic", "SimulatedAnimatableBody2D": "Kinematic",
+const BASES := {"SimulatedIdentity": "", "SimulatedIdentity2D": "", "SimulatedComponent": "", "SimulatedRigidBody3D": "Dynamic", "SimulatedAnimatableBody3D": "Kinematic",
+	"SimulatedCharacterBody3D": "Character", "SimulatedArea3D": "Area", "SimulatedRigidBody2D": "Dynamic", "SimulatedAnimatableBody2D": "Kinematic",
 	"SimulatedCharacterBody2D": "Character", "SimulatedArea2D": "Area"}
 const FLAT_BASES := ["SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D"]
 ## Body base types a `SimulatedSystem` static function parameter may name directly (`body: SimulatedRigidBody3D`, etc.)
 const SYSTEM_BODY_BASES := {
 	"SimulatedRigidBody3D": "SimulatedRigidBody3D", "RigidBody3D": "SimulatedRigidBody3D",
 	"SimulatedAnimatableBody3D": "SimulatedAnimatableBody3D", "AnimatableBody3D": "SimulatedAnimatableBody3D",
+	"SimulatedCharacterBody3D": "SimulatedCharacterBody3D", "CharacterBody3D": "SimulatedCharacterBody3D",
 	"SimulatedArea3D": "SimulatedArea3D", "Area3D": "SimulatedArea3D",
 	"SimulatedRigidBody2D": "SimulatedRigidBody2D", "RigidBody2D": "SimulatedRigidBody2D",
 	"SimulatedAnimatableBody2D": "SimulatedAnimatableBody2D", "AnimatableBody2D": "SimulatedAnimatableBody2D",
@@ -42,6 +43,14 @@ var components: Array[Dictionary] = []
 var scenes: Array[Dictionary] = []
 ## Whether the game has physics bodies: its purr.packages lists box3d
 var physics := false
+## Whether the game uses packages/geometry (`Geometry.Mesh`, `Geometry.Bounds`)
+var uses_geometry := false
+## Whether the game uses packages/chunks (`Chunks.*`)
+var uses_chunks := false
+## Whether the game uses packages/behaviortrees (`BehaviorTree`, `BehaviorStatus`)
+var uses_behaviortrees := false
+## Whether the game uses packages/animator (`PurrAnimator`)
+var uses_animator := false
 ## Reads a PackedScene for the lowering: res:// path -> the node description PurrBuild makes of its root
 ## ({class, fields, position, rotation, scale, body}), or {} where it can't. The build sets it.
 var scene_reader: Callable
@@ -94,6 +103,9 @@ var _view_events: Array = []  # [{name, fields: [{name, purr}], file, line}] for
 var _time_scaled := false     # true when any simulated function assigns Match.time_scale
 var _tick_entries: Array = [] # [{cls, fn, sys_name, early, late}] for Stages.TICK and class tick ordering
 var _event_entries := {}      # purr_event: [{cls, fn, sys_name}] for event handler ordering
+var _behavior_trees := {}     # "<Class>.<field>": {cls, field, holder, param, run, build_ops, leaves, used, file, line}
+var _behavior_agent_classes := {} # cls: true (classes that have a BehaviorTree and need BehaviorTrees.Agent)
+var _animator_classes := {}       # cls: true (classes that declare a PurrAnimator field and need Animator.Animated)
 
 
 ## The physics package's namespace: Box2D for a 2D game, Box3D for a 3D one
@@ -180,6 +192,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		_file = c.file
 		_declare_signals(c)
 	_declare_world_signals()
+	_discover_behavior_trees(ordered)
 	for n in scene:
 		if n.get("body", {}).size() > 0:
 			physics = true
@@ -246,6 +259,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 			_file = info.file
 			_helper(info, f, "%s_%s_Super" % [info.name, f.name])
 	_file = ""
+	_emit_behavior_trees()
 	_scene(scene)
 	_scenes_code()
 	if _carries:
@@ -257,8 +271,23 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		_emit("component GodotLayers { long layer; long mask; } // A body's collision layer and mask as Godot's, which code reads or sets", "", 0)
 	if _classes.values().any(func(c): return c.base == "SimulatedCharacterBody2D"):
 		_character_code()
+	if _classes.values().any(func(c): return c.base == "SimulatedCharacterBody3D"):
+		_character_3d_code()
 	_view_events_code()
 	_time_scale_code()
+	if uses_chunks and physics:
+		if flat:
+			_emit("\n// Physics bodies carry Box2D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"
+				+ "[After(Chunks.Want)]\n[Before(Chunks.Keep)]\n"
+				+ "system Godot_ChunksBodyViewers2D(mut Chunks.Streaming s, query (Chunks.Viewer viewer, Box2D.Body body, without Transform) viewers)\n{\n"
+				+ "    foreach (var row in viewers)\n"
+				+ "        Chunks.WantAt(s, row.viewer, float3(row.body.position.x, row.body.position.y, 0.0));\n}\n", "", 0)
+		else:
+			_emit("\n// Physics bodies carry Box3D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"
+				+ "[After(Chunks.Want)]\n[Before(Chunks.Keep)]\n"
+				+ "system Godot_ChunksBodyViewers3D(mut Chunks.Streaming s, query (Chunks.Viewer viewer, Box3D.Body body, without Transform) viewers)\n{\n"
+				+ "    foreach (var row in viewers)\n"
+				+ "        Chunks.WantAt(s, row.viewer, row.body.position);\n}\n", "", 0)
 	_heard_taps()
 	_godot_helpers()
 	_actions(actions)
@@ -345,7 +374,7 @@ static func _escape(s: String) -> String:
 # A simulated class: its component, its statics, its signals
 
 const TYPES := {"int": "int", "float": "float", "bool": "bool", "String": "string", "Vector2": "float2",
-	"Vector3": "float3", "Vector2i": "int2", "Vector3i": "int3", "Quaternion": "quaternion", "Color": "Color"}
+	"Vector3": "float3", "Vector4": "float4", "Vector2i": "int2", "Vector3i": "int3", "Quaternion": "quaternion", "Color": "Color"}
 ## Packed*Array types accepted as Purr List<T> in commands (PackedStringArray is refused: Purr command lists hold plain values)
 const PACKED_ARRAYS := {
 	"PackedInt32Array": ["List<int>", "Array[int]"],
@@ -357,8 +386,8 @@ const PACKED_ARRAYS := {
 ## Purr map key types supported deterministically
 const MAP_KEY_PURR := ["int", "string", "int2", "int3", "PlayerID", "Entity"]
 ## A field or parameter of these types holds another node of the match: an Entity
-const NODE_TYPES := ["Node", "Node3D", "SimulatedIdentity", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D",
-	"SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D",
+const NODE_TYPES := ["Node", "Node3D", "SimulatedIdentity", "SimulatedIdentity2D", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D",
+	"SimulatedCharacterBody3D", "SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D", "CharacterBody3D",
 	"Node2D", "SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
 	"PhysicsBody2D", "RigidBody2D", "CollisionObject2D", "Area2D", "StaticBody2D", "AnimatableBody2D", "CharacterBody2D"]
 
@@ -394,9 +423,14 @@ func _declare(c: Dictionary) -> void:
 	# A field or static var named with `_` is this machine's: never in the match, never read by the lowering
 	var fields := {}
 	var local_fields := {}
+	var animators := {}
 	for f in c.fields:
 		if f.name.begins_with("_"):
 			local_fields[f.name] = f
+		elif f.type == "PurrAnimator":
+			animators[f.name] = f
+			uses_animator = true
+			_animator_classes[c.name] = true
 		else:
 			fields[f.name] = f
 	var statics := {}
@@ -413,7 +447,7 @@ func _declare(c: Dictionary) -> void:
 	for k in c.consts:
 		consts[k.name] = k
 	_classes[c.name] = {"name": c.name, "file": c.file, "line": c.line, "base": base, "fields": fields,
-		"local_fields": local_fields, "statics": statics, "local_statics": local_statics, "signals": signals,
+		"local_fields": local_fields, "animators": animators, "statics": statics, "local_statics": local_statics, "signals": signals,
 		"funcs": c.funcs, "consts": consts, "parent": parent, "chain": chain, "overridden": {}, "copies": {},
 		"bindings": [], "commands": [], "bound_sim": {}, "bound_local": {}, "cmd_names": {}}
 	# What it writes again of its ancestors': their function runs for every entity of theirs but this class's
@@ -595,6 +629,24 @@ static func _signature(params: Array) -> String:
 func _purr_type(t: String) -> String:
 	if TYPES.has(t):
 		return TYPES[t]
+	if t == "Geometry.Mesh" or t == "Geometry.MeshData":
+		uses_geometry = true
+		return "Geometry.Mesh"
+	if t == "Geometry.Bounds":
+		uses_geometry = true
+		return "Geometry.Bounds"
+	if t == "Chunks.Chunk":
+		uses_chunks = true
+		return "Chunks.Chunk"
+	if t == "BehaviorTree.Status" or t == "BehaviorStatus":
+		uses_behaviortrees = true
+		return "BehaviorTrees.Status"
+	if t == "PurrAnimatorStateInfo":
+		uses_animator = true
+		return "Animator.StateInfo"
+	if t == "PurrAnimatorTransitionInfo":
+		uses_animator = true
+		return "Animator.TransitionInfo"
 	if PACKED_ARRAYS.has(t):
 		return PACKED_ARRAYS[t][0]
 	if t == "PackedScene":
@@ -621,6 +673,18 @@ func _purr_type(t: String) -> String:
 func _ctx_type(t: String) -> String:
 	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID":
 		return t
+	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
+		uses_geometry = true
+		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
+	if t == "Chunks.Chunk":
+		uses_chunks = true
+		return t
+	if t == "BehaviorTree.Status" or t == "BehaviorStatus":
+		uses_behaviortrees = true
+		return "BehaviorStatus"
+	if t == "PurrAnimatorStateInfo" or t == "PurrAnimatorTransitionInfo":
+		uses_animator = true
+		return t
 	if PACKED_ARRAYS.has(t):
 		return PACKED_ARRAYS[t][1]
 	if _classes.has(t):
@@ -644,6 +708,21 @@ func _ctx_type(t: String) -> String:
 func purr_of_ctx(t: String) -> String:
 	if TYPES.has(t):
 		return TYPES[t]
+	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
+		uses_geometry = true
+		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
+	if t == "Chunks.Chunk":
+		uses_chunks = true
+		return t
+	if t == "BehaviorStatus" or t == "BehaviorTree.Status":
+		uses_behaviortrees = true
+		return "BehaviorTrees.Status"
+	if t == "PurrAnimatorStateInfo":
+		uses_animator = true
+		return "Animator.StateInfo"
+	if t == "PurrAnimatorTransitionInfo":
+		uses_animator = true
+		return "Animator.TransitionInfo"
 	if PACKED_ARRAYS.has(t):
 		return PACKED_ARRAYS[t][0]
 	if t == "PackedScene":
@@ -874,6 +953,9 @@ func _resolve_system_binding_signal(sys: Dictionary, sig_expr: Dictionary) -> Di
 				return {"kind": "global_event", "purr_event": "PlayerJoined" if sig_name == "player_joined" else "PlayerLeft", "sig_name": sig_name, "filter_cls": ""}
 			_error(sig_expr.line, sig_expr.col, "PGD0097", "`Simulated.%s` isn't a match signal: use `Simulated.tick`, `Simulated.player_joined`, `Simulated.player_left`, `<Class>.<signal>`, or an events autoload's signal." % sig_name)
 			return {}
+		if obj_id == "Chunks" and sig_name in ["loading", "unloading"]:
+			uses_chunks = true
+			return {"kind": "chunk_event", "purr_event": "Chunks.Loading" if sig_name == "loading" else "Chunks.Unloading", "sig_name": sig_name, "filter_cls": ""}
 		if _autoloads.has(obj_id):
 			if _signals.get(sig_name, {}).get("world", "") == obj_id:
 				return {"kind": "world_signal", "purr_event": "Godot.Signals." + sig_name, "sig_name": sig_name, "filter_cls": ""}
@@ -946,6 +1028,10 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 			return {"kind": "tick", "purr_event": "", "sig_name": "tick"}
 		if sig_expr.name in ["player_joined", "player_left"]:
 			return {"kind": "global_event", "purr_event": "PlayerJoined" if sig_expr.name == "player_joined" else "PlayerLeft", "sig_name": sig_expr.name}
+	# `Chunks.loading` / `Chunks.unloading`
+	if sig_expr.k == "attr" and sig_expr.obj.k == "name" and sig_expr.obj.id == "Chunks" and sig_expr.name in ["loading", "unloading"]:
+		uses_chunks = true
+		return {"kind": "chunk_event", "purr_event": "Chunks.Loading" if sig_expr.name == "loading" else "Chunks.Unloading", "sig_name": sig_expr.name}
 	# `<Autoload>.<signal>`
 	if sig_expr.k == "attr" and sig_expr.obj.k == "name" and _autoloads.has(sig_expr.obj.id):
 		var wsig: String = sig_expr.name
@@ -1176,7 +1262,7 @@ func _class(c: Dictionary) -> void:
 	var body := PackedStringArray()
 	var from := []
 	for f in c.fields:
-		if f.name.begins_with("_"):
+		if f.name.begins_with("_") or f.type == "PurrAnimator":
 			continue
 		var line := _field_decl_line(c, f, false)
 		if line != "":
@@ -1185,7 +1271,7 @@ func _class(c: Dictionary) -> void:
 	var static_body := PackedStringArray()
 	var static_from := []
 	for sf in c.get("statics", []):
-		if sf.name.begins_with("_"):
+		if sf.name.begins_with("_") or _behavior_trees.has("%s.%s" % [c.name, sf.name]):
 			continue
 		var line := _field_decl_line(c, sf, true)
 		if line != "":
@@ -1229,6 +1315,8 @@ func _class(c: Dictionary) -> void:
 				for p in _signals[b.sig_name].params:
 					params.append({"name": p.name, "type": _ctx_type(p.type)})
 				_global(info, f, b.purr_event, params, b)
+			"chunk_event":
+				_chunk_handler(info, f, b.purr_event, b)
 		_file = file
 	# Emit commands
 	for cmd in info.commands:
@@ -1305,6 +1393,8 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 		out.append(("mut " if n.xf == 2 else "") + xf)
 	if n.character > 0:
 		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
+	if n.character3d > 0:
+		out.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
 	if n.time:
 		out.append("Time time")
 	if n.match_time > 0:
@@ -1322,6 +1412,16 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 		out.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
 		out.append("GodotLayers layers")
+	if n.chunks_streaming > 0:
+		out.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
+	if n.behavior_agent > 0:
+		out.append("mut BehaviorTrees.Agent purrAgent")
+	if n.animator > 0:
+		out.append("%sAnimator.Animated anim" % ("mut " if n.animator == 2 else ""))
+	for bt_key in n.behavior_trees:
+		if _behavior_trees.has(bt_key):
+			var bti: Dictionary = _behavior_trees[bt_key]
+			out.append("%s %s" % [bti.holder, bti.param])
 	for q in n.queries:
 		out.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
 	if ctx_kind == "helper" and n.me:
@@ -1340,7 +1440,7 @@ func _args(info: Dictionary, n: PurrLowerCtx.Needs, me: String) -> Array:
 		out.append(_comp_name(st) + "Statics")
 	if n.xf > 0:
 		out.append("body" if BASES[info.base] != "" else "transform")
-	if n.character > 0:
+	if n.character > 0 or n.character3d > 0:
 		out.append("character")
 	if n.time:
 		out.append("time")
@@ -1358,11 +1458,30 @@ func _args(info: Dictionary, n: PurrLowerCtx.Needs, me: String) -> Array:
 		out.append("layers")
 	if n.layers == 2:
 		out.append("filter")
+	if n.chunks_streaming > 0:
+		out.append("chunksStreaming")
+	if n.behavior_agent > 0:
+		out.append("purrAgent")
+	if n.animator > 0:
+		out.append("anim")
+	for bt_key in n.behavior_trees:
+		if _behavior_trees.has(bt_key):
+			out.append(_behavior_trees[bt_key].param)
 	for q in n.queries:
 		out.append("every" + q)
 	if n.me:
 		out.append(me)
 	return out
+
+
+static func animator_hash(s: String) -> int:
+	var crc: int = 0xFFFFFFFF
+	for b in s.to_utf8_buffer():
+		crc ^= b
+		for _k in 8:
+			crc = ((crc >> 1) ^ 0xEDB88320) if (crc & 1) != 0 else (crc >> 1)
+	var u: int = (~crc) & 0xFFFFFFFF
+	return u - 0x100000000 if u >= 0x80000000 else u
 
 
 static func _comp_name(cls: String) -> String:
@@ -1381,7 +1500,9 @@ func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> PurrLowerCtx:
 
 
 const MUTATING_METHODS := ["append", "push_back", "push_front", "insert", "remove_at", "erase", "pop_back",
-	"clear", "sort", "reverse", "resize"]
+	"clear", "sort", "reverse", "resize",
+	"add_box", "add_grid", "add_sphere", "add_cylinder", "weld", "recalculate_normals", "recalculate_tangents",
+	"transform", "flip_winding"]
 
 
 # The names assigned or mutated in place anywhere in a body: a local of one is `mut`
@@ -1433,7 +1554,7 @@ func _emit_body(ctx: PurrLowerCtx, f: Dictionary, file: String, head: String, pr
 
 
 # Resolve `.after(...)` / `.before(...)` clauses into Purr `[Before(...)]` / `[After(...)]` attribute lines
-func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool) -> String:
+func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool, animator_access := 0) -> String:
 	var befores := []
 	var afters := []
 	var has_after_physics := false
@@ -1490,6 +1611,11 @@ func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool)
 		befores.append("%s.PhysicsStages.Step" % box())
 	if is_tick and _time_scaled and needs_match_time:
 		afters.append("Godot.MatchTimeTicks")
+	if is_tick and animator_access > 0 and binding.order.is_empty():
+		if animator_access == 2:
+			befores.append("Animator.AnimatorStages.Step")
+		else:
+			afters.append("Animator.AnimatorStages.Step")
 	var attrs := ""
 	var uniq_b := _uniq(befores)
 	var uniq_a := _uniq(afters)
@@ -1525,7 +1651,7 @@ func _tick(info: Dictionary, f: Dictionary, binding: Dictionary) -> void:
 		else:
 			ctx.needs.time = true
 			pre.append("float %s = time.dt;" % f.params[0].name)
-	var attrs := _order_attrs(info, binding, ctx.needs.match_time > 0)
+	var attrs := _order_attrs(info, binding, ctx.needs.match_time > 0, ctx.needs.animator)
 	_emit_body(ctx, f, info.file, "\n%ssystem %s(%s)" % [attrs, binding.sys_name, ", ".join(_params(info, ctx.needs, "system") + _withouts(info, f.name))], pre)
 
 
@@ -1556,7 +1682,7 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 		ctx.renamed[p.name] = "%s.%s" % [var_name, fields[i]]
 	ctx.run(f.body)
 	var attrs := _order_attrs(info, binding, false)
-	var head := "event(%s%s)" % [event, (" " + var_name) if var_name != "" else ""]
+	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", event, (" " + var_name) if var_name != "" else ""]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], [])
 
 
@@ -1585,7 +1711,7 @@ func _global(info: Dictionary, f: Dictionary, event: String, params_of: Array, b
 	var each := "%s_Each" % binding.sys_name
 	var params := ["%s e" % event]
 	params.append_array(_params(info, n, "helper"))
-	_emit_body(ctx, f, info.file, "\nvoid %s(%s)" % [each, ", ".join(params)], [])
+	_emit_body(ctx, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx.awaits else "", each, ", ".join(params)], [])
 	var outer := PurrLowerCtx.Needs.new()
 	outer.merge(n)
 	outer.comp = 0
@@ -2138,7 +2264,7 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 		if n.get("class", "") == "":
 			return []
 		return ["Transform { localPosition = %s, localRotation = %s, localScale = %s }" % [position, rotation, _float3(n.scale)]]
-	var type: String = "Kinematic" if body.type == "Area" else body.type
+	var type: String = "Kinematic" if body.type in ["Area", "Character"] else body.type
 	var b := PackedStringArray(["type = Box3D.BodyType." + type, "position = " + position, "rotation = " + rotation])
 	if type == "Dynamic":
 		b.append("mass = " + _float(body.get("mass", 1.0)))
@@ -2161,7 +2287,37 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 	var shapes := _shapes(n)
 	if not shapes.is_empty():
 		out.append_array(shapes[0])   # the first shape of each kind is the body's own; _parts gives the rest
+	if body.type == "Character":
+		out.append(_character_3d(n))
 	return out
+
+
+func _character_3d(n: Dictionary) -> String:
+	var c: Dictionary = n.body.get("character", {})
+	var f := PackedStringArray()
+	var vel: Vector3 = c.get("velocity", Vector3.ZERO)
+	if vel != Vector3.ZERO:
+		f.append("velocity = " + _float3(vel))
+	f.append_array([
+		"up = " + _float3(c.get("up", Vector3.UP)),
+		"floorMaxAngle = " + _float(c.get("floor_max_angle", 0.785398)),
+		"snap = " + _float(c.get("snap", 0.1)),
+		"margin = " + _float(c.get("margin", 0.001)),
+		"slides = %d" % int(c.get("slides", 4)),
+	])
+	if not c.get("stop_on_slope", true):
+		f.append("stopOnSlope = false")
+	var shapes: Array = n.body.get("shapes", [])
+	if not shapes.is_empty():
+		var s: Dictionary = shapes[0]
+		match s.get("kind", ""):
+			"Box":
+				f.append_array(["shape = 0", "size = " + _float3(s.size), "offset = " + _float3(s.offset)])
+			"Sphere":
+				f.append_array(["shape = 1", "radius = " + _float(s.radius), "offset = " + _float3(s.offset)])
+			"Capsule":
+				f.append_array(["shape = 2", "radius = " + _float(s.radius), "height = " + _float(s.height), "offset = " + _float3(s.offset)])
+	return "GodotCharacter3D { %s }" % ", ".join(f)
 
 
 ## A 2D node's components (PurrBuild2D's description): its Box2D.Body at `position` and `angle` with Godot's settings,
@@ -2169,7 +2325,13 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 	var body: Dictionary = n.get("body", {})
 	if body.is_empty():
-		return []
+		if n.get("class", "") == "":
+			return []
+		var p2: Vector2 = n.get("position", Vector2.ZERO)
+		var sc2: Vector2 = n.get("scale", Vector2.ONE)
+		var q := Quaternion(Vector3.BACK, float(n.get("angle", 0.0)))
+		return ["Transform { localPosition = float3(%s, %s, 0.0), localRotation = %s, localScale = float3(%s, %s, 1.0) }" % [
+			_float(p2.x), _float(p2.y), _quat(q), _float(sc2.x), _float(sc2.y)]]
 	var type: String = {"Character": "Kinematic", "Area": "Kinematic"}.get(body.type, body.type)
 	var b := PackedStringArray(["type = Box2D.BodyType." + type, "position = " + position])
 	if angle != "0.0":
@@ -2529,6 +2691,10 @@ func _chain_values(cls: String, values: Dictionary) -> Array:
 	var out := []
 	for c in _classes[cls].chain:
 		out.append("%s { %s }" % [c, ", ".join(_field_values(c, values))])
+	if _behavior_agent_classes.has(cls):
+		out.append("BehaviorTrees.Agent { }")
+	if _animator_classes.has(cls):
+		out.append("Animator.Animated { }")
 	return out
 
 
@@ -2592,6 +2758,10 @@ func _scenes_code() -> void:
 			var parts := _place(info, "position", "rotation")
 			parts.append_array(_chain_values(cls, info.get("fields", {})).slice(0, -1))   # its ancestors', as the scene has them
 			parts.append("value")
+			if _behavior_agent_classes.has(cls):
+				parts.append("BehaviorTrees.Agent { }")
+			if _animator_classes.has(cls):
+				parts.append("Animator.Animated { }")
 			var scene_comps := []
 			for comp in info.get("components", []):
 				var ccls: String = comp.get("class", "")
@@ -2614,7 +2784,7 @@ func _scenes_code() -> void:
 					_carries = true
 			var extra := _parts(info)
 			if extra.is_empty() and nest.is_empty():
-				spawns.append("        if (scene == %d)\n        {\n            if (owned) { Spawn(%s); return; }\n            Spawn(%s);\n            return;\n        }" % [i, ", ".join(owned), ", ".join(parts)])
+				spawns.append("        if (scene == %d)\n        {\n            if (owned) return Spawn(%s);\n            return Spawn(%s);\n        }" % [i, ", ".join(owned), ", ".join(parts)])
 				continue
 			# A body of several shapes of a kind: its parts, each an entity of its own
 			var mine := PackedStringArray()
@@ -2625,7 +2795,7 @@ func _scenes_code() -> void:
 			if not nest.is_empty():
 				mine.append("                Nest%d(ownedBody, position, rotation, owned, owner);" % i)
 				theirs.append("            Nest%d(body, position, rotation, owned, owner);" % i)
-			spawns.append("        if (scene == %d)\n        {\n            if (owned)\n            {\n                var ownedBody = Spawn(%s);\n%s\n                return;\n            }\n            var body = Spawn(%s);\n%s\n            return;\n        }" % [
+			spawns.append("        if (scene == %d)\n        {\n            if (owned)\n            {\n                var ownedBody = Spawn(%s);\n%s\n                return ownedBody;\n            }\n            var body = Spawn(%s);\n%s\n            return body;\n        }" % [
 				i, ", ".join(owned), "\n".join(mine), ", ".join(parts), "\n".join(theirs)])
 		if spawns.is_empty():
 			var site: Dictionary = _spawned[cls]
@@ -2637,7 +2807,7 @@ func _scenes_code() -> void:
 		for nest in nests:
 			_emit(nest, "", 0)
 		var place := "float2 position, float rotation" if _classes[cls].base in FLAT_BASES else "float3 position, quaternion rotation"
-		_emit("    void Spawn%s(int scene, %s, %s value, bool owned, PlayerID owner)\n    {\n%s\n        Debug.Log($\"Purr: no scene with a %s at its root is number {scene}: set the PackedScene in the Inspector\");\n    }" % [
+		_emit("    Entity Spawn%s(int scene, %s, %s value, bool owned, PlayerID owner)\n    {\n%s\n        Debug.Log($\"Purr: no scene with a %s at its root is number {scene}: set the PackedScene in the Inspector\");\n        return default;\n    }" % [
 			cls, place, cls, "\n".join(spawns), cls], "", 0)
 	_emit("}", "", 0)
 
@@ -2806,6 +2976,13 @@ namespace Godot
 
     [NativeName("%s")]
     extern void HoldStep();""".replace("\r", "") % [box(), hold_fn], "", 0)
+	if uses_animator:
+		_emit("""
+    [After(MatchTimeTicks), Before(Animator.AnimatorStages.Step)]
+    system ScaleAnimatorForTimeScale(MatchTime clock, mut Animator.Clock animatorClock)
+    {
+        animatorClock.timeScale = clock.timeScale;
+    }""".replace("\r", ""), "", 0)
 	_emit("}", "", 0)
 
 
@@ -2816,6 +2993,8 @@ namespace Godot
 func _heard_taps() -> void:
 	_emit("\n// What this machine's code hears of Purr's own events (the runner's signals)", "", 0)
 	for e in ["PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden"]:
+		if e == "Spawned" and uses_chunks:
+			continue
 		if e in ["Spawned", "Destroyed", "Shown", "Hidden"]:
 			if not nodes.is_empty():
 				_emit("[Embed] local event(%s heard) PurrEmbed_%s_GodotSource(with GodotSource) { }" % [e, e], "", 0)
@@ -2945,6 +3124,112 @@ namespace Godot.Characters
         return collided;
     }
 }""".replace("\r", "") % [_float(slop), _float(2.0 * slop)], "", 0)   # (a checkout's line ends aren't the text's)
+
+
+func _character_3d_code() -> void:
+	_emit("""
+// A CharacterBody3D's velocity, Godot's move_and_slide settings, the shape it's cast as and what its last move met
+component GodotCharacter3D
+{
+    float3 velocity;
+    float3 up = float3(0.0, 1.0, 0.0);
+    float floorMaxAngle = 0.785398;
+    float snap = 0.1;
+    float margin = 0.001;
+    int slides = 4;
+    bool stopOnSlope = true;
+    int shape = 2; // 0 a box (size, offset), 1 a sphere (radius, offset), 2 a capsule (radius, height, offset)
+    float3 size = float3(1.0, 2.0, 1.0);
+    float3 offset;
+    float radius = 0.5;
+    float height = 2.0;
+    bool onFloor;
+    bool onWall;
+    bool onCeiling;
+    float3 floorNormal;
+    float3 wallNormal;
+}
+
+// A 3D character moves only by move_and_slide, in the tick it's called
+[After(Box3D.PhysicsStages.Step)]
+system Godot_Character3DStill(mut Box3D.Body body, with GodotCharacter3D)
+{
+    body.velocity = float3(0.0, 0.0, 0.0);
+}
+
+namespace Godot.Characters3D
+{
+    bool CastCharacter(Box3D.Physics physics, Box3D.Body body, GodotCharacter3D c, float3 from, float3 motion, out Box3D.RayHit hit, Box3D.QueryFilter filter)
+    {
+        if (c.shape == 1) return physics.Cast(Box3D.Sphere { radius = c.radius, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
+        if (c.shape == 2) return physics.Cast(Box3D.Capsule { radius = c.radius, height = c.height, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
+        return physics.Cast(Box3D.Box { size = c.size, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
+    }
+
+    bool MoveAndSlide(Box3D.Physics physics, mut Box3D.Body body, mut GodotCharacter3D c, float dt, Box3D.QueryFilter filter = default)
+    {
+        float gap = Math.Max(c.margin, 0.002);
+        float floor = Math.Cos(c.floorMaxAngle) - 0.0001;
+        bool was = c.onFloor;
+        c.onFloor = false;
+        c.onWall = false;
+        c.onCeiling = false;
+        mut bool collided = false;
+        mut float3 at = body.position;
+        mut float3 motion = c.velocity * dt;
+        for (mut int i = 0; i < c.slides; i++)
+        {
+            if (Math.LengthSq(motion) < 0.000001) break;
+            bool met = CastCharacter(physics, body, c, at, motion, out var hit, filter);
+            if (!met)
+            {
+                at += motion;
+                break;
+            }
+            collided = true;
+            if (Math.LengthSq(hit.normal) < 0.5)
+            {
+                at += c.up * gap;
+                continue;
+            }
+            float3 n = hit.normal;
+            at += motion * hit.fraction + n * gap;
+            mut float3 rest = motion * (1.0 - hit.fraction);
+            float up = Math.Dot(n, c.up);
+            if (up >= floor)
+            {
+                c.onFloor = true;
+                c.floorNormal = n;
+                if (c.stopOnSlope && Math.Dot(rest, c.up) < 0.0) rest -= c.up * Math.Dot(rest, c.up);
+            }
+            else if (-up >= floor)
+            {
+                c.onCeiling = true;
+            }
+            else
+            {
+                c.onWall = true;
+                c.wallNormal = n;
+            }
+            motion = rest - n * Math.Dot(rest, n);
+            float into = Math.Dot(c.velocity, n);
+            if (into < 0.0) c.velocity -= n * into;
+        }
+        if (!c.onFloor && was && Math.Dot(c.velocity, c.up) <= 0.0)
+        {
+            float3 down = c.up * -(c.snap + gap);
+            bool met = CastCharacter(physics, body, c, at, down, out var under, filter);
+            if (met && Math.Dot(under.normal, c.up) >= floor)
+            {
+                at += down * under.fraction + under.normal * gap;
+                c.onFloor = true;
+                c.floorNormal = under.normal;
+            }
+        }
+        body.velocity = (at - body.position) / dt;
+        return collided;
+    }
+}""".replace("\r", ""), "", 0)
 
 
 func _godot_helpers() -> void:
@@ -3228,6 +3513,8 @@ func _system_class(c: Dictionary) -> void:
 					fields.append(p.name)
 					types.append(_ctx_type(p.type))
 				_system_handler(sys, f, b.purr_event, "e", fields, types, b)
+			"chunk_event":
+				_chunk_system_handler(sys, f, b.purr_event, b)
 	# Emit any unconnected static helpers on this SimulatedSystem that were called by connected functions
 	var emitted_helpers := {}
 	var more := true
@@ -3264,14 +3551,19 @@ func _bind_system_params(ctx: PurrLowerCtx, sys: Dictionary, f: Dictionary, star
 				ctx.sys_body_base = base
 		elif SYSTEM_BODY_BASES.has(p.type):
 			var base: String = SYSTEM_BODY_BASES[p.type]
-			var kind := "character" if base == "SimulatedCharacterBody2D" else "body"
+			var kind := "character3d" if base == "SimulatedCharacterBody3D" else ("character" if base == "SimulatedCharacterBody2D" else "body")
 			ctx.sys_params[p.name] = {"kind": kind, "cls": "", "base": base, "mode": 0}
 			ctx.sys_param_order.append(p.name)
 			ctx.sys_body_param = p.name
 			ctx.sys_body_base = base
 			ctx.locals[p.name] = "Entity"
+		elif p.type == "PurrAnimator":
+			uses_animator = true
+			ctx.sys_params[p.name] = {"kind": "animator", "cls": "", "base": "", "mode": 0}
+			ctx.sys_param_order.append(p.name)
+			ctx.locals[p.name] = "PurrAnimator"
 		else:
-			_error(p.line, p.col, "PGD0098", "`%s`'s parameter `%s` on SimulatedSystem `%s` must be a simulated class, a SimulatedComponent, a simulated physics body base, or `delta: float`." % [f.name, p.name, sys.name])
+			_error(p.line, p.col, "PGD0098", "`%s`'s parameter `%s` on SimulatedSystem `%s` must be a simulated class, a SimulatedComponent, a simulated physics body base, `PurrAnimator`, or `delta: float`." % [f.name, p.name, sys.name])
 			return false
 	ctx.is_global_sys = ctx.sys_param_order.is_empty()
 	return true
@@ -3304,6 +3596,20 @@ func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
 				out.append("Box2D.Body %s" % pid)
 			elif ctx.needs.character == 0:
 				out.append("with GodotCharacter2D")
+		elif sp.kind == "character3d":
+			if sp.mode == 2:
+				out.append("mut Box3D.Body %s" % pid)
+			elif sp.mode == 1:
+				out.append("Box3D.Body %s" % pid)
+			elif ctx.needs.character3d == 0:
+				out.append("with GodotCharacter3D")
+		elif sp.kind == "animator":
+			if sp.mode == 2:
+				out.append("mut Animator.Animated %s" % pid)
+			elif sp.mode == 1:
+				out.append("Animator.Animated %s" % pid)
+			else:
+				out.append("with Animator.Animated")
 	if filter_cls != "" and not included_cls.has(filter_cls):
 		out.push_front("with " + filter_cls)
 		included_cls[filter_cls] = true
@@ -3319,6 +3625,8 @@ func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
 		out.append(("mut " if n.xf == 2 else "") + xf)
 	if n.character > 0:
 		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
+	if n.character3d > 0:
+		out.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
 	if n.time:
 		out.append("Time time")
 	if n.match_time > 0:
@@ -3336,6 +3644,8 @@ func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
 		out.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
 		out.append("GodotLayers layers")
+	if n.chunks_streaming > 0:
+		out.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
 	for q in n.queries:
 		out.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
 	return out
@@ -3351,7 +3661,11 @@ func _system_func(sys: Dictionary, f: Dictionary, binding: Dictionary) -> void:
 	if not _bind_system_params(ctx, sys, f, 0):
 		return
 	ctx.run(f.body)
-	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0)
+	var sys_anim_mode := ctx.needs.animator
+	for pid in ctx.sys_param_order:
+		if ctx.sys_params[pid].kind == "animator":
+			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
+	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
 	_emit_body(ctx, f, sys.file, "\n%ssystem %s(%s)" % [attrs, binding.sys_name, ", ".join(_system_params(ctx))], [])
 
 
@@ -3383,7 +3697,11 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 	if filter_cls != "":
 		ctx.is_global_sys = false
 	ctx.run(f.body)
-	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0)
+	var sys_anim_mode := ctx.needs.animator
+	for pid in ctx.sys_param_order:
+		if ctx.sys_params[pid].kind == "animator":
+			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
+	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
 	var head := "event(%s%s)" % [event, (" " + var_name) if var_name != "" else ""]
 	_emit_body(ctx, f, sys.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_system_params(ctx, filter_cls))], [])
 
@@ -3411,3 +3729,245 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 			_error(f.line, 1, "PGD0057", "`%s` returns a %s, which the match can't hold." % [f.name, f.ret])
 			return
 	_emit_body(ctx, f, sys.file, "\n%s %s_%s(%s)" % [ret, sys.name, f.name, ", ".join(params)], [])
+
+
+# ---------------------------------------------------------------------------
+# Chunks.Loading / Chunks.Unloading handlers & BehaviorTree declarations
+
+func _chunk_handler(info: Dictionary, f: Dictionary, event: String, binding: Dictionary) -> void:
+	if f.params.size() != 1:
+		_error(f.line, 1, "PGD0053", "`%s` takes the chunk: write `func %s(chunk: Chunks.Chunk) -> void:`." % [f.name, f.name])
+		return
+	var ctx := _new_ctx(info, f, "helper")
+	var pname: String = f.params[0].name
+	ctx.locals[pname] = "Chunks.Chunk"
+	ctx.run(f.body)
+	var n: PurrLowerCtx.Needs = ctx.needs
+	var attrs := _order_attrs(info, binding, false)
+	if n.comp > 0 or n.me:
+		if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
+			_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a `Chunks.%s` handler isn't lowered for yet: keep chunk state on a static var or send a signal." % [f.name, event])
+			return
+		var each := "%s_Each" % binding.sys_name
+		var hparams := ["Chunks.Chunk " + pname]
+		hparams.append_array(_params(info, n, "helper"))
+		_emit_body(ctx, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx.awaits else "", each, ", ".join(hparams)], [])
+		var outer := PurrLowerCtx.Needs.new()
+		outer.merge(n)
+		outer.comp = 0
+		outer.me = false
+		var args := [pname]
+		if n.comp == 2:
+			args.append(_comp_name(info.name))
+			args.append_array(_args(info, outer, ""))
+			if n.me:
+				args.append("each.entity")
+			outer.world = 2
+			var p := ["Chunks.Chunk " + pname, "query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
+			p.append_array(_params(info, outer, "helper"))
+			_emit("%sevent(%s) %s(%s)\n{\n    foreach (var each in every)\n        world.Edit<%s>(each.entity, %s) { %s(%s); }\n}" % [
+				attrs, event, binding.sys_name, ", ".join(p), info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
+			return
+		if n.comp == 1:
+			args.append("each.%s" % _comp_name(info.name))
+		args.append_array(_args(info, outer, ""))
+		if n.me:
+			args.append("each.entity")
+		var p := ["Chunks.Chunk " + pname, "query (%s) every" % ", ".join([("%s %s" % [info.name, _comp_name(info.name)]) if n.comp == 1 else "with " + info.name] + _withouts(info, f.name))]
+		p.append_array(_params(info, outer, "helper"))
+		_emit("%sevent(%s) %s(%s)\n{\n    foreach (var each in every) %s(%s);\n}" % [
+			attrs, event, binding.sys_name, ", ".join(p), each, ", ".join(args)], info.file, f.line)
+		return
+	var params := ["Chunks.Chunk " + pname]
+	for st in n.statics:
+		params.append("%s%sStatics %sStatics" % ["mut " if n.statics[st] == 2 else "", st, _comp_name(st)])
+	if n.time:
+		params.append("Time time")
+	if n.match_time > 0:
+		params.append("%sGodot.MatchTime matchTime" % ("mut " if n.match_time == 2 else ""))
+	if n.world > 0:
+		params.append(("mut " if n.world == 2 else "") + "World world")
+	if n.physics:
+		params.append("%s.Physics physics" % box())
+	if n.chunks_streaming > 0:
+		params.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
+	for q in n.queries:
+		params.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
+	_emit_body(ctx, f, info.file, "\n%sevent(%s) %s(%s)" % [attrs, event, binding.sys_name, ", ".join(params)], [])
+
+
+func _chunk_system_handler(sys: Dictionary, f: Dictionary, event: String, binding: Dictionary) -> void:
+	if f.params.size() != 1:
+		_error(f.line, 1, "PGD0053", "`%s` takes the chunk: write `static func %s(chunk: Chunks.Chunk) -> void:`." % [f.name, f.name])
+		return
+	var ctx := PurrLowerCtx.new(self, {}, "event")
+	ctx.fname = f.name
+	ctx.fclass = sys.name
+	ctx.const_class = sys.name
+	ctx.view_owner = sys.name
+	ctx.assigned = _assigned(f.body)
+	var pname: String = f.params[0].name
+	ctx.locals[pname] = "Chunks.Chunk"
+	ctx.is_global_sys = false
+	ctx.run(f.body)
+	var params := ["Chunks.Chunk " + pname]
+	params.append_array(_system_params(ctx))
+	var sys_anim_mode := ctx.needs.animator
+	for pid in ctx.sys_param_order:
+		if ctx.sys_params[pid].kind == "animator":
+			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
+	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
+	_emit_body(ctx, f, sys.file, "\n%sevent(%s) %s(%s)" % [attrs, event, binding.sys_name, ", ".join(params)], [])
+
+
+static func _is_bt_expr(e) -> bool:
+	return e is Dictionary and e.get("k", "") == "call" and e.callee.get("k", "") == "attr" \
+		and e.callee.obj.get("k", "") == "name" and e.callee.obj.get("id", "") == "BehaviorTree"
+
+
+func _discover_behavior_trees(ordered: Array) -> void:
+	for c in ordered:
+		if not _classes.has(c.name):
+			continue
+		_file = c.file
+		var info: Dictionary = _classes[c.name]
+		for sf in c.get("statics", []):
+			if sf.name.begins_with("_"):
+				continue
+			if sf.type != "BehaviorTree" and not _is_bt_expr(sf.value):
+				continue
+			info.statics.erase(sf.name)
+			if sf.value == null:
+				_error(sf.line, sf.col, "PGD0101", "`%s` is a BehaviorTree and must be initialized with `BehaviorTree.selector(...)` / `sequence(...)`." % sf.name)
+				continue
+			var key := "%s.%s" % [c.name, sf.name]
+			var prefix := "%s_%s" % [c.name, sf.name]
+			var bti := {
+				"cls": c.name, "field": sf.name, "key": key,
+				"holder": prefix + "_Holder", "param": "bt_" + prefix, "run": prefix + "_Run",
+				"build_ops": [], "leaves": [], "used": false, "file": c.file, "line": sf.line,
+			}
+			if _parse_bt_node(sf.value, bti):
+				uses_behaviortrees = true
+				_behavior_trees[key] = bti
+				_behavior_agent_classes[c.name] = true
+
+
+func _parse_bt_node(e: Dictionary, bti: Dictionary) -> bool:
+	if e.k == "paren":
+		return _parse_bt_node(e.e, bti)
+	if e.k == "lambda":
+		return _parse_bt_leaf_lambda(e, bti)
+	if e.k == "call" and e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "BehaviorTree":
+		var op: String = e.callee.name
+		match op:
+			"selector", "sequence":
+				var items: Array = e.args[0].items if (e.args.size() == 1 and e.args[0].k == "array") else e.args
+				if items.is_empty():
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` needs at least one child node." % op)
+					return false
+				var purr_op := "Selector" if op == "selector" else "Sequence"
+				bti.build_ops.append("holder.tree.%s();" % purr_op)
+				for ch in items:
+					if not _parse_bt_node(ch, bti):
+						return false
+				bti.build_ops.append("holder.tree.End();")
+				return true
+			"inverter", "succeeder":
+				if e.args.size() != 1:
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` takes one child node." % op)
+					return false
+				var purr_op := "Inverter" if op == "inverter" else "Succeeder"
+				bti.build_ops.append("holder.tree.%s();" % purr_op)
+				if not _parse_bt_node(e.args[0], bti):
+					return false
+				bti.build_ops.append("holder.tree.End();")
+				return true
+			"repeat", "cooldown":
+				if e.args.size() != 2 or e.args[0].k != "num" or e.args[0].is_float:
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` takes a constant integer and one child node." % op)
+					return false
+				var purr_op := "Repeat" if op == "repeat" else "Cooldown"
+				bti.build_ops.append("holder.tree.%s(%s);" % [purr_op, str(e.args[0].text)])
+				if not _parse_bt_node(e.args[1], bti):
+					return false
+				bti.build_ops.append("holder.tree.End();")
+				return true
+			"wait":
+				if e.args.size() != 1 or e.args[0].k != "num" or e.args[0].is_float:
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.wait` takes a constant tick count.")
+					return false
+				bti.build_ops.append("holder.tree.Wait(%s);" % str(e.args[0].text))
+				return true
+			"leaf":
+				if e.args.size() != 1:
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.leaf` takes a leaf lambda (`func(g): return g.see()`).")
+					return false
+				return _parse_bt_node(e.args[0], bti)
+	_error(e.line, e.col, "PGD0101", "not a compile-time BehaviorTree node: use `BehaviorTree.selector`, `sequence`, `inverter`, `succeeder`, `repeat`, `cooldown`, `wait`, or `func(g): return g.method()`.")
+	return false
+
+
+func _parse_bt_leaf_lambda(e: Dictionary, bti: Dictionary) -> bool:
+	if e.params.size() != 1:
+		_error(e.line, e.col, "PGD0101", "a BehaviorTree leaf takes one parameter: `func(g): return g.method()`.")
+		return false
+	var pname: String = e.params[0].name
+	var toks: Array = e.toks
+	# Accept `return <p>.<method>()` or `<p>.<method>()`
+	var idx := 0
+	if idx < toks.size() and toks[idx].k == "kw" and toks[idx].text == "return":
+		idx += 1
+	if idx + 4 < toks.size() and toks[idx].k == "ident" and toks[idx].text == pname \
+			and toks[idx + 1].k == "op" and toks[idx + 1].text == "." \
+			and toks[idx + 2].k == "ident" \
+			and toks[idx + 3].k == "op" and toks[idx + 3].text == "(" \
+			and toks[idx + 4].k == "op" and toks[idx + 4].text == ")":
+		var mname: String = toks[idx + 2].text
+		var fn := _find_func_any(bti.cls, mname)
+		if fn.is_empty() or not fn.read or not fn.params.is_empty():
+			_error(e.line, e.col, "PGD0101", "BehaviorTree leaf `%s.%s()` must be a parameterless simulated helper on %s returning `BehaviorTree.Status`." % [bti.cls, mname, bti.cls])
+			return false
+		var leaf_idx: int = bti.leaves.find(mname)
+		if leaf_idx < 0:
+			leaf_idx = bti.leaves.size()
+			bti.leaves.append(mname)
+		bti.build_ops.append("holder.tree.Leaf(%d);" % leaf_idx)
+		return true
+	_error(e.line, e.col, "PGD0101", "a BehaviorTree leaf must call a parameterless method on `%s` (for example `func(g): return g.attack()`)." % bti.cls)
+	return false
+
+
+func _bt_leaf_union(bti: Dictionary) -> PurrLowerCtx.Needs:
+	var u := PurrLowerCtx.Needs.new()
+	for leaf in bti.leaves:
+		var k := "%s.%s" % [bti.cls, leaf]
+		if _needs.has(k):
+			u.merge(_needs[k])
+	return u
+
+
+func _emit_behavior_trees() -> void:
+	for key in _behavior_trees:
+		var bti: Dictionary = _behavior_trees[key]
+		if not bti.used:
+			continue
+		var info: Dictionary = _classes[bti.cls]
+		var u := _bt_leaf_union(bti)
+		var init_lines := "\n".join(bti.build_ops.map(func(op): return "    " + op))
+		_emit("\nsingleton %s\n{\n    BehaviorTrees.Tree tree;\n}\n\nevent(EarlySpawned) %s_Init(with Main, mut %s holder)\n{\n%s\n}" % [
+			bti.holder, bti.holder, bti.holder, init_lines], bti.file, bti.line)
+		var u_params := ["mut BehaviorTrees.Agent purrAgent", "%s holder" % bti.holder, "Time time"]
+		var u_no_time := PurrLowerCtx.Needs.new()
+		u_no_time.merge(u)
+		u_no_time.time = false
+		u_params.append_array(_params(info, u_no_time, "helper"))
+		var cases := PackedStringArray()
+		for i in bti.leaves.size():
+			var leaf: String = bti.leaves[i]
+			var ln: PurrLowerCtx.Needs = _needs.get("%s.%s" % [bti.cls, leaf], PurrLowerCtx.Needs.new())
+			var call_args := _args(info, ln, "me")
+			cases.append("            %d => %s_%s(%s)," % [i, bti.cls, leaf, ", ".join(call_args)])
+		cases.append("            _ => BehaviorTrees.Status.Failure")
+		_emit("\nBehaviorTrees.Status %s(%s)\n{\n    while (purrAgent.Next(holder.tree, time.tick, out var purrLeaf))\n    {\n        BehaviorTrees.Status purrStatus = purrLeaf switch\n        {\n%s\n        };\n        purrAgent.Report(holder.tree, purrStatus);\n    }\n    return purrAgent.last;\n}" % [
+			bti.run, ", ".join(u_params), "\n".join(cases)], bti.file, bti.line)

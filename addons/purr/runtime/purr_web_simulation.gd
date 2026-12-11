@@ -1,0 +1,912 @@
+## WebAssembly simulation bridge for Godot HTML5/Web exports: drives the `purr-game.js` WASM runtime
+## (`window.Purr` + `purr_page_*` exports, built by `purr unity --web`) through `JavaScriptBridge`, matching the
+## `PurrSimulation` GDExtension API that `PurrRunner` drives on desktop, Android, and iOS.
+## notes/godot/export.md.
+class_name PurrWebSimulation
+extends Object
+
+const EMBED_ABI := 53
+const INPUT_BYTES := 724 # sizeof(purr_embed_input): 212 + 16 * 32
+const TEXT_MAX := 32
+
+const _JS_BRIDGE := """
+(function () {
+	if (window.__purrGodot) return true;
+	var dec = new TextDecoder();
+	var enc = new TextEncoder();
+	function prog() {
+		var p = window.Purr;
+		var x = p && p.exports ? p.exports() : null;
+		return x && x.purr_page_ready && x.purr_page_ready() ? x : null;
+	}
+	function memU8() {
+		return new Uint8Array(window.Purr.memory().buffer);
+	}
+	function memDV() {
+		return new DataView(window.Purr.memory().buffer);
+	}
+	function toB64(ptr, len) {
+		if (!ptr || !len) return '';
+		var bytes = memU8().slice(ptr, ptr + len);
+		var chunks = [];
+		for (var i = 0; i < bytes.length; i += 0x8000) {
+			chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)));
+		}
+		return btoa(chunks.join(''));
+	}
+	function fromB64(b64) {
+		if (!b64) return new Uint8Array(0);
+		var bin = atob(b64);
+		var out = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+		return out;
+	}
+	function cstr(bytes, offset, cap) {
+		var end = offset;
+		var limit = offset + cap;
+		while (end < limit && bytes[end] !== 0) end++;
+		return dec.decode(bytes.slice(offset, end));
+	}
+	function copyIn(x, bytes) {
+		if (!bytes || bytes.length === 0) return 0;
+		var at = x.purr_page_buffer(bytes.length);
+		if (!at) return 0;
+		memU8().set(bytes, at);
+		return at;
+	}
+	function copyStr(x, s) {
+		if (!s) return 0;
+		var encoded = enc.encode(s + '\\0');
+		return copyIn(x, encoded);
+	}
+	window.__purrGodot = {
+		started: false,
+		start: function (argsJson, projectKey) {
+			var p = window.Purr;
+			if (!p || !p.start || !p.exports) {
+				return 'Purr: window.Purr is not loaded on this page: export the project with the Purr plugin enabled so purr-game.js is included before </head>.';
+			}
+			try {
+				p.arguments = argsJson ? JSON.parse(argsJson) : [];
+			} catch (e) {
+				p.arguments = [];
+			}
+			if (projectKey) p.projectKey = projectKey;
+			if (!window.__purrGodot.started) {
+				window.__purrGodot.started = true;
+				p.start();
+			}
+			return '';
+		},
+		ready: function () {
+			return prog() !== null;
+		},
+		frame: function (inputB64, seconds, width, height) {
+			var x = prog();
+			if (!x) return 0.0;
+			var inBytes = fromB64(inputB64);
+			var inPtr = x.purr_page_input();
+			if (inPtr && inBytes.length > 0) memU8().set(inBytes, inPtr);
+			x.purr_page_frame_info(seconds, width, height);
+			window.Purr.frame();
+			return 0.0;
+		},
+		schema: function () {
+			var x = prog();
+			if (!x) return '';
+			var ptr = x.purr_page_schema();
+			var len = ptr ? x.purr_page_schema_size() : 0;
+			if (!ptr || !len) return '';
+			var bytes = memU8().slice(ptr, ptr + len);
+			if (bytes.length > 0 && bytes[bytes.length - 1] === 0) bytes = bytes.subarray(0, bytes.length - 1);
+			return dec.decode(bytes);
+		},
+		viewB64: function () {
+			var x = prog();
+			if (!x) return '';
+			var ptr = x.purr_page_view();
+			var len = ptr ? x.purr_page_view_size() : 0;
+			return toB64(ptr, len);
+		},
+		statusJson: function () {
+			var x = prog();
+			if (!x) return '{}';
+			var at = x.purr_page_status();
+			if (!at) return '{}';
+			var dv = memDV();
+			var u8 = memU8();
+			var sentLo = dv.getUint32(at + 40, true);
+			var sentHi = dv.getUint32(at + 44, true);
+			var recvLo = dv.getUint32(at + 48, true);
+			var recvHi = dv.getUint32(at + 52, true);
+			return JSON.stringify({
+				state: dv.getUint32(at + 0, true),
+				reason: dv.getUint32(at + 4, true),
+				player: dv.getUint32(at + 8, true),
+				ping_ms: dv.getUint32(at + 12, true),
+				verified_tick: dv.getUint32(at + 16, true),
+				predicted_tick: dv.getUint32(at + 20, true),
+				delay_ticks: dv.getUint32(at + 24, true),
+				resyncs: dv.getUint32(at + 28, true),
+				world_resends: dv.getUint32(at + 32, true),
+				repairs: dv.getUint32(at + 36, true),
+				sent_bytes: sentHi * 4294967296 + sentLo,
+				received_bytes: recvHi * 4294967296 + recvLo,
+				server: u8[at + 56] !== 0,
+				open: u8[at + 57] !== 0,
+				room: cstr(u8, at + 60, 64),
+				message: cstr(u8, at + 124, 256),
+				quit: u8[at + 380] !== 0
+			});
+		},
+		request: function (kind, text, number) {
+			var x = prog();
+			if (!x) return false;
+			var ptr = text ? copyStr(x, text) : 0;
+			if (text && !ptr) return false;
+			return x.purr_page_request(kind, ptr, number) !== 0;
+		},
+		command: function (typeId, bLo, bHi, lLo, lHi, b64) {
+			var x = prog();
+			if (!x) return false;
+			var bytes = fromB64(b64);
+			var ptr = bytes.length ? copyIn(x, bytes) : 0;
+			if (bytes.length && !ptr) return false;
+			return x.purr_page_command(typeId, bLo >>> 0, bHi >>> 0, lLo >>> 0, lHi >>> 0, ptr, bytes.length) !== 0;
+		},
+		viewWant: function (b64, typesCount) {
+			var x = prog();
+			if (!x || !x.purr_page_view_want) return false;
+			var bytes = fromB64(b64);
+			var ptr = bytes.length ? copyIn(x, bytes) : 0;
+			x.purr_page_view_want(ptr, ptr ? typesCount : 0, 0);
+			return true;
+		},
+		background: function (hidden) {
+			var x = prog();
+			if (x && x.purr_page_background) x.purr_page_background(hidden ? 1 : 0);
+		},
+		desyncCheck: function (on) {
+			var x = prog();
+			if (x && x.purr_page_desync_check) x.purr_page_desync_check(on ? 1 : 0);
+		},
+		travelKeep: function (seconds) {
+			var x = prog();
+			if (x && x.purr_page_travel_keep) x.purr_page_travel_keep(seconds);
+		},
+		pause: function (paused) {
+			var x = prog();
+			return !!(x && x.purr_page_pause && x.purr_page_pause(paused ? 1 : 0));
+		},
+		stepTick: function () {
+			var x = prog();
+			return !!(x && x.purr_page_step && x.purr_page_step());
+		},
+		showTick: function (tick) {
+			var x = prog();
+			return !!(x && x.purr_page_show && x.purr_page_show(tick >>> 0));
+		},
+		cont: function () {
+			var x = prog();
+			return !!(x && x.purr_page_continue && x.purr_page_continue());
+		},
+		recordingB64: function () {
+			var x = prog();
+			if (!x || !x.purr_page_recording) return '';
+			var ptr = x.purr_page_recording();
+			var len = ptr ? x.purr_page_recording_size() : 0;
+			return toB64(ptr, len);
+		},
+		replay: function (b64) {
+			var x = prog();
+			if (!x || !x.purr_page_replay) return false;
+			var bytes = fromB64(b64);
+			var ptr = bytes.length ? copyIn(x, bytes) : 0;
+			return !!(ptr && x.purr_page_replay(ptr, bytes.length));
+		},
+		replayEnd: function () {
+			var x = prog();
+			if (x && x.purr_page_replay_end) x.purr_page_replay_end();
+		},
+		inspectB64: function () {
+			var x = prog();
+			if (!x || !x.purr_page_inspect) return '';
+			var ptr = x.purr_page_inspect();
+			var len = ptr ? x.purr_page_inspect_size() : 0;
+			return toB64(ptr, len);
+		}
+	};
+	return true;
+})();
+"""
+
+var _running := false
+var _error := ""
+var _folder := ""
+var _bridge_ready := false
+var _input := PackedByteArray()
+var _schema: PurrSchema = null
+var _schema_text := ""
+var _watched_names := PackedStringArray()
+var _wanted_names := PackedStringArray()
+var _want_all := true
+var _want_dirty := false
+
+# Live entity slot table for GDScript view_step diffing on web
+var _slots := {}          # "birth:lineage" -> int slot
+var _free_slots: Array[int] = []
+var _next_slot := 0
+var _live_keys := {}      # "birth:lineage" -> true
+var _prev_owners := {}    # slot -> int player
+var _prev_fields := {}    # "slot:comp:field" -> Variant
+var _prev_singletons := {} # "type:field" -> Variant
+
+
+func _init() -> void:
+	_input.resize(INPUT_BYTES)
+	_input.fill(0)
+
+
+func _ensure_bridge() -> bool:
+	if _bridge_ready:
+		return true
+	if not OS.has_feature("web"):
+		_error = "Purr: PurrWebSimulation only runs in a Web export (OS.has_feature(\"web\"))."
+		return false
+	JavaScriptBridge.eval(_JS_BRIDGE, true)
+	_bridge_ready = true
+	return true
+
+
+func open(build_folder: String, arguments: PackedStringArray, _tick_rate: int, project_key: String) -> bool:
+	if _running:
+		_error = "Purr: this PurrWebSimulation runs a game already: close() it first."
+		return false
+	if not _ensure_bridge():
+		return false
+	_folder = build_folder
+	_error = ""
+	var args_arr: Array = []
+	for a in arguments:
+		args_arr.append(a)
+	var js := "window.__purrGodot.start(%s, %s)" % [JSON.stringify(JSON.stringify(args_arr)), JSON.stringify(project_key)]
+	var err := str(JavaScriptBridge.eval(js, true))
+	if err != "":
+		_error = err
+		return false
+	_running = true
+	_input.fill(0)
+	_reset_diff()
+	# Preload schema.json bundled into res://.purr-export/ when available while WASM finishes compiling
+	var bundled_schema := build_folder.path_join("schema.json")
+	if FileAccess.file_exists(bundled_schema):
+		_schema_text = FileAccess.get_file_as_string(bundled_schema)
+		_schema = PurrSchema.parse(_schema_text)
+	return true
+
+
+func start(build_folder := "res://.purr-export", arguments := PackedStringArray(), tick_rate := 0, project_key := "") -> bool:
+	return open(build_folder, arguments, tick_rate, project_key)
+
+
+func close() -> void:
+	_running = false
+	_reset_diff()
+
+
+func stop() -> void:
+	close()
+
+
+func is_running() -> bool:
+	return _running
+
+
+func exported() -> bool:
+	return true
+
+
+func abi() -> int:
+	return EMBED_ABI
+
+
+func last_error() -> String:
+	return _error
+
+
+func schema() -> String:
+	if _running and _bridge_ready:
+		var live := str(JavaScriptBridge.eval("window.__purrGodot.schema()", true))
+		if live != "":
+			if live != _schema_text:
+				_schema_text = live
+				_schema = PurrSchema.parse(_schema_text)
+				_want_dirty = true
+			return _schema_text
+	return _schema_text
+
+
+func frame(seconds: float, width: float, height: float) -> float:
+	if not _running or not _bridge_ready:
+		return 0.0
+	if _want_dirty:
+		_push_view_want()
+	var b64 := Marshalls.raw_to_base64(_input)
+	var js := "window.__purrGodot.frame(%s, %s, %s, %s)" % [JSON.stringify(b64), str(seconds), str(width), str(height)]
+	JavaScriptBridge.eval(js, true)
+	# Clear one-frame deltas: wheel, mouse movement, text, touch
+	_input.encode_float(24, 0.0)
+	_input.encode_float(28, 0.0)
+	_input.encode_float(32, 0.0)
+	_input.encode_float(36, 0.0)
+	_input.encode_u32(76, 0)
+	_input.encode_u32(208, 0)
+	return 0.0
+
+
+func status() -> Dictionary:
+	if not _running or not _bridge_ready:
+		return {}
+	var raw := str(JavaScriptBridge.eval("window.__purrGodot.statusJson()", true))
+	var parsed = JSON.parse_string(raw)
+	return parsed if typeof(parsed) == TYPE_DICTIONARY else {}
+
+
+func view() -> PackedByteArray:
+	if not _running or not _bridge_ready:
+		return PackedByteArray()
+	var b64 := str(JavaScriptBridge.eval("window.__purrGodot.viewB64()", true))
+	return Marshalls.base64_to_raw(b64) if b64 != "" else PackedByteArray()
+
+
+func packet() -> PackedByteArray:
+	return view()
+
+
+func take_log() -> Array:
+	return []
+
+
+func view_want(bits: PackedInt64Array) -> bool:
+	if not _running or not _bridge_ready:
+		return false
+	if bits.is_empty():
+		JavaScriptBridge.eval("window.__purrGodot.viewWant('', 0)", true)
+		return true
+	var bytes := PackedByteArray()
+	bytes.resize(bits.size() * 8)
+	for i in bits.size():
+		bytes.encode_s64(i * 8, bits[i])
+	var types_count := _schema.types.size() if _schema != null else bits.size() * 64
+	var b64 := Marshalls.raw_to_base64(bytes)
+	var js := "window.__purrGodot.viewWant(%s, %d)" % [JSON.stringify(b64), types_count]
+	return bool(JavaScriptBridge.eval(js, true))
+
+
+func configure_view(wanted_names: PackedStringArray, watched_names: PackedStringArray, want_all: bool) -> bool:
+	_wanted_names = wanted_names
+	_watched_names = watched_names
+	_want_all = want_all
+	_want_dirty = true
+	if _running and _bridge_ready:
+		_push_view_want()
+	return true
+
+
+func _push_view_want() -> void:
+	if _schema == null:
+		return
+	if not bool(JavaScriptBridge.eval("window.__purrGodot.ready()", true)):
+		return
+	_want_dirty = false
+	if _want_all:
+		view_want(PackedInt64Array())
+		return
+	var type_count := _schema.types.size()
+	if type_count <= 0:
+		return
+	var words := (type_count + 63) >> 6
+	var bits := PackedInt64Array()
+	bits.resize(words * 2)
+	for i in bits.size():
+		bits[i] = 0
+	var names := PackedStringArray()
+	names.append_array(_wanted_names)
+	names.append_array(_watched_names)
+	for tname in names:
+		var idx := _schema.type_named(tname)
+		if idx >= 0:
+			var word := idx >> 6
+			var bit := idx & 63
+			bits[word] = bits[word] | (1 << bit)
+	view_want(bits)
+
+
+func view_step() -> Array:
+	var out: Array = []
+	out.resize(21)
+	if not _running:
+		out[0] = false
+		return out
+	if _schema == null:
+		schema()
+	var st := status()
+	var me := int(st.get("player", 0))
+	var want_quit := bool(st.get("quit", false))
+	var raw := view()
+	if raw.is_empty() or _schema == null:
+		out[0] = true
+		out[1] = false
+		out[2] = 0
+		out[3] = 0
+		out[4] = 0.0
+		out[5] = false
+		out[6] = me
+		out[7] = want_quit
+		return out
+	var pkt := PurrPacket.read(raw, _schema)
+	if pkt.error != "":
+		_error = pkt.error
+		out[0] = false
+		return out
+	out[0] = true
+	out[1] = true
+	out[2] = pkt.tick
+	out[3] = pkt.verified_tick
+	out[4] = pkt.alpha
+	out[5] = pkt.in_match
+	out[6] = me
+	out[7] = want_quit
+
+	var current_keys := {}
+	var spawned_ents: Array[Dictionary] = []
+	for ent in pkt.entities:
+		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
+		current_keys[key] = ent
+		if not _live_keys.has(key):
+			_alloc_slot(key)
+			spawned_ents.append(ent)
+
+	var gone_slots := PackedInt32Array()
+	var gone_keys: Array[String] = []
+	for prev_key in _live_keys:
+		if not current_keys.has(prev_key):
+			var s := int(_slots.get(prev_key, -1))
+			if s >= 0:
+				gone_slots.append(s)
+			gone_keys.append(str(prev_key))
+
+	var spawned_buf := PackedInt64Array()
+	for pass_idx in 2:
+		for ent in spawned_ents:
+			var comps: Dictionary = ent.components
+			var has_part := comps.has("GodotPart")
+			if has_part != (pass_idx == 1):
+				continue
+			var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
+			var slot := int(_slots.get(key, -1))
+			if slot < 0:
+				continue
+			var source_node := -1
+			var scene_id := -1
+			var part_node := -1
+			var part_root_slot := -1
+			if has_part:
+				var pv: Dictionary = comps["GodotPart"]
+				part_node = int(pv.get("node", -1))
+				var root_e = pv.get("root", {})
+				if typeof(root_e) == TYPE_DICTIONARY and root_e.has("birth"):
+					part_root_slot = int(_slots.get("%d:%d" % [int(root_e.birth), int(root_e.lineage)], -1))
+			else:
+				if comps.has("GodotSource"):
+					source_node = int((comps["GodotSource"] as Dictionary).get("node", -1))
+				if comps.has("GodotScene"):
+					scene_id = int((comps["GodotScene"] as Dictionary).get("scene", -1))
+			var owner_player := int((comps["Owner"] as Dictionary).get("player", 0)) if comps.has("Owner") else 0
+			spawned_buf.append(slot)
+			spawned_buf.append(int(ent.birth))
+			spawned_buf.append(int(ent.lineage))
+			spawned_buf.append(source_node)
+			spawned_buf.append(scene_id)
+			spawned_buf.append(part_node)
+			spawned_buf.append(part_root_slot)
+			spawned_buf.append(owner_player)
+			_prev_owners[slot] = owner_player
+
+	var b3_s := PackedInt32Array()
+	var b3_v := PackedFloat32Array()
+	var b2_s := PackedInt32Array()
+	var b2_v := PackedFloat32Array()
+	var tr_s := PackedInt32Array()
+	var tr_v := PackedFloat32Array()
+	var own_changes := PackedInt32Array()
+	var field_changes: Array = []
+
+	var watched_map := {}
+	for w in _watched_names:
+		watched_map[w] = true
+
+	for ent in pkt.entities:
+		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
+		var slot := int(_slots.get(key, -1))
+		if slot < 0:
+			continue
+		var comps: Dictionary = ent.components
+		if comps.has("Box3D.Body"):
+			var b3: Dictionary = comps["Box3D.Body"]
+			var p: Vector3 = b3.get("position", Vector3.ZERO)
+			var r: Quaternion = b3.get("rotation", Quaternion.IDENTITY)
+			b3_s.append(slot)
+			b3_v.append(p.x); b3_v.append(p.y); b3_v.append(p.z)
+			b3_v.append(r.x); b3_v.append(r.y); b3_v.append(r.z); b3_v.append(r.w)
+		elif comps.has("Box2D.Body"):
+			var b2: Dictionary = comps["Box2D.Body"]
+			var p2: Vector2 = b2.get("position", Vector2.ZERO)
+			var ang: float = float(b2.get("angle", 0.0))
+			b2_s.append(slot)
+			b2_v.append(p2.x); b2_v.append(p2.y); b2_v.append(ang)
+		elif comps.has("Transform"):
+			var tr: Dictionary = comps["Transform"]
+			var tp: Vector3 = tr.get("localPosition", Vector3.ZERO)
+			var tq: Quaternion = tr.get("localRotation", Quaternion.IDENTITY)
+			var ts: Vector3 = tr.get("localScale", Vector3.ONE)
+			tr_s.append(slot)
+			tr_v.append(tp.x); tr_v.append(tp.y); tr_v.append(tp.z)
+			tr_v.append(tq.x); tr_v.append(tq.y); tr_v.append(tq.z); tr_v.append(tq.w)
+			tr_v.append(ts.x); tr_v.append(ts.y); tr_v.append(ts.z)
+
+		var cur_own := int((comps["Owner"] as Dictionary).get("player", 0)) if comps.has("Owner") else 0
+		if int(_prev_owners.get(slot, 0)) != cur_own:
+			_prev_owners[slot] = cur_own
+			own_changes.append(slot)
+			own_changes.append(cur_own)
+
+		for cname in comps:
+			if not watched_map.has(cname):
+				continue
+			var cvals: Dictionary = comps[cname]
+			for fname in cvals:
+				var fkey := "%d:%s:%s" % [slot, cname, fname]
+				var val = cvals[fname]
+				if not _prev_fields.has(fkey) or _prev_fields[fkey] != val:
+					_prev_fields[fkey] = val
+					field_changes.append(slot)
+					field_changes.append(StringName(cname))
+					field_changes.append(StringName(fname))
+					field_changes.append(val)
+
+	var singleton_changes: Array = []
+	for sname in pkt.singletons:
+		var sname_str := str(sname)
+		if sname_str == "Godot.MatchTime" or sname_str == "UnityEngine.MatchTime" or sname_str.ends_with("Statics"):
+			var svals: Dictionary = pkt.singletons[sname]
+			for fname in svals:
+				var skey := "%s:%s" % [sname_str, fname]
+				var val = svals[fname]
+				if not _prev_singletons.has(skey) or _prev_singletons[skey] != val:
+					_prev_singletons[skey] = val
+					singleton_changes.append(sname_str)
+					singleton_changes.append(StringName(fname))
+					singleton_changes.append(val)
+
+	var events_out: Array = []
+	for ev in pkt.events:
+		var eb := int(ev.birth)
+		var el := int(ev.lineage)
+		var tslot := int(_slots.get("%d:%d" % [eb, el], -1)) if (eb != 0 or el != 0) else -1
+		events_out.append(str(ev.name))
+		events_out.append(int(ev.flags))
+		events_out.append(int(ev.tick))
+		events_out.append(eb)
+		events_out.append(el)
+		events_out.append(tslot)
+		events_out.append(ev.fields)
+
+	# Retire gone entities after resolving events (so Destroyed hears its target_slot)
+	for gk in gone_keys:
+		var gs := int(_slots.get(gk, -1))
+		_slots.erase(gk)
+		_live_keys.erase(gk)
+		if gs >= 0:
+			_prev_owners.erase(gs)
+			_free_slots.append(gs)
+	for ck in current_keys:
+		_live_keys[ck] = true
+
+	if not gone_slots.is_empty():
+		out[8] = gone_slots
+	if not spawned_buf.is_empty():
+		out[9] = spawned_buf
+	if not b3_s.is_empty():
+		out[10] = b3_s
+		out[11] = b3_v
+	if not b2_s.is_empty():
+		out[12] = b2_s
+		out[13] = b2_v
+	if not tr_s.is_empty():
+		out[14] = tr_s
+		out[15] = tr_v
+	if not own_changes.is_empty():
+		out[16] = own_changes
+	if not field_changes.is_empty():
+		out[17] = field_changes
+	if not events_out.is_empty():
+		out[18] = events_out
+	if not singleton_changes.is_empty():
+		out[20] = singleton_changes
+	return out
+
+
+func request(kind: int, text: String, number: int) -> bool:
+	if not _running or not _bridge_ready:
+		_error = "Purr: request() needs a running game: open() it first."
+		return false
+	var js := "window.__purrGodot.request(%d, %s, %d)" % [kind, JSON.stringify(text), number]
+	var ok := bool(JavaScriptBridge.eval(js, true))
+	if not ok:
+		_error = "Purr: the game took no request of kind %d (text \"%s\", number %d)." % [kind, text, number]
+	return ok
+
+
+func command(type_id: int, birth: int, lineage: int, value: PackedByteArray) -> bool:
+	if not _running or not _bridge_ready:
+		_error = "Purr: command() needs a running game: open() it first."
+		return false
+	var b_lo := birth & 0xFFFFFFFF
+	var b_hi := (birth >> 32) & 0xFFFFFFFF
+	var l_lo := lineage & 0xFFFFFFFF
+	var l_hi := (lineage >> 32) & 0xFFFFFFFF
+	var b64 := Marshalls.raw_to_base64(value) if not value.is_empty() else ""
+	var js := "window.__purrGodot.command(%d, %d, %d, %d, %d, %s)" % [type_id, b_lo, b_hi, l_lo, l_hi, JSON.stringify(b64)]
+	var ok := bool(JavaScriptBridge.eval(js, true))
+	if not ok:
+		_error = "Purr: the game refused command type %d (%d bytes)." % [type_id, value.size()]
+	return ok
+
+
+func send_command(cmd_name: String, birth: int, lineage: int, values: Array) -> bool:
+	if _schema == null:
+		schema()
+	if _schema == null:
+		_error = "Purr: schema isn't ready yet, so command `%s` couldn't be sent." % cmd_name
+		return false
+	var type_id := _schema.type_named(cmd_name)
+	if type_id < 0:
+		_error = "Purr: unknown command `%s`." % cmd_name
+		return false
+	var t := _schema.type_at(type_id)
+	var encoded := _schema.encode(t, values, func(v): return v if typeof(v) == TYPE_DICTIONARY else {})
+	if encoded.error != "":
+		_error = "Purr: command `%s`: %s" % [cmd_name, encoded.error]
+		return false
+	return command(type_id, birth, lineage, encoded.bytes as PackedByteArray)
+
+
+func background(hidden: bool) -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.background(%s)" % ("true" if hidden else "false"), true)
+
+
+func profile(_on: bool) -> void:
+	pass
+
+
+func profile_of() -> PackedByteArray:
+	return PackedByteArray()
+
+
+func desync_check(on: bool) -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.desyncCheck(%s)" % ("true" if on else "false"), true)
+
+
+func set_desync_check(on: bool) -> void:
+	desync_check(on)
+
+
+func travel_keep(seconds: float) -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.travelKeep(%s)" % str(seconds), true)
+
+
+func pause(paused: bool) -> bool:
+	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.pause(%s)" % ("true" if paused else "false"), true))
+
+
+func step_tick() -> bool:
+	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.stepTick()", true))
+
+
+func show_tick(tick: int) -> bool:
+	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.showTick(%d)" % tick, true))
+
+
+func continue_from_here() -> bool:
+	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.cont()", true))
+
+
+func recording() -> PackedByteArray:
+	if not _running or not _bridge_ready:
+		return PackedByteArray()
+	var b64 := str(JavaScriptBridge.eval("window.__purrGodot.recordingB64()", true))
+	return Marshalls.base64_to_raw(b64) if b64 != "" else PackedByteArray()
+
+
+func replay(bytes: PackedByteArray) -> bool:
+	if not _running or not _bridge_ready or bytes.is_empty():
+		return false
+	var b64 := Marshalls.raw_to_base64(bytes)
+	return bool(JavaScriptBridge.eval("window.__purrGodot.replay(%s)" % JSON.stringify(b64), true))
+
+
+func replay_end() -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.replayEnd()", true)
+
+
+func travel_status() -> Dictionary:
+	return {}
+
+
+func inspect_packet() -> PackedByteArray:
+	if not _running or not _bridge_ready:
+		return PackedByteArray()
+	var b64 := str(JavaScriptBridge.eval("window.__purrGodot.inspectB64()", true))
+	return Marshalls.base64_to_raw(b64) if b64 != "" else PackedByteArray()
+
+
+# Host-supplied UDP network isn't used on Web (browsers use Purr's WebRTC/PurrLay rooms)
+func network_supply(_supplied: bool, _datagram: int) -> void:
+	pass
+
+
+func network_of() -> Dictionary:
+	return {}
+
+
+func network_address(_serial: int, _text: String) -> void:
+	pass
+
+
+func network_peer(_serial: int, _peer: int, _connected: bool) -> bool:
+	return false
+
+
+func network_failed(_serial: int, _reason: int, _message: String) -> bool:
+	return false
+
+
+func network_in(_serial: int, _batch: PackedByteArray) -> int:
+	return 0
+
+
+func network_out() -> PackedByteArray:
+	return PackedByteArray()
+
+
+# Input packing into purr_embed_input (identical mapping to godot/extension/purr_godot.c)
+static func _purr_key(key: int, location: int) -> int:
+	if key >= 65 and key <= 90:
+		return key - 65
+	if key >= 48 and key <= 57:
+		return 26 + (key - 48)
+	match key:
+		32: return 36
+		4194309: return 37
+		4194305: return 38
+		4194306: return 39
+		4194308: return 40
+		4194311: return 41
+		4194312: return 42
+		4194317: return 43
+		4194318: return 44
+		4194323: return 45
+		4194324: return 46
+		4194320: return 47
+		4194322: return 48
+		4194319: return 49
+		4194321: return 50
+		4194325: return 52 if location == 2 else 51
+		4194326: return 54 if location == 2 else 53
+		4194328: return 56 if location == 2 else 55
+		4194329: return 57
+		45: return 70
+		61: return 71
+		91: return 72
+		93: return 73
+		92: return 74
+		59: return 75
+		39: return 76
+		44: return 77
+		46: return 78
+		47: return 79
+		96: return 80
+		4194310: return 91
+		4194437: return 92
+		4194435: return 93
+		4194433: return 94
+		4194434: return 95
+		4194436: return 96
+	if key >= 4194332 and key <= 4194343:
+		return 58 + (key - 4194332)
+	if key >= 4194438 and key <= 4194447:
+		return 81 + (key - 4194438)
+	return -1
+
+
+func input_key(physical_keycode: int, location: int, held: bool) -> bool:
+	var k := _purr_key(physical_keycode, location)
+	if k < 0:
+		return false
+	var idx := k >> 3
+	var bit := 1 << (k & 7)
+	if held:
+		_input[idx] = _input[idx] | bit
+	else:
+		_input[idx] = _input[idx] & (~bit & 0xFF)
+	return true
+
+
+func input_mouse(x: float, y: float, button_mask: int, locked: bool) -> void:
+	_input.encode_float(16, x)
+	_input.encode_float(20, y)
+	var mask := (button_mask & 7) | (((button_mask >> 7) & 1) << 3) | (((button_mask >> 8) & 1) << 4)
+	_input.encode_u32(40, mask)
+	_input[44] = 1 if locked else 0
+
+
+func input_motion(moved_x: float, moved_y: float, wheel_x: float, wheel_y: float) -> void:
+	_input.encode_float(24, _input.decode_float(24) + wheel_x)
+	_input.encode_float(28, _input.decode_float(28) + wheel_y)
+	_input.encode_float(32, _input.decode_float(32) + moved_x)
+	_input.encode_float(36, _input.decode_float(36) + moved_y)
+
+
+func input_text(unicode: int) -> void:
+	if unicode <= 0 or unicode > 0x10FFFF:
+		return
+	var count := _input.decode_u32(76)
+	if count < TEXT_MAX:
+		_input.encode_u32(80 + count * 4, unicode)
+		_input.encode_u32(76, count + 1)
+
+
+func input_gamepad(connected: bool, left_x: float, left_y: float, right_x: float, right_y: float,
+		left_trigger: float, right_trigger: float, joy_button_mask: int) -> void:
+	_input[45] = 1 if connected else 0
+	_input.encode_float(48, left_x)
+	_input.encode_float(52, left_y)
+	_input.encode_float(56, right_x)
+	_input.encode_float(60, right_y)
+	_input.encode_float(64, left_trigger)
+	_input.encode_float(68, right_trigger)
+	const ORDER := [0, 1, 2, 3, 9, 10, 7, 8, 6, 4, 11, 12, 13, 14]
+	var buttons := 0
+	for i in ORDER.size():
+		if (joy_button_mask >> ORDER[i]) & 1:
+			buttons |= 1 << i
+	_input.encode_u32(72, buttons)
+
+
+func input_axes(left_x: float, left_y: float, right_x := 0.0, right_y := 0.0, left_trigger := 0.0, right_trigger := 0.0) -> void:
+	input_gamepad(true, left_x, left_y, right_x, right_y, left_trigger, right_trigger, 0)
+
+
+func _alloc_slot(key: String) -> int:
+	if _slots.has(key):
+		return int(_slots[key])
+	var s: int = _free_slots.pop_back() if not _free_slots.is_empty() else _next_slot
+	if s == _next_slot:
+		_next_slot += 1
+	_slots[key] = s
+	return s
+
+
+func _reset_diff() -> void:
+	_slots.clear()
+	_free_slots.clear()
+	_next_slot = 0
+	_live_keys.clear()
+	_prev_owners.clear()
+	_prev_fields.clear()
+	_prev_singletons.clear()

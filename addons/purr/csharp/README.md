@@ -4,9 +4,9 @@ Write deterministic, server-authoritative, predicted, and rollback-capable multi
 
 ## Documentation
 
-- [Getting Started with Godot C#](docs/getting-started.md) — `.csproj` setup, writing simulated C#, input, events, `Snap()`, reading state from `/root/Purr`, networking, and current limitations.
+- [Getting Started with Godot C#](docs/getting-started.md) — `.csproj` setup, scene-authored `SimulatedIdentity` and pure ECS C#, input, events, `Snap()`, reading `/root/Purr`, and networking.
 - [Views and Local Code](docs/views.md) — separating visual-only Godot code from simulation.
-- [Time Scale and Clock](docs/time-scale.md) — `Match.deltaTime`, `Match.timeScale`, and pausing.
+- [Time Scale and Clock](docs/time-scale.md) — `Match.DeltaTime`, `Match.TimeScale`, and pausing.
 
 ## `.csproj` setup
 

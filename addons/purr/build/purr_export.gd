@@ -1,31 +1,100 @@
 ## An export of the project brings its game: built by purr as an export has it (optimized, no DEBUG, in a folder of its
-## own), staged, and put beside the exported executable in `purr/`: the embed, the game's library as `game.<ext>`, its
-## pack, godot.json, schema.json and made-by. The runner of an exported game loads them where they are
-## (PurrRunner.game_folder) and writes nothing there. notes/godot/export.md.
+## own), staged, and added to the exported player for desktop (Windows, Linux, macOS), Android, iOS, or Web.
+## - Desktop: embed, game.<ext>, pack, godot.json, schema.json, made-by in `purr/` beside the executable.
+## - Android: per-ABI `libpurr_game.so` (and any game extern libs) as shared objects, plus metadata in `res://.purr-export/`.
+## - iOS: generated C sources + `sources.txt` beside the Xcode project, `NSLocalNetworkUsageDescription` plist entry,
+##   frameworks (`Security`, `CoreFoundation`), plus metadata and optional `pack` in `res://.purr-export/`.
+## - Web: `purr-game.js` beside the exported `.html`, `<script src="purr-game.js"></script>` injected before `</head>`,
+##   plus metadata in `res://.purr-export/`.
+## notes/godot/export.md.
 @tool
 class_name PurrExport
 extends EditorExportPlugin
 
 const STAGED := "res://.godot/purr-export/staged"
-## The folder beside the exported executable the game's files go in
+const ANDROID_OUT := "res://.godot/purr-export/android"
+const IOS_OUT := "res://.godot/purr-export/ios"
+const WEB_OUT := "res://.godot/purr-export/web"
+## The folder beside a desktop exported executable the game's files go in
 const TARGET := "purr"
+## Virtual resource folder bundled inside mobile/web PCK archives via add_file()
+const BUNDLED := "res://.purr-export"
+## Filename of the generated WebAssembly + purr.js runtime placed beside the exported .html
+const WEB_SCRIPT := "purr-game.js"
+## Info.plist fragment added to iOS exports for LAN/local peer networking
+const IOS_PLIST := "<key>NSLocalNetworkUsageDescription</key>\n<string>Local network access for multiplayer matches.</string>\n"
+
+var _export_path := ""
+var _export_platform := ""
+var _web_script_src := ""
+var _ios_sources_dir := ""
 
 
 func _get_name() -> String:
 	return "Purr"
 
 
-func _export_begin(features: PackedStringArray, _is_debug: bool, _path: String, _flags: int) -> void:
+func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _flags: int) -> void:
+	_export_path = path
+	_export_platform = platform_of(features)
+	_web_script_src = ""
+	_ios_sources_dir = ""
 	var refused := refusal(features)
 	if refused != "":
 		push_error(refused)
 		return
-	var staged := stage()
+	var staged := stage_for(features)
 	if staged.error != "":
 		push_error(staged.error)
 		return
-	for file in DirAccess.get_files_at(staged.folder):
-		add_shared_object(staged.folder.path_join(file), PackedStringArray(), TARGET)
+	match _export_platform:
+		"android":
+			for item in staged.get("shared_objects", []):
+				var so: Dictionary = item
+				add_shared_object(str(so.path), so.tags as PackedStringArray, str(so.target))
+			_add_bundled_files(staged.get("bundled_files", {}))
+		"ios":
+			_add_bundled_files(staged.get("bundled_files", {}))
+			add_ios_plist_content(str(staged.get("plist", IOS_PLIST)))
+			add_ios_framework("Security.framework")
+			add_ios_framework("CoreFoundation.framework")
+			_ios_sources_dir = str(staged.get("sources_dir", ""))
+		"web":
+			_add_bundled_files(staged.get("bundled_files", {}))
+			_web_script_src = str(staged.get("web_script", ""))
+		_:
+			for file in DirAccess.get_files_at(staged.folder):
+				add_shared_object(staged.folder.path_join(file), PackedStringArray(), TARGET)
+
+
+func _export_end() -> void:
+	if _export_platform == "web" and _web_script_src != "" and _export_path != "":
+		var out_dir := _export_path.get_base_dir()
+		var dst_script := out_dir.path_join(WEB_SCRIPT)
+		var copy_err := DirAccess.copy_absolute(_web_script_src, dst_script)
+		if copy_err != OK:
+			push_error("Purr: can't copy %s to %s (%s)." % [_web_script_src, dst_script, error_string(copy_err)])
+		elif FileAccess.file_exists(_export_path):
+			var html := FileAccess.get_file_as_string(_export_path)
+			var injected := inject_web_script(html, WEB_SCRIPT)
+			if injected == "":
+				push_error("Purr: %s has no </head> tag, so %s couldn't be injected into the exported web page." % [_export_path, WEB_SCRIPT])
+			else:
+				var f := FileAccess.open(_export_path, FileAccess.WRITE)
+				if f == null:
+					push_error("Purr: can't update %s (%s)." % [_export_path, error_string(FileAccess.get_open_error())])
+				else:
+					f.store_string(injected)
+					f.close()
+	elif _export_platform == "ios" and _ios_sources_dir != "" and _export_path != "":
+		var dst_purr := _export_path.get_base_dir().path_join("Purr")
+		var err := _copy_dir_recursive(_ios_sources_dir, dst_purr)
+		if err != "":
+			push_error(err)
+	_export_path = ""
+	_export_platform = ""
+	_web_script_src = ""
+	_ios_sources_dir = ""
 
 
 # The editor's side of the addon (the build, the lowering, this) extends editor classes an export doesn't have
@@ -34,20 +103,102 @@ func _export_file(path: String, _type: String, _features: PackedStringArray) -> 
 		skip()
 
 
-## Why an export for `features` can't bring the game, "" when it can: purr builds for the system it runs on
-static func refusal(features: PackedStringArray) -> String:
-	var here := {"Windows": "windows", "Linux": "linux", "macOS": "macos"}.get(OS.get_name(), "")
-	for other in ["web", "android", "ios"]:
-		if other in features:
-			return "Purr: an export for %s doesn't bring the game yet: only Windows, Linux and macOS exports do (notes/godot/export.md). The exported project would run without its match." % other
+func _add_bundled_files(files: Dictionary) -> void:
+	for rel_name in files:
+		var src_path := str(files[rel_name])
+		var bytes := FileAccess.get_file_as_bytes(src_path)
+		if bytes.is_empty() and not FileAccess.file_exists(src_path):
+			push_error("Purr: can't read %s to bundle into the export." % src_path)
+			continue
+		add_file(BUNDLED.path_join(str(rel_name)), bytes, false)
+
+
+## Target export platform inferred from Godot's export feature tags:
+## "android", "ios", "web", or desktop ("windows", "linux", "macos").
+static func platform_of(features: PackedStringArray) -> String:
+	if "android" in features:
+		return "android"
+	if "ios" in features:
+		return "ios"
+	if "web" in features:
+		return "web"
 	for system in ["windows", "linux", "macos"]:
-		if system in features and system != here:
-			return "Purr: purr builds the game for the system it runs on, and this export is for %s from %s: export it on a %s machine (with that system's purr), or the exported project runs without its match." % [system, OS.get_name(), system]
+		if system in features:
+			return system
+	return str({"Windows": "windows", "Linux": "linux", "macOS": "macos"}.get(OS.get_name(), ""))
+
+
+## Android NDK ABIs requested by `features` ("arm64-v8a", "x86_64").
+## Defaults to ["arm64-v8a"] when no architecture tag is specified; returns empty when only unsupported 32-bit ABIs
+## (such as armeabi-v7a / arm32 / x86) are selected.
+static func android_abis(features: PackedStringArray) -> PackedStringArray:
+	var abis := PackedStringArray()
+	if "arm64" in features or "arm64-v8a" in features:
+		abis.append("arm64-v8a")
+	if "x86_64" in features:
+		abis.append("x86_64")
+	if not abis.is_empty():
+		return abis
+	for unsupported in ["armeabi-v7a", "arm32", "armeabi", "x86", "x86_32"]:
+		if unsupported in features:
+			return PackedStringArray()
+	return PackedStringArray(["arm64-v8a"])
+
+
+## Injects `<script src="purr-game.js"></script>` before `</head>` idempotently.
+## Returns "" if `html` has no `</head>` tag.
+static func inject_web_script(html: String, script_name := WEB_SCRIPT) -> String:
+	var tag := "<script src=\"%s\"></script>" % script_name
+	if tag in html or ("src=\"%s\"" % script_name) in html:
+		return html
+	var idx := html.findn("</head>")
+	if idx < 0:
+		return ""
+	return html.substr(0, idx) + "\t" + tag + "\n" + html.substr(idx)
+
+
+## Why an export for `features` can't bring the game, "" when it can:
+## accepts desktop (same OS), Android (64-bit arm64/x86_64), iOS, and Web; refuses cross-OS desktop exports and
+## 32-bit-only Android presets.
+static func refusal(features: PackedStringArray) -> String:
+	var plat := platform_of(features)
+	if plat == "android":
+		if android_abis(features).is_empty():
+			return "Purr: this Android export selects no supported 64-bit ABI: enable arm64 (arm64-v8a) or x86_64 in the Android export preset (32-bit Android ABIs are not supported)."
+		return ""
+	if plat == "ios" or plat == "web":
+		return ""
+	var here := str({"Windows": "windows", "Linux": "linux", "macOS": "macos"}.get(OS.get_name(), ""))
+	if plat != "" and plat != here:
+		return "Purr: purr builds the game for the system it runs on, and this export is for %s from %s: export it on a %s machine (with that system's purr), or the exported project runs without its match." % [plat, OS.get_name(), plat]
 	return ""
 
 
-## Builds the export's game and stages what an exported game loads: {folder, error}
+## Builds and stages the desktop export's game (default host platform): {folder, error}
 static func stage() -> Dictionary:
+	return _stage_desktop()
+
+
+## Builds and stages the export's game for `features` (desktop, Android, iOS, or Web).
+static func stage_for(features: PackedStringArray) -> Dictionary:
+	var plat := platform_of(features)
+	var refused := refusal(features)
+	if refused != "":
+		return {"platform": plat, "folder": "", "error": refused}
+	match plat:
+		"android":
+			return _stage_android(features)
+		"ios":
+			return _stage_ios()
+		"web":
+			return _stage_web()
+		_:
+			var res := _stage_desktop()
+			res["platform"] = plat
+			return res
+
+
+static func _stage_desktop() -> Dictionary:
 	var build := PurrBuild.new()
 	var built := build.run(true, true)
 	# An export waits for the addon's own purr where it's on its way, as it waits for the build
@@ -56,16 +207,13 @@ static func stage() -> Dictionary:
 			OS.delay_msec(100)
 		built = build.run(true, true)
 	if not built:
-		var lines := PackedStringArray()
-		for d in build.diagnostics:
-			lines.append(PurrDock.line_of(d))
-		return {"folder": "", "error": "Purr: the export's game didn't build, so it isn't in the export:\n" + "\n".join(lines)}
+		return {"folder": "", "error": _build_error(build)}
 	var out := ProjectSettings.globalize_path(PurrBuild.RELEASE_OUT)
 	var staged := ProjectSettings.globalize_path(STAGED)
 	DirAccess.make_dir_recursive_absolute(staged)
 	for old in DirAccess.get_files_at(staged):
 		DirAccess.remove_absolute(staged.path_join(old))
-	var ext := {"Windows": "dll", "macOS": "dylib"}.get(OS.get_name(), "so")
+	var ext := str({"Windows": "dll", "macOS": "dylib"}.get(OS.get_name(), "so"))
 	var embed := ("purr_embed.%s" if ext == "dll" else "libpurr_embed.%s") % ext
 	var game := _newest(out, "game-", "." + ext)
 	if game == "":
@@ -83,6 +231,137 @@ static func stage() -> Dictionary:
 	if err != OK:
 		return {"folder": "", "error": "Purr: can't copy godot.json for the export (%s): build the game again." % error_string(err)}
 	return {"folder": staged, "error": ""}
+
+
+static func _stage_android(features: PackedStringArray) -> Dictionary:
+	var abis := android_abis(features)
+	var built := _run_target_build("--android", ANDROID_OUT)
+	if built.error != "":
+		return {"platform": "android", "folder": "", "abis": abis, "shared_objects": [], "bundled_files": {}, "error": built.error}
+	var out := str(built.out)
+	var shared_objects: Array[Dictionary] = []
+	for abi in abis:
+		var abi_dir := out.path_join("android").path_join(abi)
+		var game_so := abi_dir.path_join("libpurr_game.so")
+		if not FileAccess.file_exists(game_so):
+			return {"platform": "android", "folder": "", "abis": abis, "shared_objects": [], "bundled_files": {},
+				"error": "Purr: purr unity --android didn't produce %s: check that Android NDK is installed (ANDROID_NDK_HOME) and build again." % game_so}
+		var abi_tag := "arm64" if abi == "arm64-v8a" else "x86_64"
+		var tags := PackedStringArray(["android", abi_tag])
+		shared_objects.append({"path": game_so, "tags": tags, "target": ""})
+		# Any extra extern shared libraries purr copied beside libpurr_game.so for this ABI
+		for f in DirAccess.get_files_at(abi_dir):
+			if f != "libpurr_game.so" and f.ends_with(".so"):
+				shared_objects.append({"path": abi_dir.path_join(f), "tags": tags, "target": ""})
+	var bundled := _collect_bundled(out)
+	if bundled.error != "":
+		return {"platform": "android", "folder": "", "abis": abis, "shared_objects": [], "bundled_files": {}, "error": bundled.error}
+	return {"platform": "android", "folder": out, "abis": abis, "shared_objects": shared_objects, "bundled_files": bundled.files, "error": ""}
+
+
+static func _stage_ios() -> Dictionary:
+	var built := _run_target_build("--ios", IOS_OUT)
+	if built.error != "":
+		return {"platform": "ios", "folder": "", "sources_dir": "", "sources_manifest": "", "plist": IOS_PLIST, "bundled_files": {}, "error": built.error}
+	var out := str(built.out)
+	var sources_dir := out.path_join("ios").path_join("Purr")
+	var manifest := sources_dir.path_join("sources.txt")
+	if not FileAccess.file_exists(manifest):
+		return {"platform": "ios", "folder": "", "sources_dir": "", "sources_manifest": "", "plist": IOS_PLIST, "bundled_files": {},
+			"error": "Purr: purr unity --ios didn't write %s: check that purr's platform sources are installed." % manifest}
+	var bundled := _collect_bundled(out)
+	if bundled.error != "":
+		return {"platform": "ios", "folder": "", "sources_dir": "", "sources_manifest": "", "plist": IOS_PLIST, "bundled_files": {}, "error": bundled.error}
+	var files: Dictionary = bundled.files
+	var pack_path := out.path_join("ios").path_join("pack")
+	if FileAccess.file_exists(pack_path):
+		files["pack"] = pack_path
+	return {
+		"platform": "ios",
+		"folder": out,
+		"sources_dir": sources_dir,
+		"sources_manifest": manifest,
+		"plist": IOS_PLIST,
+		"bundled_files": files,
+		"error": "",
+	}
+
+
+static func _stage_web() -> Dictionary:
+	var built := _run_target_build("--web", WEB_OUT)
+	if built.error != "":
+		return {"platform": "web", "folder": "", "web_script": "", "bundled_files": {}, "error": built.error}
+	var out := str(built.out)
+	var script_path := out.path_join(WEB_SCRIPT)
+	if not FileAccess.file_exists(script_path):
+		return {"platform": "web", "folder": "", "web_script": "", "bundled_files": {},
+			"error": "Purr: purr unity --web didn't produce %s: check that purr's web/wasi runtime is installed." % script_path}
+	var bundled := _collect_bundled(out)
+	if bundled.error != "":
+		return {"platform": "web", "folder": "", "web_script": "", "bundled_files": {}, "error": bundled.error}
+	return {"platform": "web", "folder": out, "web_script": script_path, "bundled_files": bundled.files, "error": ""}
+
+
+# Lowers the project once and invokes `purr unity <src> -o <out> --once --release <target_flag>`
+static func _run_target_build(target_flag: String, out_res: String) -> Dictionary:
+	var build := PurrBuild.new()
+	var plan := build.prepare(true, true)
+	while not plan.get("ok", false) and build.waiting:
+		while PurrToolchain.the().phase == PurrToolchain.Phase.FETCHING:
+			OS.delay_msec(100)
+		plan = build.prepare(true, true)
+	if not plan.get("ok", false):
+		return {"out": "", "error": _build_error(build)}
+	var src := ProjectSettings.globalize_path(PurrBuild.SOURCE)
+	var out := ProjectSettings.globalize_path(out_res)
+	DirAccess.make_dir_recursive_absolute(out)
+	var args := PackedStringArray(["unity", src, "-o", out, "--once", "--release", target_flag])
+	var res := PurrBuild.invoke_purr(str(plan.purr_path), args)
+	if not build.finish(res, plan.lower, args):
+		return {"out": "", "error": _build_error(build)}
+	return {"out": out, "error": ""}
+
+
+static func _collect_bundled(out: String) -> Dictionary:
+	var files := {}
+	var godot_json := ProjectSettings.globalize_path(PurrBuild.OUT.path_join("godot.json"))
+	if not FileAccess.file_exists(godot_json):
+		return {"files": {}, "error": "Purr: %s is missing for the export: build the game again." % godot_json}
+	files["godot.json"] = godot_json
+	var made_by := out.path_join("made-by")
+	if FileAccess.file_exists(made_by):
+		files["made-by"] = made_by
+	var schema_json := out.path_join("schema.json")
+	if not FileAccess.file_exists(schema_json):
+		schema_json = ProjectSettings.globalize_path(PurrBuild.OUT.path_join("schema.json"))
+	if FileAccess.file_exists(schema_json):
+		files["schema.json"] = schema_json
+	return {"files": files, "error": ""}
+
+
+static func _build_error(build: PurrBuild) -> String:
+	var lines := PackedStringArray()
+	for d in build.diagnostics:
+		lines.append(PurrDock.line_of(d))
+	return "Purr: the export's game didn't build, so it isn't in the export:\n" + "\n".join(lines)
+
+
+static func _copy_dir_recursive(src: String, dst: String) -> String:
+	var err := DirAccess.make_dir_recursive_absolute(dst)
+	if err != OK:
+		return "Purr: can't create %s (%s)." % [dst, error_string(err)]
+	var dir := DirAccess.open(src)
+	if dir == null:
+		return "Purr: can't open %s (%s)." % [src, error_string(DirAccess.get_open_error())]
+	for sub in dir.get_directories():
+		var sub_err := _copy_dir_recursive(src.path_join(sub), dst.path_join(sub))
+		if sub_err != "":
+			return sub_err
+	for file in dir.get_files():
+		var copy_err := DirAccess.copy_absolute(src.path_join(file), dst.path_join(file))
+		if copy_err != OK:
+			return "Purr: can't copy %s to %s (%s)." % [src.path_join(file), dst.path_join(file), error_string(copy_err)]
+	return ""
 
 
 # The newest of `<prefix><n><suffix>` in `folder`, by n: purr's builds count up

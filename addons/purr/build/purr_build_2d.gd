@@ -95,7 +95,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 	var co := node as CollisionObject2D
 	b["layer"] = co.collision_layer
 	b["mask"] = co.collision_mask
-	if node.get("rewind") == true:   # null on a body without the property, which bool() can't take
+	if node.get("rewind") == true or node.get("Rewind") == true:   # null on a body without the property, which bool() can't take
 		b["rewind"] = true
 	b["sleep_speed"] = float(ProjectSettings.get_setting("physics/2d/sleep_threshold_linear", 2.0))
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null

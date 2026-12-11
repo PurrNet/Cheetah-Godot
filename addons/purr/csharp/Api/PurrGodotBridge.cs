@@ -87,6 +87,55 @@ namespace PurrNet.Simulation
             return runner.Call("request", kind, text ?? "", number).AsBool();
         }
 
+        internal static void SetTimeTravel(float seconds) => Runner()?.Call("set_time_travel", seconds);
+        internal static bool Pause() => Runner()?.Call("pause").AsBool() ?? false;
+        internal static bool Resume() => Runner()?.Call("resume").AsBool() ?? false;
+        internal static bool Step() => Runner()?.Call("step").AsBool() ?? false;
+        internal static bool ShowTick(int tick) => Runner()?.Call("show_tick", tick).AsBool() ?? false;
+        internal static bool ContinueFromHere() => Runner()?.Call("continue_from_here").AsBool() ?? false;
+        internal static byte[] Recording() => Runner()?.Call("recording").AsByteArray() ?? Array.Empty<byte>();
+        internal static bool SaveRecording(string path) => Runner()?.Call("save_recording", path ?? "").AsBool() ?? false;
+        internal static bool Replay(byte[] bytes) => bytes != null && (Runner()?.Call("replay", bytes).AsBool() ?? false);
+        internal static void EndReplay() => Runner()?.Call("end_replay");
+        internal static byte[] InspectPacket() => Runner()?.Call("inspect_packet").AsByteArray() ?? Array.Empty<byte>();
+
+        internal static TravelInfo Travel()
+        {
+            var runner = Runner();
+            if (runner == null) return default;
+            var d = runner.Call("travel").AsGodotDictionary();
+            if (d == null || d.Count == 0) return default;
+            int Int(string k) => d.TryGetValue(k, out var v) ? v.AsInt32() : 0;
+            bool Bool(string k) => d.TryGetValue(k, out var v) && v.AsBool();
+            string Str(string k) => d.TryGetValue(k, out var v) ? v.AsString() : "";
+            return new TravelInfo
+            {
+                State = Int("state"),
+                First = Int("first"),
+                Kept = Int("kept"),
+                Last = Int("last"),
+                Shown = Int("shown"),
+                TickRate = Int("tick_rate"),
+                Paused = Bool("paused"),
+                Replaying = Bool("replaying"),
+                Playing = Bool("playing"),
+                Checked = Int("checked"),
+                Differs = Int("differs"),
+                Unreadable = Int("unreadable"),
+                OtherBuild = Int("other_build"),
+                Background = Bool("background"),
+                Followed = Int("followed"),
+                Hash = Str("hash"),
+                Expected = Str("expected"),
+                Got = Str("got"),
+                Why = Str("why"),
+                Refused = Str("refused"),
+                FieldsReset = Int("fields_reset"),
+                EntitiesDropped = Int("entities_dropped"),
+                TasksDropped = Int("tasks_dropped"),
+            };
+        }
+
         internal static void SubmitCommand(string command, Entity? entity, object[] values)
         {
             var runner = Runner();
@@ -118,6 +167,7 @@ namespace PurrNet.Simulation
 
         static void Collect<T>(Node node, List<T> list)
         {
+            if (node == null) return;
             if (node is T match && (!(node is ISimulatedNode sim) || sim.Alive))
                 list.Add(match);
             int count = node.GetChildCount();
@@ -132,6 +182,8 @@ namespace PurrNet.Simulation
             public readonly List<MethodInfo> Views = new List<MethodInfo>();
             public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified)>> LocalHandlers
                 = new Dictionary<string, List<(MethodInfo, Type, bool)>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, FieldInfo> Fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+            public readonly Dictionary<string, PropertyInfo> Props = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
         }
 
         static readonly Dictionary<Type, NodeDispatchInfo> Cache = new Dictionary<Type, NodeDispatchInfo>();
@@ -160,8 +212,58 @@ namespace PurrNet.Simulation
                     }
                 }
             }
+            for (var cur = type; cur != null && cur != typeof(Node) && cur != typeof(object); cur = cur.BaseType)
+            {
+                const BindingFlags mflags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                foreach (var fi in cur.GetFields(mflags))
+                    if (!info.Fields.ContainsKey(fi.Name)) info.Fields[fi.Name] = fi;
+                foreach (var pi in cur.GetProperties(mflags))
+                    if (pi.CanWrite && pi.GetIndexParameters().Length == 0 && !info.Props.ContainsKey(pi.Name)) info.Props[pi.Name] = pi;
+            }
             Cache[type] = info;
             return info;
+        }
+
+        internal static void SetNodeField(Node node, string name, Variant value)
+        {
+            if (node == null || string.IsNullOrEmpty(name)) return;
+            var info = InfoFor(node.GetType());
+            if (info.Fields.TryGetValue(name, out var fi))
+            {
+                if (typeof(Resource).IsAssignableFrom(fi.FieldType)) return;
+                object converted = FromVariant(value, fi.FieldType);
+                if (converted == null ? !fi.FieldType.IsValueType : fi.FieldType.IsInstanceOfType(converted))
+                    fi.SetValue(node, converted);
+                return;
+            }
+            if (info.Props.TryGetValue(name, out var pi))
+            {
+                if (typeof(Resource).IsAssignableFrom(pi.PropertyType)) return;
+                object converted = FromVariant(value, pi.PropertyType);
+                if (converted == null ? !pi.PropertyType.IsValueType : pi.PropertyType.IsInstanceOfType(converted))
+                    pi.SetValue(node, converted);
+            }
+        }
+
+        internal static void SetNodeEntityField(Node node, string name, long birth, long lineage, GodotObject target)
+        {
+            if (node == null || string.IsNullOrEmpty(name)) return;
+            var info = InfoFor(node.GetType());
+            if (info.Fields.TryGetValue(name, out var fi))
+            {
+                if (fi.FieldType == typeof(Entity))
+                    fi.SetValue(node, new Entity(unchecked((ulong)birth), unchecked((ulong)lineage)));
+                else if (typeof(GodotObject).IsAssignableFrom(fi.FieldType))
+                    fi.SetValue(node, target != null && fi.FieldType.IsInstanceOfType(target) ? target : null);
+                return;
+            }
+            if (info.Props.TryGetValue(name, out var pi))
+            {
+                if (pi.PropertyType == typeof(Entity))
+                    pi.SetValue(node, new Entity(unchecked((ulong)birth), unchecked((ulong)lineage)));
+                else if (typeof(GodotObject).IsAssignableFrom(pi.PropertyType))
+                    pi.SetValue(node, target != null && pi.PropertyType.IsInstanceOfType(target) ? target : null);
+            }
         }
 
         internal static void DispatchNodeViews(Node node)
@@ -190,51 +292,61 @@ namespace PurrNet.Simulation
                         method.Invoke(node, new[] { HydrateEvent(eventType, fields) });
                 }
             }
-            foreach (var kv in EntitySubs)
-            {
-                if (!ReferenceEquals(kv.Key.Item1, node)) continue;
-                var et = kv.Key.Item2;
-                if (!string.Equals(et.Name, shortName, StringComparison.Ordinal)) continue;
-                bool wantVerified = kv.Key.Item3;
-                if (wantVerified && !verified) continue;
-                if (!wantVerified && !predicted) continue;
-                InvokeDelegates(kv.Value, et, fields);
-            }
+            InvokeSubscriptions(EntitySubs, node, shortName, fields, predicted, verified);
         }
 
         internal static void DispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
         {
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
+            InvokeGlobalSubscriptions(shortName, fields, predicted, verified);
+        }
+
+        static void InvokeSubscriptions(Dictionary<(Node, Type, bool), List<Delegate>> table, Node node, string shortName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
+        {
+            if (table.Count == 0) return;
+            List<(Type EventType, Delegate Handler)> matches = null;
+            foreach (var kv in table)
+            {
+                if (!ReferenceEquals(kv.Key.Item1, node)) continue;
+                var eventType = kv.Key.Item2;
+                if (!string.Equals(eventType.Name, shortName, StringComparison.Ordinal)) continue;
+                bool wantVerified = kv.Key.Item3;
+                if (wantVerified && !verified) continue;
+                if (!wantVerified && !predicted) continue;
+                if (matches == null) matches = new List<(Type, Delegate)>();
+                foreach (var d in kv.Value) matches.Add((eventType, d));
+            }
+            if (matches == null) return;
+            for (int i = 0; i < matches.Count; i++)
+                InvokeHandler(matches[i].Handler, matches[i].EventType, fields);
+        }
+
+        static void InvokeGlobalSubscriptions(string shortName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
+        {
+            if (GlobalSubs.Count == 0) return;
+            List<(Type EventType, Delegate Handler)> matches = null;
             foreach (var kv in GlobalSubs)
             {
-                var et = kv.Key.Item1;
-                if (!string.Equals(et.Name, shortName, StringComparison.Ordinal)) continue;
+                var eventType = kv.Key.Item1;
+                if (!string.Equals(eventType.Name, shortName, StringComparison.Ordinal)) continue;
                 bool wantVerified = kv.Key.Item2;
                 if (wantVerified && !verified) continue;
                 if (!wantVerified && !predicted) continue;
-                InvokeDelegates(kv.Value, et, fields);
+                if (matches == null) matches = new List<(Type, Delegate)>();
+                foreach (var d in kv.Value) matches.Add((eventType, d));
             }
+            if (matches == null) return;
+            for (int i = 0; i < matches.Count; i++)
+                InvokeHandler(matches[i].Handler, matches[i].EventType, fields);
         }
 
-        static void InvokeDelegates(List<Delegate> handlers, Type eventType, Godot.Collections.Dictionary fields)
+        static void InvokeHandler(Delegate handler, Type eventType, Godot.Collections.Dictionary fields)
         {
-            if (handlers == null || handlers.Count == 0) return;
-            var snapshot = handlers.ToArray();
-            object hydrated = null;
-            for (int i = 0; i < snapshot.Length; i++)
-            {
-                var d = snapshot[i];
-                if (d == null) continue;
-                var ps = d.Method.GetParameters();
-                if (ps.Length == 0)
-                    d.DynamicInvoke();
-                else
-                {
-                    hydrated ??= HydrateEvent(eventType, fields);
-                    d.DynamicInvoke(hydrated);
-                }
-            }
+            if (handler is Action action)
+                action();
+            else
+                handler.DynamicInvoke(HydrateEvent(eventType, fields));
         }
 
         internal static void DispatchShownOnce(Node node, int line, Godot.Collections.Array args)
@@ -265,13 +377,59 @@ namespace PurrNet.Simulation
         {
             if (target == typeof(int)) return v.AsInt32();
             if (target == typeof(long)) return v.AsInt64();
+            if (target == typeof(ulong)) return unchecked((ulong)v.AsInt64());
             if (target == typeof(float)) return v.AsSingle();
+            if (target == typeof(double)) return (double)v.AsSingle();
             if (target == typeof(bool)) return v.AsBool();
             if (target == typeof(string)) return v.AsString();
             if (target == typeof(Vector2)) return v.AsVector2();
             if (target == typeof(Vector3)) return v.AsVector3();
+            if (target == typeof(Quaternion)) return v.As<Quaternion>();
+            if (target == typeof(Color)) return v.As<Color>();
             if (target == typeof(PlayerID)) return new PlayerID(unchecked((ulong)v.AsInt64()));
-            if (typeof(GodotObject).IsAssignableFrom(target)) return v.AsGodotObject();
+            if (target.IsEnum) return Enum.ToObject(target, v.AsInt32());
+            if (target.IsArray && v.Obj is Godot.Collections.Array srcArr)
+            {
+                var elemType = target.GetElementType();
+                var arr = Array.CreateInstance(elemType, srcArr.Count);
+                for (int i = 0; i < srcArr.Count; i++)
+                    arr.SetValue(FromVariant(srcArr[i], elemType), i);
+                return arr;
+            }
+            if (target.IsGenericType)
+            {
+                var gen = target.GetGenericTypeDefinition();
+                if (gen == typeof(List<>) && v.Obj is Godot.Collections.Array srcList)
+                {
+                    var elemType = target.GetGenericArguments()[0];
+                    var list = (System.Collections.IList)Activator.CreateInstance(target);
+                    for (int i = 0; i < srcList.Count; i++)
+                        list.Add(FromVariant(srcList[i], elemType));
+                    return list;
+                }
+                if (gen == typeof(HashSet<>) && v.Obj is Godot.Collections.Array srcSet)
+                {
+                    var elemType = target.GetGenericArguments()[0];
+                    var set = Activator.CreateInstance(target);
+                    var add = target.GetMethod("Add");
+                    for (int i = 0; i < srcSet.Count; i++)
+                        add?.Invoke(set, new[] { FromVariant(srcSet[i], elemType) });
+                    return set;
+                }
+                if (gen == typeof(Dictionary<,>) && v.Obj is Godot.Collections.Dictionary srcDict)
+                {
+                    var args = target.GetGenericArguments();
+                    var dict = (System.Collections.IDictionary)Activator.CreateInstance(target);
+                    foreach (var kv in srcDict)
+                        dict[FromVariant(kv.Key, args[0])] = FromVariant(kv.Value, args[1]);
+                    return dict;
+                }
+            }
+            if (typeof(GodotObject).IsAssignableFrom(target))
+            {
+                var o = v.AsGodotObject();
+                return o != null && target.IsInstanceOfType(o) ? o : null;
+            }
             return v.Obj;
         }
 
@@ -288,6 +446,20 @@ namespace PurrNet.Simulation
             if (v is Quaternion q) return q;
             if (v is Color c) return c;
             if (v is PlayerID p) return unchecked((long)p.Id);
+            if (v is Entity e)
+            {
+                var ed = new Godot.Collections.Dictionary();
+                ed["birth"] = unchecked((long)e.birth);
+                ed["lineage"] = unchecked((long)e.lineage);
+                return ed;
+            }
+            if (v is ISimulatedNode sn)
+            {
+                var ed = new Godot.Collections.Dictionary();
+                ed["birth"] = unchecked((long)sn.Entity.birth);
+                ed["lineage"] = unchecked((long)sn.Entity.lineage);
+                return ed;
+            }
             if (v is GodotObject o) return o;
             return v?.ToString() ?? "";
         }
@@ -301,6 +473,7 @@ namespace PurrNet.Simulation
             var key = (typeof(T), verified);
             if (!GlobalSubs.TryGetValue(key, out var list)) GlobalSubs[key] = list = new List<Delegate>();
             list.Add(handler);
+            Runner()?.Call("want_event", typeof(T).FullName ?? typeof(T).Name);
         }
 
         internal static void UnsubscribeGlobal<T>(Delegate handler, bool verified) where T : struct, IEvent
@@ -315,6 +488,7 @@ namespace PurrNet.Simulation
             var key = (node, typeof(T), verified);
             if (!EntitySubs.TryGetValue(key, out var list)) EntitySubs[key] = list = new List<Delegate>();
             list.Add(handler);
+            Runner()?.Call("want_event", typeof(T).FullName ?? typeof(T).Name);
         }
 
         internal static void UnsubscribeEntity<T>(Node node, Delegate handler, bool verified) where T : struct, IEvent

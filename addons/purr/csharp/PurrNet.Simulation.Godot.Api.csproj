@@ -10,9 +10,13 @@
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GodotSharpVersion Condition="'$(GodotSharpVersion)' == ''">4.4.0</GodotSharpVersion>
+    <GodotProjectDir Condition="'$(GodotProjectDir)' == ''">$(MSBuildProjectDirectory)</GodotProjectDir>
   </PropertyGroup>
   <ItemGroup>
+    <CompilerVisibleProperty Include="GodotProjectDir" />
+    <CompilerVisibleProperty Include="GodotProjectDirBase64" />
     <PackageReference Include="GodotSharp" Version="$(GodotSharpVersion)" />
+    <PackageReference Include="Godot.SourceGenerators" Version="$(GodotSharpVersion)" PrivateAssets="all" />
     <Compile Include="Api/**/*.cs" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 ## A RigidBody2D the match simulates (Box2D's dynamic body, the same on every machine): SimulatedIdentity's rules,
 ## with `linear_velocity`, `angular_velocity`, `apply_impulse`, `apply_force` and the like in simulated code, and the
 ## node's CollisionShape2D and CollisionPolygon2D children as the body's shapes. Godot's own physics never moves it:
-## the runner does. notes/godot/physics2d.md.
+## the runner does. See addons/purr/docs/getting-started.md.
 class_name SimulatedRigidBody2D
 extends RigidBody2D
 

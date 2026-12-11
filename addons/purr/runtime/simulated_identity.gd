@@ -3,7 +3,7 @@
 ## declared at the top of `_ready` (`Simulated.on(tick, _move)`, `Simulated.on(damaged, _hurt)`,
 ## `Simulated.command(fn).with_sender()` / `.with_ownership()`) run the same on every machine. While the game runs,
 ## PurrRunner sets each node's place and fields from the match every frame; `_process`, `Simulated.local`,
-## `Simulated.verified`, and `Simulated.view` run on this machine. notes/godot/gdscript.md.
+## `Simulated.verified`, and `Simulated.view` run on this machine. See addons/purr/docs/getting-started.md.
 class_name SimulatedIdentity
 extends Node3D
 

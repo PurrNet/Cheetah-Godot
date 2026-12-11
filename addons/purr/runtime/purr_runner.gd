@@ -80,6 +80,7 @@ const PROJECT_NAME_SETTING := "purrnet/project/name"
 ## Project Settings > Purr > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
 ## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
 const DESYNC_CHECK_SETTING := "purr/debug/desync_check"
+const TIME_TRAVEL_SETTING := "purr/debug/time_travel_seconds"
 
 
 ## The linked project's public key, "" when none is linked (PurrLay's anonymous test relay then)
@@ -90,18 +91,27 @@ static func project_key() -> String:
 func _ready() -> void:
 	if Engine.is_editor_hint():
 		return
-	if not ClassDB.class_exists("PurrSimulation"):
-		_fail("Purr: the Purr extension isn't loaded, so the game can't run: res://addons/purr/purr.gdextension names its library for this system (bin/purr_godot.<system>), and it isn't there or didn't load. Build it (cmake --build --preset release --target purr_godot_addon in PurrFramework-Core) or copy the addon again, then restart the editor.")
-		return
-	Match._reset()
-	simulation = ClassDB.instantiate("PurrSimulation")
+	if OS.has_feature("web"):
+		Match._reset()
+		simulation = PurrWebSimulation.new()
+	else:
+		if not ClassDB.class_exists("PurrSimulation"):
+			_fail("Purr: the Purr extension isn't loaded, so the game can't run: res://addons/purr/purr.gdextension names its library for this system (bin/purr_godot.<system>), and it isn't there or didn't load. Build it (cmake --build --preset release --target purr_godot_addon in PurrFramework-Core) or copy the addon again, then restart the editor.")
+			return
+		Match._reset()
+		simulation = ClassDB.instantiate("PurrSimulation")
 	var folder := game_folder()
 	if not simulation.open(folder, arguments, tick_rate, project_key()):
 		_fail(simulation.last_error())
 		_drain_log()
 		return
-	schema = PurrSchema.parse(simulation.schema())
-	if schema == null:
+	var schema_text: String = simulation.schema()
+	if schema_text != "":
+		schema = PurrSchema.parse(schema_text)
+		if schema == null:
+			_fail("Purr: the game's schema isn't JSON this addon reads: build the game again with the purr this addon came with.")
+			return
+	elif not OS.has_feature("web"):
 		_fail("Purr: the game's schema isn't JSON this addon reads: build the game again with the purr this addon came with.")
 		return
 	_folder = folder
@@ -115,6 +125,9 @@ func _ready() -> void:
 		_monitors.add()
 	if OS.is_debug_build() and bool(ProjectSettings.get_setting(DESYNC_CHECK_SETTING, false)):
 		simulation.desync_check(true)
+	var keep_s := float(ProjectSettings.get_setting(TIME_TRAVEL_SETTING, 0.0))
+	if keep_s > 0.0:
+		simulation.travel_keep(keep_s)
 	_supply()
 
 
@@ -164,10 +177,17 @@ func game_folder() -> String:
 	if at >= 0 and at + 1 < args.size():
 		return args[at + 1]
 	if not OS.has_feature("editor"):
+		if OS.has_feature("android") or OS.has_feature("ios") or OS.has_feature("web"):
+			return "res://.purr-export"
 		var beside := OS.get_executable_path().get_base_dir()
 		if OS.get_name() == "macOS":
 			beside = beside.get_base_dir().path_join("Frameworks")   # a .app's Contents/Frameworks
-		return beside.path_join("purr")   # PurrExport.TARGET: that class is the editor's, and isn't in an export
+		var target := beside.path_join("purr")   # PurrExport.TARGET: that class is the editor's, and isn't in an export
+		if DirAccess.dir_exists_absolute(target):
+			return target
+		if DirAccess.dir_exists_absolute("res://.purr-export") or FileAccess.file_exists("res://.purr-export/godot.json"):
+			return "res://.purr-export"
+		return target
 	return ProjectSettings.globalize_path(DEFAULT_FOLDER)
 
 
@@ -191,6 +211,8 @@ var _leaving_by_entity := {}
 ## Compiled view lambdas from godot.json (`Simulated.view` / `Simulated.view_verified`)
 var _views_meta := {}
 var _views_script: GDScript
+## Extra event names from godot.json (e.g. C# [On<T>, Local] events) that view_want should deliver
+var _extra_events: Array = []
 ## Simulated scripts by class name (for syncing static simulated vars from `<Class>Statics` singletons)
 var _class_scripts := {}
 ## Per-slot tables indexed by C's compact entity slot (O(1) per changed row, zero string keys per frame)
@@ -246,6 +268,7 @@ func _find_nodes(folder: String) -> void:
 	_node_components.clear()
 	_views_meta.clear()
 	_views_script = null
+	_extra_events = data.get("events", [])
 	for n in data.get("nodes", []):
 		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
 		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
@@ -373,6 +396,14 @@ func _add_script_chain(script: Script) -> void:
 		s = s.get_base_script()
 
 
+func want_event(event_name: String) -> void:
+	if event_name == "":
+		return
+	if not _extra_events.has(event_name):
+		_extra_events.append(event_name)
+	_sync_view_want()
+
+
 func _sync_view_want() -> void:
 	if simulation == null or not simulation.is_running():
 		return
@@ -386,12 +417,23 @@ func _sync_view_want() -> void:
 		if not wanted_seen.has(vname):
 			wanted_seen[vname] = true
 			wanted.append(vname)
+	for ename in _extra_events:
+		var es := str(ename)
+		if es != "" and not wanted_seen.has(es):
+			wanted_seen[es] = true
+			wanted.append(es)
 	if schema != null:
 		for t in schema.types:
 			var tname: String = t.get("name", "")
-			if tname.begins_with(VIEWS) and not wanted_seen.has(tname):
+			if (tname.begins_with(VIEWS) or tname.begins_with("PurrShown_") or tname.begins_with("PurrShownVerified_")) and not wanted_seen.has(tname):
 				wanted_seen[tname] = true
 				wanted.append(tname)
+			else:
+				for ename in _extra_events:
+					var es := str(ename)
+					if es != "" and (tname == es or tname.ends_with("." + es)) and not wanted_seen.has(tname):
+						wanted_seen[tname] = true
+						wanted.append(tname)
 	var watched := PackedStringArray()
 	for c: String in _watched_set:
 		watched.append(c)
@@ -697,6 +739,16 @@ func _apply_step(step: Array) -> void:
 							_nested_local[at] = [s, local, up]
 						else:
 							(raw as Node3D).global_transform = local
+			elif s < _slot_node.size() and _slot_is_2d[s] != 0:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					var n2 := raw as Node2D
+					var q := Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6])
+					var ang := 2.0 * atan2(q.z, q.w)
+					var sx := vals[j + 7]
+					var sy := vals[j + 8]
+					var scale := Vector2(sx if sx != 0.0 else 1.0, sy if sy != 0.0 else 1.0)
+					n2.global_transform = Transform2D(ang, scale, 0.0, Vector2(vals[j], vals[j + 1]))
 			j += 10
 
 	if any_moved:
@@ -905,12 +957,15 @@ func _raise_step(events: Array) -> void:
 		if WORLD_SIGNALS.has(ename):
 			if birth == 0 and lineage == 0:
 				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], [int(fields.get("player", 0))], predicted, verified)
+				_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
-		if birth == 0 and lineage == 0 and ename.begins_with(SIGNALS):
-			var world_sig: String = ename.substr(SIGNALS.length())
-			for bus in get_tree().root.get_children():
-				if bus is SimulatedEvents and bus.has_signal(world_sig):
-					_emit_heard(bus, world_sig, _signal_args_dict(fields), predicted, verified)
+		if birth == 0 and lineage == 0:
+			if ename.begins_with(SIGNALS):
+				var world_sig: String = ename.substr(SIGNALS.length())
+				for bus in get_tree().root.get_children():
+					if bus is SimulatedEvents and bus.has_signal(world_sig):
+						_emit_heard(bus, world_sig, _signal_args_dict(fields), predicted, verified)
+			_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
 		var heard = null
 		if target_slot >= 0:
@@ -941,6 +996,13 @@ func _raise_step(events: Array) -> void:
 		_emit_heard(node, sig, args, predicted, verified)
 
 
+func _dispatch_csharp_global(ename: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
+	for raw in _slot_node:
+		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchGlobalEvent"):
+			raw.call(&"_PurrDispatchGlobalEvent", ename, fields, predicted, verified)
+			return
+
+
 func _run_view(ename: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
 	if _views_script == null or not _views_meta.has(ename):
 		return
@@ -962,7 +1024,7 @@ func _run_view(ename: String, fields: Dictionary, predicted: bool, verified: boo
 
 
 func _convert_val(v):
-	if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
+	if typeof(v) == TYPE_DICTIONARY and v.size() == 2 and v.has("birth") and v.has("lineage"):
 		return _node_of(v)
 	if v is Array:
 		var out := []
@@ -970,6 +1032,11 @@ func _convert_val(v):
 		for idx in v.size():
 			out[idx] = _convert_val(v[idx])
 		return out
+	if v is Dictionary:
+		var out_d := {}
+		for k in v:
+			out_d[_convert_val(k)] = _convert_val(v[k])
+		return out_d
 	return v
 
 
@@ -1007,16 +1074,20 @@ var _chains := {}   # a script: the class names of it and its ancestors
 func _chain_of(node: Node, cls: String) -> Array:
 	var script := node.get_script() as Script
 	if script == null:
-		return [cls]
+		return [cls] if cls != "" else []
 	if not _chains.has(script):
 		var names := []
 		var s := script
 		while s:
 			var name := s.get_global_name()
 			var cname := name if name != "" else s.resource_path.get_file().get_basename().to_pascal_case()
-			names.append(cname)
-			_class_scripts[cname] = s
+			if cname != "" and not (cname in names):
+				names.append(cname)
+			if cname != "":
+				_class_scripts[cname] = s
 			s = s.get_base_script()
+		if cls != "" and not (cls in names):
+			names.insert(0, cls)
 		_chains[script] = names
 	return _chains[script]
 
@@ -1034,6 +1105,12 @@ func _object_props_of(script: Script) -> Dictionary:
 
 
 func _write_field(node: Node, fname: StringName, v) -> void:
+	if node.has_method(&"_PurrSetField"):
+		if typeof(v) == TYPE_DICTIONARY and v.size() == 2 and v.has("birth") and v.has("lineage"):
+			node.call(&"_PurrSetEntityField", String(fname), int(v.birth), int(v.lineage), _node_of(v))
+		else:
+			node.call(&"_PurrSetField", String(fname), _convert_val(v))
+		return
 	var objects := _object_props_of(node.get_script())
 	if objects.has(fname):
 		if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
@@ -1044,6 +1121,11 @@ func _write_field(node: Node, fname: StringName, v) -> void:
 		if cur is Array:
 			cur.assign(_convert_val(v))
 			return
+	if v is Dictionary:
+		var cur_d = node.get(fname)
+		if cur_d is Dictionary:
+			cur_d.assign(_convert_val(v))
+			return
 	node.set(fname, v)
 
 
@@ -1052,6 +1134,11 @@ func _write_script_static(script: Script, fname: StringName, v) -> void:
 		var cur = script.get(fname)
 		if cur is Array:
 			cur.assign(_convert_val(v))
+			return
+	if v is Dictionary:
+		var cur_d = script.get(fname)
+		if cur_d is Dictionary:
+			cur_d.assign(_convert_val(v))
 			return
 	script.set(fname, _convert_val(v))
 
@@ -1139,6 +1226,13 @@ func _process(delta: float) -> void:
 			host_gone.emit(room)
 	if simulation == null or not simulation.is_running():
 		return
+	# On Web, WASM compiles asynchronously after open(); parse the schema once Purr.exports() becomes ready
+	if schema == null:
+		var late_schema: String = simulation.schema()
+		if late_schema != "":
+			schema = PurrSchema.parse(late_schema)
+			if schema != null:
+				_sync_view_want()
 	# An autoload is ready before the main scene is there: find nodes and configure view_want before the first frame
 	if _folder != "" and (get_tree().current_scene != null or get_parent() != get_tree().root):
 		_find_nodes(_folder)
@@ -1284,6 +1378,75 @@ func request(kind: Request, text := "", number := 0) -> bool:
 		push_error(simulation.last_error() if simulation else "Purr: the game isn't running")
 		return false
 	return true
+
+
+## Keeps the worlds of the last `seconds` of ticks for time travel and recording (0 turns it off).
+func set_time_travel(seconds: float) -> void:
+	if simulation != null:
+		simulation.travel_keep(seconds)
+
+
+## Pauses the match (or active recording) to inspect or scrub ticks.
+func pause() -> bool:
+	return simulation != null and simulation.pause(true)
+
+
+## Resumes the match from its latest tick (or resumes playback of an active recording).
+func resume() -> bool:
+	return simulation != null and simulation.pause(false)
+
+
+## While paused, advances one tick (or shows the next kept/recorded tick).
+func step() -> bool:
+	return simulation != null and simulation.step_tick()
+
+
+## While paused or replaying, shows the world after `tick` ticks.
+func show_tick(tick: int) -> bool:
+	return simulation != null and simulation.show_tick(tick)
+
+
+## While paused on an earlier tick, rewinds the match to that tick and continues from there.
+func continue_from_here() -> bool:
+	return simulation != null and simulation.continue_from_here()
+
+
+## Returns the match recording bytes (`.purrrec` format), or empty when nothing is recorded.
+func recording() -> PackedByteArray:
+	return simulation.recording() if simulation != null else PackedByteArray()
+
+
+## Saves the match recording to `path` (e.g. `user://match.purrrec`).
+func save_recording(path: String) -> bool:
+	var bytes := recording()
+	if bytes.is_empty():
+		return false
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_buffer(bytes)
+	return true
+
+
+## Replays a `.purrrec` recording from its first tick, paused.
+func replay(bytes: PackedByteArray) -> bool:
+	return simulation != null and simulation.replay(bytes)
+
+
+## Ends replay mode and returns to the match.
+func end_replay() -> void:
+	if simulation != null:
+		simulation.replay_end()
+
+
+## Current time-travel state: `{ state, first, kept, last, shown, tick_rate, paused, replaying, playing, hash, ... }`.
+func travel() -> Dictionary:
+	return simulation.travel_status() if simulation != null else {}
+
+
+## Full unblended inspect snapshot packet of the currently shown tick (for debuggers/inspectors).
+func inspect_packet() -> PackedByteArray:
+	return simulation.inspect_packet() if simulation != null else PackedByteArray()
 
 
 func _drain_log() -> void:
