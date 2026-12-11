@@ -12,6 +12,8 @@ const SOURCE := "res://.godot/purr/src"
 const GAME := "game.purr"
 ## Project Settings > Purr > Host Migration: a player takes the match over when its host leaves
 const HOST_MIGRATION := "purr/host_migration"
+## Project Settings > Purr > Max Players: how many players a match holds (4 by default)
+const MAX_PLAYERS := "purr/max_players"
 ## Project Settings > Purr > Max Rewind: historical collider query window in seconds (0 disables history)
 const MAX_REWIND := "purr/max_rewind"
 
@@ -78,9 +80,20 @@ func run(full: bool, release := false, server := "") -> bool:
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s (from a release of the PurrNet Framework, or a build of PurrFramework-Core), or put it on the PATH, or set the PURR environment variable." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
 		return false
-	var lower := lower_project()
-	if lower == null:
-		return false
+	var lower: PurrLower = null
+	var cs_scripts := PurrBuildCSharp.find_scripts("res://")
+	var gd_scripts := []
+	_find_scripts("res://", gd_scripts)
+	if not cs_scripts.is_empty() and gd_scripts.is_empty():
+		var cs_build := PurrBuildCSharp.new()
+		if not cs_build.lower(purr_path, RELEASE_OUT if release else OUT, SOURCE):
+			diagnostics.append_array(cs_build.diagnostics)
+			output = cs_build.output
+			return false
+	else:
+		lower = lower_project()
+		if lower == null:
+			return false
 	var src := ProjectSettings.globalize_path(SOURCE)
 	var out := ProjectSettings.globalize_path(RELEASE_OUT if release else OUT)
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
@@ -122,6 +135,7 @@ func lower_project() -> PurrLower:
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
+	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, 4)), 1)
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts()
 	lower.lower(scripts, scene, actions, title)
@@ -144,7 +158,7 @@ func lower_project() -> PurrLower:
 	elif FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
-		"nodes": lower.nodes, "scenes": lower.scenes}, "  "))
+		"nodes": lower.nodes, "scenes": lower.scenes, "components": lower.components, "views": lower.views}, "  "))
 	return lower
 
 
@@ -187,7 +201,7 @@ func _errors() -> int:
 	return n
 
 
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
+const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedComponent|SimulatedSystem|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 
 const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
@@ -261,7 +275,28 @@ func _gd_files(dir: String, out: Array) -> void:
 static func is_simulated(script: Script) -> bool:
 	var s := script
 	while s:
-		if s.get_global_name() in PurrLower.BASES:
+		var g := s.get_global_name()
+		if g in PurrLower.BASES or g == "SimulatedSystem":
+			return s != script
+		s = s.get_base_script()
+	return false
+
+
+## Whether a script extends `SimulatedComponent` (directly or transitively)
+static func is_component_script(script: Script) -> bool:
+	var s := script
+	while s:
+		if s.get_global_name() == "SimulatedComponent":
+			return s != script
+		s = s.get_base_script()
+	return false
+
+
+## Whether a script extends `SimulatedSystem` (directly or transitively)
+static func is_system_script(script: Script) -> bool:
+	var s := script
+	while s:
+		if s.get_global_name() == "SimulatedSystem":
 			return s != script
 		s = s.get_base_script()
 	return false
@@ -269,8 +304,37 @@ static func is_simulated(script: Script) -> bool:
 
 static func _simulated_paths(scripts: Array) -> Dictionary:
 	var simulated := {}
+	var names := {}
+	var comp_re := RegEx.create_from_string("(?m)^extends\\s+SimulatedComponent\\b")
+	var sys_re := RegEx.create_from_string("(?m)^extends\\s+SimulatedSystem\\b")
+	var ext_re := RegEx.create_from_string(EXTENDS)
+	var cls_re := RegEx.create_from_string(CLASS_NAME)
 	for s in scripts:
-		simulated[s.path] = true
+		var text: String = s.get("text", "")
+		if comp_re.search(text):
+			simulated[s.path] = "component"
+		elif sys_re.search(text):
+			simulated[s.path] = "system"
+		else:
+			simulated[s.path] = true
+		var m := cls_re.search(text)
+		if m:
+			names[m.get_string(1)] = s.path
+	# Propagate `component` kind through subclass chains (`extends Health` where `Health extends SimulatedComponent`)
+	var changed := true
+	while changed:
+		changed = false
+		for s in scripts:
+			if typeof(simulated.get(s.path)) != TYPE_BOOL:
+				continue
+			var m := ext_re.search(s.get("text", ""))
+			if m == null:
+				continue
+			var parent := m.get_string(1)
+			var ppath: String = parent.trim_prefix("\"").trim_suffix("\"") if parent.begins_with("\"") else names.get(parent, "")
+			if typeof(simulated.get(ppath)) == TYPE_STRING and simulated.get(ppath) == "component":
+				simulated[s.path] = "component"
+				changed = true
 	return simulated
 
 
@@ -332,13 +396,23 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 ## What the match has of a node: {path, class ("" for scenery), fields, position, rotation, scale (in the world), body
 ## ({} for none: {type, mass, ..., locks, shapes})}; {} for a node the match hasn't
 static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
+	var own_script := node.get_script() as Script
+	if own_script:
+		var kind = simulated.get(own_script.resource_path)
+		if (typeof(kind) == TYPE_STRING and (kind == "component" or kind == "system")) or is_component_script(own_script) or is_system_script(own_script):
+			return {}
 	if node is Node2D:
-		return PurrBuild2D.describe(root, node as Node2D, simulated)
+		var d2 := PurrBuild2D.describe(root, node as Node2D, simulated)
+		if not d2.is_empty() and not d2.has("joint"):
+			var comps2 := _child_components(root, node, simulated)
+			if not comps2.is_empty():
+				d2["components"] = comps2
+		return d2
 	if not (node is Node3D):
 		return {}
 	if node is Joint3D:
 		return _joint(root, node as Joint3D)
-	var script := node.get_script() as Script
+	var script := own_script
 	var cls := ""
 	var fields := {}
 	if script and simulated.has(script.resource_path):
@@ -349,7 +423,8 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 		if cls == "":
 			cls = PurrGDParser._pascal(script.resource_path.get_file().get_basename())
 	var body := _body(node)
-	if cls == "" and body.get("type", "") in ["", "Area"]:
+	var comps := _child_components(root, node, simulated)
+	if cls == "" and comps.is_empty() and body.get("type", "") in ["", "Area"]:
 		return {}
 	var t := _world_of(root, node as Node3D)
 	# A simulated node under another, itself not a body: its entity is the other's child, and moves with it (under a
@@ -359,14 +434,38 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 		var up := node.get_parent()
 		while up != null:
 			var s := up.get_script() as Script
-			if up is Node3D and s and simulated.has(s.resource_path):
+			if up is Node3D and s and typeof(simulated.get(s.resource_path)) == TYPE_BOOL and simulated.get(s.resource_path):
 				parent = str(root.get_path_to(up))
 				break
 			if up == root:
 				break
 			up = up.get_parent()
-	return {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "parent": parent, "position": t.origin,
+	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "parent": parent, "position": t.origin,
 		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body}
+	if not comps.is_empty():
+		d["components"] = comps
+	return d
+
+
+# Direct child nodes whose script extends `SimulatedComponent`: attached to the parent entity, never entities of their own
+static func _child_components(root: Node, node: Node, simulated: Dictionary) -> Array:
+	var comps := []
+	for child in node.get_children():
+		var cscript := child.get_script() as Script
+		if cscript == null:
+			continue
+		var ckind = simulated.get(cscript.resource_path)
+		if not ((typeof(ckind) == TYPE_STRING and ckind == "component") or is_component_script(cscript)):
+			continue
+		var cfields := {}
+		for p in cscript.get_script_property_list():
+			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
+				cfields[p.name] = child.get(p.name)
+		var ccls := cscript.get_global_name()
+		if ccls == "":
+			ccls = PurrGDParser._pascal(cscript.resource_path.get_file().get_basename())
+		comps.append({"class": ccls, "path": str(root.get_path_to(child)), "fields": cfields})
+	return comps
 
 
 ## A Joint3D as the match has it: {path, joint: {kind, a, b (paths from the root, "" for the world), position, rotation
@@ -514,11 +613,35 @@ static func _body(node: Node) -> Dictionary:
 	return b
 
 
+# Reads `res://.godot/purr/src/game.purr.map` (emitted by purr-cs --line-map) so C# Purr diagnostics map back to .cs lines.
+static func _load_line_map() -> Dictionary:
+	var path := SOURCE.path_join(GAME + ".map")
+	if not FileAccess.file_exists(path):
+		return {}
+	var root := ProjectSettings.globalize_path("res://").replace("\\", "/")
+	if not root.ends_with("/"):
+		root += "/"
+	var map := {}
+	for raw in FileAccess.get_file_as_string(path).split("\n", false):
+		var parts := raw.split("\t")
+		if parts.size() < 4:
+			continue
+		var pline := int(parts[0])
+		var f := parts[1].replace("\\", "/")
+		if f == "":
+			continue
+		if f.begins_with(root):
+			f = "res://" + f.substr(root.length())
+		map[pline] = {"file": f, "line": int(parts[2]), "col": int(parts[3])}
+	return map
+
+
 # purr's diagnostics: `<file>:<line>:<col>: error: <message>`, its excerpt, `= note:` lines. One in the Purr the
 # lowering wrote is said at the script line it came from.
 func _read(text: String, lower: PurrLower) -> void:
 	var re := RegEx.create_from_string("^(.+?):(\\d+):(\\d+): (error|warning|info): (.*)$")
 	var note := RegEx.create_from_string("^\\s+= note: (.*)$")
+	var file_map := _load_line_map() if lower == null else {}
 	var last := {}
 	for raw in text.split("\n"):
 		var line := raw.strip_edges(false, true)
@@ -530,15 +653,20 @@ func _read(text: String, lower: PurrLower) -> void:
 			var d := {"file": file, "line": at, "col": col, "severity": "warning" if m.get_string(4) != "error" else "error",
 				"code": "", "message": m.get_string(5), "notes": []}
 			if file.replace("\\", "/").ends_with("/" + GAME) or file == GAME:
-				var from: Dictionary = lower.lines[at - 1] if at >= 1 and at <= lower.lines.size() else {}
+				var from: Dictionary = {}
+				if lower != null and at >= 1 and at <= lower.lines.size():
+					from = lower.lines[at - 1]
+				elif lower == null and file_map.has(at):
+					from = file_map[at]
 				if from.get("file", "") != "":
 					d.file = from.file
 					d.line = from.line
-					d.col = 1
+					d.col = int(from.get("col", 1))
 					d.notes.append("in the Purr this line became (res://.godot/purr/src/game.purr:%d:%d)" % [at, col])
 				else:
 					d.file = SOURCE.path_join(GAME)
-					d.notes.append("in what the build wrote for the main scene or the InputMap: build again after a change there, and if it stays, it's the addon's to fix")
+					if lower != null:
+						d.notes.append("in what the build wrote for the main scene or the InputMap: build again after a change there, and if it stays, it's the addon's to fix")
 			diagnostics.append(d)
 			last = d
 			continue

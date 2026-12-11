@@ -9,6 +9,8 @@ const SECONDS := 0.25   # how often the numbers go to the editor while it record
 ## Debugger > Monitors: what a tick took and its systems, while the profiler records (0 when it doesn't)
 const TICK_MONITOR := "Purr/Tick (ms)"
 const SYSTEMS_MONITOR := "Purr/Systems (ms)"
+## ...and the milliseconds a second spent running ticks again after a correction (a client's rollbacks)
+const AGAIN_MONITOR := "Purr/Run again (ms a second)"
 
 
 ## The measurement as a Dictionary, or {} for none or bytes that aren't one: ticks, systems_ms, after_ms (structural
@@ -41,6 +43,9 @@ static func read(bytes: PackedByteArray) -> Dictionary:
 			at += 2 + n
 			rows.append(row)
 		out["systems" if part == 0 else "views"] = rows
+	# The ticks among them run again after a correction (a client's rollback), and what they took
+	out.ticks_again = bytes.decode_u32(at) if at + 12 <= bytes.size() else 0
+	out.again_ms = bytes.decode_double(at + 4) if at + 12 <= bytes.size() else 0.0
 	return out
 
 
@@ -86,7 +91,8 @@ class Monitors extends RefCounted:
 	func add() -> void:
 		var bytes := Performance.MONITOR_TYPE_MEMORY
 		var quantity := Performance.MONITOR_TYPE_QUANTITY
-		for entry in [[TICK_MONITOR, quantity], [SYSTEMS_MONITOR, quantity], ["Purr/Ticks ahead", quantity],
+		for entry in [[TICK_MONITOR, quantity], [SYSTEMS_MONITOR, quantity], [AGAIN_MONITOR, quantity],
+				["Purr/Ticks ahead", quantity],
 				["Purr/Ping (ms)", quantity], ["Purr/Resyncs", quantity], ["Purr/Repairs", quantity],
 				["Purr/Sent a second", bytes], ["Purr/Received a second", bytes]]:
 			var id: String = entry[0]
@@ -127,6 +133,8 @@ class Monitors extends RefCounted:
 		_values = {
 			TICK_MONITOR: tick_ms,
 			SYSTEMS_MONITOR: systems_ms,
+			AGAIN_MONITOR: max(float(read.get("again_ms", 0.0)) - float(_last.get("again_ms", 0.0)), 0.0) / seconds
+				if seconds > 0.0 else 0.0,
 			"Purr/Ticks ahead": int(status.get("predicted_tick", 0)) - int(status.get("verified_tick", 0)),
 			"Purr/Ping (ms)": int(status.get("ping_ms", 0)),
 			"Purr/Resyncs": int(status.get("resyncs", 0)),

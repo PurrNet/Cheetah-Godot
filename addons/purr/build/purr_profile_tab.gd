@@ -116,6 +116,10 @@ func _show() -> void:
 	var after := float(last.after_ms) - float(base.get("after_ms", 0.0))
 	_summary.text = "%d ticks: %.3f ms a tick, %.3f in its systems and %.3f after them (adds, removes, handlers, tasks). Systems that ran at once add up to more than the tick." % [
 		ticks, (systems + after) / max(ticks, 1), systems / max(ticks, 1), after / max(ticks, 1)]
+	var again := int(last.get("ticks_again", 0)) - int(base.get("ticks_again", 0))
+	if again > 0:   # a client's rollbacks: ticks run again after a correction, among the ticks above
+		var again_ms := float(last.get("again_ms", 0.0)) - float(base.get("again_ms", 0.0))
+		_summary.text += " %d of them ran again after a correction: %.3f ms, %.3f a tick." % [again, again_ms, again_ms / again]
 	var root := _tree.create_item()
 	for part in ["systems", "views"]:
 		var head := _tree.create_item(root)

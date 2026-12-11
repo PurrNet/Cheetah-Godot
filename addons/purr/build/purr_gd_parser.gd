@@ -1,31 +1,45 @@
-## Reads a GDScript file into what the lowering needs: its class name, what it extends, its fields and its functions'
-## statements and expressions, each with its line and column (1-based). Godot's own parser is never reached from an
-## addon, so this reads the language itself; what it doesn't know is an error at its line, never a guess.
+## Reads a GDScript file into what the lowering needs: its class name, what it extends, its fields, statics, constants,
+## signals, `_ready` bindings (`Simulated.on`, `Simulated.local`, `Simulated.verified`, `Simulated.command`), and its
+## simulated functions' statements and expressions, each with its line and column (1-based). Godot's own parser is never
+## reached from an addon, so this reads the language itself; what it doesn't know is an error at its line, never a guess.
 @tool
 class_name PurrGDParser
 extends RefCounted
 
 var errors: Array[Dictionary] = []
 var _file := ""
+var _source := ""
 var _toks: Array = []
 var _i := 0
+var _bound_sim := {}     # function names bound with Simulated.on / Simulated.command (own or inherited)
+var _bound_local := {}   # function names bound with Simulated.local / Simulated.verified
+var _misplaced: Array = []
 
 
-## {file, name, extends, extends_line, line, fields: [...], funcs: [...], errors}. `project_signals`: the names of the
-## signals the project's other simulated scripts declare (an ancestor's handled here)
-func parse(source: String, file: String, project_signals := {}) -> Dictionary:
+## {file, name, extends, extends_path, extends_line, line, fields, statics, funcs, signals, consts, bindings, commands,
+## misplaced_bindings, errors}. `inherited_bound`: function names bound as simulated on ancestor scripts.
+func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 	_file = file
+	_source = source
 	_toks = _tokens(source)
 	_i = 0
-	var c := {"file": file, "name": "", "extends": "", "extends_line": 1, "line": 1, "fields": [], "funcs": [], "signals": [], "consts": [],
-		"errors": errors}
-	# The signals this script and the project declare, wherever: their handlers (`_on_<signal>`) are the simulation's code
-	_signals = project_signals.duplicate()
-	for k in _toks.size() - 1:
-		if _is(_toks[k], "signal") and _toks[k + 1].k == "ident":
-			_signals[_toks[k + 1].text] = true
+	_bound_sim = inherited_bound.duplicate()
+	_bound_local = {}
+	_misplaced = []
+	var c := {"file": file, "name": "", "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
+		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [],
+		"bindings": [], "commands": [], "misplaced_bindings": _misplaced,
+		"has_ready": false, "ready_static": false, "errors": errors}
+	if not errors.is_empty():
+		return c
+	# Pass 1: read `_ready`'s top `Simulated.on` / `local` / `verified` / `command` declarations so Pass 2 knows which
+	# functions are simulated regardless of declaration order.
+	_scan_ready(c)
+	if not errors.is_empty():
+		return c
+	_i = 0
 	var exported := false
-	var rpc := false
+	var rpc_tok := {}
 	while _peek().k != "eof" and errors.is_empty():
 		var t: Dictionary = _peek()
 		if t.k == "newline":
@@ -35,7 +49,7 @@ func parse(source: String, file: String, project_signals := {}) -> Dictionary:
 			if t.text.begins_with("@export"):
 				exported = true
 			if t.text == "@rpc":
-				rpc = true
+				rpc_tok = t
 			_skip_parens()
 			if t.text == "@tool":
 				_error(t, "PGD0030", "a simulated script isn't a tool script: take `@tool` off (the editor never runs the simulation's code).")
@@ -50,7 +64,7 @@ func parse(source: String, file: String, project_signals := {}) -> Dictionary:
 			c.extends_path = e.text if e.k == "str" else ""   # `extends "res://enemy.gd"`: found by its file
 			c.extends_line = t.line
 		elif _is(t, "var"):
-			var f := _var_decl()
+			var f := _var_decl(true)
 			f["export"] = exported
 			exported = false
 			c.fields.append(f)
@@ -70,12 +84,29 @@ func parse(source: String, file: String, project_signals := {}) -> Dictionary:
 			if k.type == "":
 				k.type = _literal_type(k.value)
 			c.consts.append(k)
-		elif _is(t, "func") or _is(t, "static"):
-			if _is(t, "static"):
-				_i += 1
-			var f := _func(rpc)
-			f["rpc"] = rpc
-			rpc = false
+		elif _is(t, "static"):
+			_i += 1
+			if _is(_peek(), "var"):
+				var sf := _var_decl(true)
+				sf["static"] = true
+				sf["export"] = false
+				exported = false
+				c.statics.append(sf)
+			else:
+				var f := _func(not rpc_tok.is_empty(), true)
+				f["rpc"] = not rpc_tok.is_empty()
+				if not rpc_tok.is_empty():
+					f["rpc_line"] = rpc_tok.line
+					f["rpc_col"] = rpc_tok.col
+				rpc_tok = {}
+				c.funcs.append(f)
+		elif _is(t, "func"):
+			var f := _func(not rpc_tok.is_empty(), false)
+			f["rpc"] = not rpc_tok.is_empty()
+			if not rpc_tok.is_empty():
+				f["rpc_line"] = rpc_tok.line
+				f["rpc_col"] = rpc_tok.col
+			rpc_tok = {}
 			c.funcs.append(f)
 		elif _is(t, "signal"):
 			_i += 1
@@ -104,6 +135,19 @@ func parse(source: String, file: String, project_signals := {}) -> Dictionary:
 	return c
 
 
+## Lightweight scan of a script's `_ready` simulated bindings (`Simulated.on` / `Simulated.command`) so child scripts
+## know which function names they may override even before their parent is fully lowered.
+static func quick_bound_names(source: String) -> Dictionary:
+	var p := PurrGDParser.new()
+	p._source = source
+	p._toks = p._tokens(source)
+	if not p.errors.is_empty():
+		return {}
+	var dummy := {"bindings": [], "commands": []}
+	p._scan_ready(dummy)
+	return p._bound_sim
+
+
 static func _pascal(s: String) -> String:
 	var out := ""
 	for part in s.replace("-", "_").split("_", false):
@@ -116,6 +160,127 @@ func _error(t: Dictionary, code: String, message: String) -> void:
 	if not errors.is_empty():
 		return
 	errors.append({"file": _file, "line": t.get("line", 0), "col": t.get("col", 1), "code": code, "message": message})
+
+
+# ---------------------------------------------------------------------------
+# Pass 1: `_ready`'s top registration statements
+
+const REG_KINDS := ["on", "local", "verified", "command"]
+
+
+func _scan_ready(c: Dictionary) -> void:
+	var depth := 0
+	var idx := 0
+	var n := _toks.size()
+	while idx < n:
+		var t: Dictionary = _toks[idx]
+		if t.k == "indent":
+			depth += 1
+		elif t.k == "dedent":
+			depth = maxi(depth - 1, 0)
+		elif depth == 0 and _is(t, "func") and idx + 1 < n and _toks[idx + 1].k == "ident" and _toks[idx + 1].text == "_ready":
+			c["has_ready"] = true
+			c["ready_static"] = idx > 0 and _is(_toks[idx - 1], "static")
+			_i = idx + 2
+			_skip_parens()
+			if _accept("->"):
+				while _peek().k != "eof" and not _is(_peek(), ":") and _peek().k != "newline":
+					_i += 1
+			if not _accept(":"):
+				return
+			_parse_ready_body(c)
+			return
+		idx += 1
+
+
+func _parse_ready_body(c: Dictionary) -> void:
+	if _peek().k != "newline":
+		# Single-line `_ready`: `func _ready(): Simulated.on(tick, _move)`
+		if _is_reg_start(_i):
+			_parse_reg_stmt(c)
+		else:
+			var from := _i
+			while _peek().k != "newline" and _peek().k != "eof":
+				_i += 1
+			_scan_misplaced(from, _i)
+		return
+	_i += 1
+	if _peek().k != "indent":
+		return
+	_i += 1
+	var depth := 1
+	# Top of `_ready`: consecutive registration statements (`Simulated.on` / `local` / `verified` / `command`)
+	while _peek().k != "eof" and depth > 0 and errors.is_empty():
+		var t: Dictionary = _peek()
+		if t.k == "newline":
+			_i += 1
+			continue
+		if t.k == "dedent":
+			depth -= 1
+			_i += 1
+			continue
+		if _is(t, "pass"):
+			_i += 1
+			_end_line()
+			continue
+		if depth == 1 and _is_reg_start(_i):
+			_parse_reg_stmt(c)
+			continue
+		# Reached non-registration code in `_ready` (e.g. `if`, a loop, or view setup): scan the rest for misplaced
+		# `Simulated.on` / `local` / `verified` / `command` calls and skip it.
+		var rest_from := _i
+		while _peek().k != "eof" and depth > 0:
+			var k: Dictionary = _next()
+			if k.k == "indent":
+				depth += 1
+			elif k.k == "dedent":
+				depth -= 1
+		_scan_misplaced(rest_from, _i)
+		return
+
+
+func _is_reg_start(at: int) -> bool:
+	return at + 3 < _toks.size() \
+		and _toks[at].k == "ident" and _toks[at].text == "Simulated" \
+		and _is(_toks[at + 1], ".") \
+		and _toks[at + 2].k == "ident" and _toks[at + 2].text in REG_KINDS \
+		and _is(_toks[at + 3], "(")
+
+
+func _parse_reg_stmt(c: Dictionary) -> void:
+	var start: Dictionary = _peek()
+	var e := _expr()
+	_end_line()
+	if not errors.is_empty():
+		return
+	# Unwrap chained calls: `Simulated.on(tick, _move).after(_prep).before(Player)` -> root + chain
+	var chain := []
+	var cur := e
+	while cur.k == "call" and cur.callee.k == "attr":
+		if cur.callee.obj.k == "name" and cur.callee.obj.id == "Simulated" and cur.callee.name in REG_KINDS:
+			chain.reverse()
+			var rec := {"kind": cur.callee.name, "args": cur.args, "chain": chain, "line": start.line, "col": start.col}
+			if cur.callee.name == "command":
+				c.commands.append(rec)
+				if cur.args.size() >= 1 and cur.args[0].k == "name":
+					_bound_sim[cur.args[0].id] = true
+			else:
+				c.bindings.append(rec)
+				if cur.args.size() >= 2 and cur.args[1].k == "name":
+					if cur.callee.name == "on":
+						_bound_sim[cur.args[1].id] = true
+					else:
+						_bound_local[cur.args[1].id] = true
+			return
+		chain.append({"name": cur.callee.name, "args": cur.args, "line": cur.callee.line, "col": cur.callee.col})
+		cur = cur.callee.obj
+	_misplaced.append({"kind": "on", "line": start.line, "col": start.col, "in_ready": true})
+
+
+func _scan_misplaced(from: int, to: int) -> void:
+	for k in range(from, mini(to, _toks.size() - 3)):
+		if _is_reg_start(k):
+			_misplaced.append({"kind": _toks[k + 2].text, "line": _toks[k].line, "col": _toks[k].col})
 
 
 # ---------------------------------------------------------------------------
@@ -155,18 +320,18 @@ func _tokens(s: String) -> Array:
 			at_line_start = false
 			if width > indents.back():
 				indents.append(width)
-				out.append({"k": "indent", "text": "", "line": line, "col": 1})
+				out.append({"k": "indent", "text": "", "line": line, "col": 1, "pos": i, "end": i})
 			while width < indents.back():
 				indents.pop_back()
-				out.append({"k": "dedent", "text": "", "line": line, "col": 1})
+				out.append({"k": "dedent", "text": "", "line": line, "col": 1, "pos": i, "end": i})
 			if width != indents.back():
 				_error({"line": line, "col": width + 1}, "PGD0034", "this line's indentation matches no block above it.")
-				return out + [{"k": "eof", "text": "", "line": line, "col": 1}]
+				return out + [{"k": "eof", "text": "", "line": line, "col": 1, "pos": n, "end": n}]
 		var ch := s[i]
 		var col := _col(s, i)
 		if ch == "\n":
 			if depth == 0:
-				out.append({"k": "newline", "text": "", "line": line, "col": col})
+				out.append({"k": "newline", "text": "", "line": line, "col": col, "pos": i, "end": i + 1})
 				at_line_start = true
 			line += 1
 			i += 1
@@ -179,20 +344,31 @@ func _tokens(s: String) -> Array:
 			while i < n and s[i] != "\n":
 				i += 1
 		elif ch == "\"" or ch == "'":
+			var start_pos := i
 			var j := i + 1
 			var text := ""
 			while j < n and s[j] != ch and s[j] != "\n":
 				if s[j] == "\\" and j + 1 < n:
 					j += 1
-				text += s[j]
+					match s[j]:
+						"n": text += "\n"
+						"r": text += "\r"
+						"t": text += "\t"
+						"\\": text += "\\"
+						"\"": text += "\""
+						"'": text += "'"
+						_: text += s[j]
+				else:
+					text += s[j]
 				j += 1
-			out.append({"k": "str", "text": text, "line": line, "col": col})
+			var end_pos := mini(j + 1, n)
+			out.append({"k": "str", "text": text, "line": line, "col": col, "pos": start_pos, "end": end_pos})
 			i = j + 1
 		elif ch == "@":
 			var j := i + 1
 			while j < n and (_word(s[j])):
 				j += 1
-			out.append({"k": "annotation", "text": s.substr(i, j - i), "line": line, "col": col})
+			out.append({"k": "annotation", "text": s.substr(i, j - i), "line": line, "col": col, "pos": i, "end": j})
 			i = j
 		elif _digit(ch) or (ch == "." and i + 1 < n and _digit(s[i + 1])):
 			var j := i
@@ -211,14 +387,14 @@ func _tokens(s: String) -> Array:
 				text += "0"
 			if text.begins_with("."):
 				text = "0" + text
-			out.append({"k": "num", "text": text, "is_float": is_float, "line": line, "col": col})
+			out.append({"k": "num", "text": text, "is_float": is_float, "line": line, "col": col, "pos": i, "end": j})
 			i = j
 		elif _word(ch):
 			var j := i
 			while j < n and _word(s[j]):
 				j += 1
 			var word := s.substr(i, j - i)
-			out.append({"k": "kw" if word in KEYWORDS else "ident", "text": word, "line": line, "col": col})
+			out.append({"k": "kw" if word in KEYWORDS else "ident", "text": word, "line": line, "col": col, "pos": i, "end": j})
 			i = j
 		else:
 			var found := ""
@@ -227,19 +403,23 @@ func _tokens(s: String) -> Array:
 					found = op
 					break
 			if found == "":
+				if ch == "$":
+					out.append({"k": "op", "text": "$", "line": line, "col": col, "pos": i, "end": i + 1})
+					i += 1
+					continue
 				_error({"line": line, "col": col}, "PGD0035", "`%s` isn't GDScript this reads." % ch)
-				return out + [{"k": "eof", "text": "", "line": line, "col": col}]
+				return out + [{"k": "eof", "text": "", "line": line, "col": col, "pos": i, "end": i}]
 			if found in ["(", "[", "{"]:
 				depth += 1
 			elif found in [")", "]", "}"]:
 				depth = maxi(depth - 1, 0)
-			out.append({"k": "op", "text": found, "line": line, "col": col})
+			out.append({"k": "op", "text": found, "line": line, "col": col, "pos": i, "end": i + found.length()})
 			i += found.length()
-	out.append({"k": "newline", "text": "", "line": line, "col": 1})
+	out.append({"k": "newline", "text": "", "line": line, "col": 1, "pos": n, "end": n})
 	while indents.size() > 1:
 		indents.pop_back()
-		out.append({"k": "dedent", "text": "", "line": line, "col": 1})
-	out.append({"k": "eof", "text": "", "line": line, "col": 1})
+		out.append({"k": "dedent", "text": "", "line": line, "col": 1, "pos": n, "end": n})
+	out.append({"k": "eof", "text": "", "line": line, "col": 1, "pos": n, "end": n})
 	return out
 
 
@@ -313,28 +493,26 @@ func _skip_parens() -> void:
 func _type() -> String:
 	var t := _expect_ident()
 	var name: String = t.text
-	if _is(_peek(), "["):
-		_skip_brackets()
-		return name + "[]"
+	if _accept("["):
+		var args := PackedStringArray()
+		while not _is(_peek(), "]") and _peek().k != "eof":
+			args.append(_type())
+			if not _accept(","):
+				break
+		_expect("]")
+		return "%s[%s]" % [name, ", ".join(args)]
 	return name
 
 
-func _skip_brackets() -> void:
-	var depth := 0
-	while _peek().k != "eof":
-		var t: Dictionary = _next()
-		if _is(t, "[") or _is(t, "{") or _is(t, "("):
-			depth += 1
-		elif _is(t, "]") or _is(t, "}") or _is(t, ")"):
-			depth -= 1
-			if depth == 0:
-				return
-
-
-func _var_decl() -> Dictionary:
+func _var_decl(class_level := false) -> Dictionary:
 	var t: Dictionary = _expect("var")
 	var name := _expect_ident()
 	var v := {"k": "var", "name": name.text, "type": "", "value": null, "line": t.line, "col": name.col}
+	# A class-level `_`-prefixed field is local-only (never lowered into the match): skip its type/initializer
+	# (including `@onready var _visual: Node3D = $Visual`) and any indented getter/setter block.
+	if class_level and name.text.begins_with("_"):
+		_skip_func(false)
+		return v
 	if _accept(":="):
 		v.value = _expr()
 		v["inferred"] = true
@@ -355,10 +533,11 @@ static func _literal_type(e: Dictionary) -> String:
 	match e.k:
 		"num": return "float" if e.is_float else "int"
 		"bool": return "bool"
+		"str": return "String"
 		"unary": return _literal_type(e.e)
 		"call":
-			if e.callee.k == "name" and e.callee.id in ["Vector2", "Vector3", "Vector2i", "Vector3i", "Quaternion", "Color", "int", "float"]:
-				return e.callee.id
+			if e.callee.k == "name" and e.callee.id in ["Vector2", "Vector3", "Vector2i", "Vector3i", "Quaternion", "Color", "int", "float", "str"]:
+				return "String" if e.callee.id == "str" else e.callee.id
 		"attr":
 			if e.obj.k == "name" and e.obj.id in ["Vector2", "Vector3"]:
 				return e.obj.id
@@ -378,12 +557,17 @@ func _end_line() -> void:
 			_i += 1
 
 
-func _func(rpc: bool) -> Dictionary:
+func _func(has_rpc: bool, is_static := false) -> Dictionary:
 	var t: Dictionary = _expect("func")
 	var name := _expect_ident()
-	var f := {"name": name.text, "params": [], "ret": "", "body": [], "line": t.line, "read": false}
-	if not (rpc or simulated(name.text, _signals)):
-		_skip_func()
+	var f := {"name": name.text, "params": [], "ret": "", "body": [], "line": t.line, "read": false, "static": is_static}
+	if name.text == "_ready" or name.text == "_order":
+		_skip_func(false)   # `_ready` was already scanned in Pass 1; `_order` is refused by lowering
+		return f
+	var is_sim: bool = _bound_sim.has(name.text) or (not name.text.begins_with("_") and not _bound_local.has(name.text))
+	if not is_sim or has_rpc:
+		# Skip view functions (`_` not bound as simulated, or bound as local/verified) and `@rpc` (refused by lowering)
+		_skip_func(true)
 		return f
 	f.read = true
 	_expect("(")
@@ -405,40 +589,24 @@ func _func(rpc: bool) -> Dictionary:
 	return f
 
 
-## The functions that are the simulation's code, and read: these, `_on_<signal>` of a signal the script declares or of
-## a physics body's (`body_entered`, `body_exited`), an `@rpc` function, and every function whose name doesn't start
-## with `_`. Any other is this machine's (Godot's callbacks, view code), which Godot compiles and the lowering never reads.
-const SIMULATED := ["_tick", "_spawned", "_player_joined", "_player_left"]
-const PHYSICS_SIGNALS := ["body_entered", "body_exited"]
-
-var _signals := {}
-
-
-static func simulated(name: String, signals: Dictionary) -> bool:
-	if name in SIMULATED or not name.begins_with("_"):
-		return true
-	if name.begins_with("_on_"):
-		var s := name.substr(4)
-		return signals.has(s) or s in PHYSICS_SIGNALS
-	return false
-
-
-# A function that isn't read: its signature to the end of its line (brackets join lines), then its indented block
-func _skip_func() -> void:
+# A function that isn't lowered: skip its signature and indented block, optionally scanning for misplaced bindings
+func _skip_func(check_misplaced := true) -> void:
+	var from := _i
 	while _peek().k != "newline" and _peek().k != "eof":
 		_i += 1
 	_accept_kind("newline")
-	if _peek().k != "indent":
-		return
-	var depth := 0
-	while _peek().k != "eof":
-		var t: Dictionary = _next()
-		if t.k == "indent":
-			depth += 1
-		elif t.k == "dedent":
-			depth -= 1
-			if depth == 0:
-				return
+	if _peek().k == "indent":
+		var depth := 0
+		while _peek().k != "eof":
+			var t: Dictionary = _next()
+			if t.k == "indent":
+				depth += 1
+			elif t.k == "dedent":
+				depth -= 1
+				if depth == 0:
+					break
+	if check_misplaced:
+		_scan_misplaced(from, _i)
 
 
 func _accept_kind(kind: String) -> bool:
@@ -696,20 +864,78 @@ func _primary() -> Dictionary:
 				return {"k": "name", "id": "self", "line": t.line, "col": t.col}
 			if t.text == "null":
 				return {"k": "null", "line": t.line, "col": t.col}
+			if t.text == "func":
+				return _lambda(t)
 		"op":
+			if t.text == "$":
+				_error(t, "PGD0035", "`$` isn't GDScript this reads: write `get_node(\"Node\") as T`.")
+				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "(":
 				var e := _expr()
 				_expect(")")
 				return {"k": "paren", "e": e, "line": t.line, "col": t.col}
-			if t.text == "[" or t.text == "{":
-				# Read whole, so the lowering says what a simulated script writes instead where it's met
-				_i -= 1
-				var from := _i
-				_skip_brackets()
-				var e := {"k": "array" if t.text == "[" else "dictionary", "line": t.line, "col": t.col, "text": ""}
-				# Its tokens as written, which a ray's `exclude = [self]` is read by
-				for i in range(from, _i):
-					e.text += str(_toks[i].get("text", ""))
-				return e
+			if t.text == "[":
+				var from := _i - 1
+				var items := []
+				while not _is(_peek(), "]") and _peek().k != "eof" and errors.is_empty():
+					items.append(_expr())
+					if not _accept(","):
+						break
+				_expect("]")
+				var raw := ""
+				for k in range(from, _i):
+					raw += str(_toks[k].get("text", ""))
+				return {"k": "array", "items": items, "text": raw, "line": t.line, "col": t.col}
+			if t.text == "{":
+				var from := _i - 1
+				var pairs := []
+				while not _is(_peek(), "}") and _peek().k != "eof" and errors.is_empty():
+					var key := _expr()
+					_expect(":")
+					var val := _expr()
+					pairs.append([key, val])
+					if not _accept(","):
+						break
+				_expect("}")
+				var raw := ""
+				for k in range(from, _i):
+					raw += str(_toks[k].get("text", ""))
+				return {"k": "dictionary", "pairs": pairs, "text": raw, "line": t.line, "col": t.col}
 	_error(t, "PGD0046", "`%s` wasn't expected here." % (t.text if t.text != "" else t.k))
 	return {"k": "bool", "value": false, "line": t.line, "col": t.col}
+
+
+# `func(): ...` or `func() -> void:\n\t...` inside `Simulated.view(...)` / `Simulated.view_verified(...)`.
+# Captures both the raw source slice (with newlines/indentation intact) and the body's token array.
+func _lambda(t: Dictionary) -> Dictionary:
+	_expect("(")
+	var params := []
+	while not _is(_peek(), ")") and _peek().k != "eof":
+		var p := _expect_ident()
+		var param := {"name": p.text, "type": "", "line": p.line, "col": p.col}
+		if _accept(":"):
+			param.type = _type()
+		params.append(param)
+		if not _accept(","):
+			break
+	_expect(")")
+	var ret := ""
+	if _accept("->"):
+		ret = _type()
+	var colon := _expect(":")
+	var body_start: int = colon.get("end", 0)
+	var body_toks := []
+	var d := 0
+	while _peek().k != "eof":
+		var cur: Dictionary = _peek()
+		if d == 0 and (_is(cur, ")") or _is(cur, ",") or cur.k == "newline"):
+			break
+		if _is(cur, "(") or _is(cur, "[") or _is(cur, "{"):
+			d += 1
+		elif _is(cur, ")") or _is(cur, "]") or _is(cur, "}"):
+			d = maxi(d - 1, 0)
+		body_toks.append(_next())
+	var body_end: int = _peek().get("pos", _source.length())
+	var raw := _source.substr(body_start, maxi(body_end - body_start, 0))
+	return {"k": "lambda", "params": params, "ret": ret, "toks": body_toks, "raw": raw, "body_start": body_start,
+		"line": t.line, "col": t.col}

@@ -6,6 +6,7 @@ extends EditorPlugin
 
 const AUTOLOAD := "Purr"
 const SETTING := "purr/purr_path"
+const CS_SETTING := "purr/purr_cs_path"
 
 var _dock: PurrDock
 var _checking := false
@@ -18,12 +19,22 @@ func _enter_tree() -> void:
 	settings.set_initial_value(SETTING, "", false)
 	settings.add_property_info({"name": SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_GLOBAL_FILE,
 		"hint_string": "*.exe" if OS.get_name() == "Windows" else ""})
+	if not settings.has_setting(CS_SETTING):
+		settings.set_setting(CS_SETTING, "")
+	settings.set_initial_value(CS_SETTING, "", false)
+	settings.add_property_info({"name": CS_SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_GLOBAL_FILE,
+		"hint_string": "*.exe,*.dll" if OS.get_name() == "Windows" else ""})
 	# Off unless the game turns it on: a game that keeps visibility or storage can't change hands, and says so when built
 	if not ProjectSettings.has_setting(PurrBuild.HOST_MIGRATION):
 		ProjectSettings.set_setting(PurrBuild.HOST_MIGRATION, false)
 	ProjectSettings.set_initial_value(PurrBuild.HOST_MIGRATION, false)
 	ProjectSettings.set_as_basic(PurrBuild.HOST_MIGRATION, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.HOST_MIGRATION, "type": TYPE_BOOL})
+	if not ProjectSettings.has_setting(PurrBuild.MAX_PLAYERS):
+		ProjectSettings.set_setting(PurrBuild.MAX_PLAYERS, 4)
+	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, 4)
+	ProjectSettings.set_as_basic(PurrBuild.MAX_PLAYERS, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.MAX_PLAYERS, "type": TYPE_INT, "hint": PROPERTY_HINT_RANGE, "hint_string": "1,256,1,or_greater"})
 	if not ProjectSettings.has_setting(PurrBuild.MAX_REWIND):
 		ProjectSettings.set_setting(PurrBuild.MAX_REWIND, 0.0)
 	ProjectSettings.set_initial_value(PurrBuild.MAX_REWIND, 0.0)
@@ -166,6 +177,8 @@ func _saved(resource: Resource) -> void:
 		var source: String = (resource as GDScript).source_code
 		if not RegEx.create_from_string(PurrBuild.SIMULATED_SCRIPT).search(source) and not PurrBuild.is_simulated(resource as GDScript):
 			return
+	elif resource is Script and resource.resource_path.ends_with(".cs"):
+		pass
 	elif not (resource is PackedScene):
 		return
 	_run(EditorInterface.is_playing_scene())

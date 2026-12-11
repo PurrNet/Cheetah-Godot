@@ -93,6 +93,7 @@ func _ready() -> void:
 	if not ClassDB.class_exists("PurrSimulation"):
 		_fail("Purr: the Purr extension isn't loaded, so the game can't run: res://addons/purr/purr.gdextension names its library for this system (bin/purr_godot.<system>), and it isn't there or didn't load. Build it (cmake --build --preset release --target purr_godot_addon in PurrFramework-Core) or copy the addon again, then restart the editor.")
 		return
+	Match._reset()
 	simulation = ClassDB.instantiate("PurrSimulation")
 	var folder := game_folder()
 	if not simulation.open(folder, arguments, tick_rate, project_key()):
@@ -178,14 +179,24 @@ var _parents: Array[int] = []
 ## Each one's place in _nodes, by its GodotSource.node (a number the build gives its path)
 var _index := {}
 ## The scenes simulated code instantiates, by GodotScene.scene: {path, class, packed, parts (the nodes under its root
-## the match has, by GodotPart.node: {path, class, parent})}
+## the match has, by GodotPart.node: {path, class, parent}), components ([{path, class, part_node}])}
 var _scenes: Array = []
+## Main scene SimulatedComponent children, keyed by parent _nodes index: [{node: Node, class: String}]
+var _node_components := {}
 ## Every entity's node this frame and the last, by "<birth>:<lineage>"
 var _by_entity := {}
 ## The nodes of entities gone this frame, hidden or being freed, keyed by slot, which their `destroyed` is still emitted on
 var _leaving := {}
+var _leaving_by_entity := {}
+## Compiled view lambdas from godot.json (`Simulated.view` / `Simulated.view_verified`)
+var _views_meta := {}
+var _views_script: GDScript
+## Simulated scripts by class name (for syncing static simulated vars from `<Class>Statics` singletons)
+var _class_scripts := {}
 ## Per-slot tables indexed by C's compact entity slot (O(1) per changed row, zero string keys per frame)
 var _slot_node: Array = []
+var _slot_components: Array = []   # Dictionary (StringName class -> Node) or null
+var _slot_comp_nodes: Array = []   # Array of unique SimulatedComponent child Nodes, or null
 var _slot_key := PackedStringArray()
 var _slot_is_scene_node := PackedByteArray()
 var _slot_source_at := PackedInt32Array()
@@ -232,6 +243,9 @@ func _find_nodes(folder: String) -> void:
 	_parents.clear()
 	_index.clear()
 	_scenes.clear()
+	_node_components.clear()
+	_views_meta.clear()
+	_views_script = null
 	for n in data.get("nodes", []):
 		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
 		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
@@ -244,12 +258,62 @@ func _find_nodes(folder: String) -> void:
 		_nodes.append(node)
 		_classes.append(n["class"])
 		_parents.append(int(n.get("parent", -1)))
+	for c in data.get("components", []):
+		if typeof(c) != TYPE_DICTIONARY:
+			continue
+		var owner_id := int(c.get("owner_id", -1))
+		if not _index.has(owner_id):
+			continue
+		var owner_idx: int = _index[owner_id]
+		var cpath: String = str(c.get("path", ""))
+		var ccls: String = str(c.get("class", ""))
+		var cnode: Node = scene.get_node_or_null(NodePath(cpath)) if scene and cpath != "" else null
+		if cnode == null:
+			push_warning("Purr: the build had a simulated component at %s, and this scene has none there: build the game again after changing the scene." % cpath)
+			continue
+		if not _node_components.has(owner_idx):
+			_node_components[owner_idx] = []
+		(_node_components[owner_idx] as Array).append({"node": cnode, "class": ccls})
 	for s in data.get("scenes", []):
 		var packed := load(s.path) as PackedScene if ResourceLoader.exists(s.path) else null
 		if packed == null:
 			push_error("Purr: the build instantiates %s, and it can't be loaded: build the game again after moving or renaming a scene." % s.path)
-		_scenes.append({"path": s.path, "class": s["class"], "packed": packed, "parts": s.get("parts", [])})
+		_scenes.append({
+			"path": s.path,
+			"class": s["class"],
+			"packed": packed,
+			"parts": s.get("parts", []),
+			"components": s.get("components", []),
+		})
+	_load_views(data.get("views", {}))
 	_collect_watched_classes()
+
+
+func _load_views(views: Dictionary) -> void:
+	_views_meta = views
+	_views_script = null
+	if views.is_empty():
+		return
+	var src := PackedStringArray(["extends Object"])
+	for ename in views:
+		var info: Dictionary = views[ename]
+		var fn_name: String = info.get("fn", "")
+		var params: Array = info.get("params", [])
+		var body: String = info.get("body", "pass")
+		if fn_name == "":
+			continue
+		var sig := PackedStringArray(["_self"])
+		for p in params:
+			sig.append(str(p))
+		src.append("static func %s(%s) -> void:" % [fn_name, ", ".join(sig)])
+		for line in body.split("\n"):
+			src.append("\t" + line)
+	var gd := GDScript.new()
+	gd.source_code = "\n".join(src) + "\n"
+	if gd.reload() == OK:
+		_views_script = gd
+	else:
+		push_error("Purr: couldn't compile view lambdas from godot.json: build the game again.")
 
 
 func _collect_watched_classes() -> void:
@@ -263,6 +327,16 @@ func _collect_watched_classes() -> void:
 					_watched_set[c] = true
 		elif cls != "":
 			_watched_set[cls] = true
+	for entries in _node_components.values():
+		for entry in entries:
+			var cnode = entry.get("node")
+			var ccls: String = str(entry.get("class", ""))
+			if cnode != null and is_instance_valid(cnode):
+				for c: String in _chain_of(cnode as Node, ccls):
+					if c != "" and c != "SimulatedComponent":
+						_watched_set[c] = true
+			elif ccls != "":
+				_watched_set[ccls] = true
 	for s in _scenes:
 		var cls: String = s.get("class", "")
 		if cls != "":
@@ -271,6 +345,11 @@ func _collect_watched_classes() -> void:
 			var pcls: String = pt.get("class", "")
 			if pcls != "":
 				_watched_set[pcls] = true
+		for comp in s.get("components", []):
+			if typeof(comp) == TYPE_DICTIONARY:
+				var ccls: String = str(comp.get("class", ""))
+				if ccls != "":
+					_watched_set[ccls] = true
 		var packed: PackedScene = s.get("packed")
 		if packed != null:
 			var st := packed.get_state()
@@ -290,6 +369,7 @@ func _add_script_chain(script: Script) -> void:
 			cname = s.resource_path.get_file().get_basename().to_pascal_case()
 		if cname != "":
 			_watched_set[cname] = true
+			_class_scripts[cname] = s
 		s = s.get_base_script()
 
 
@@ -299,6 +379,19 @@ func _sync_view_want() -> void:
 	var want_all := (_nodes.is_empty() and _scenes.is_empty()) or frame_shown.get_connections().size() > 0
 	_want_all_last = want_all
 	var wanted := PackedStringArray(CORE_WANTED)
+	var wanted_seen := {}
+	for wname: String in CORE_WANTED:
+		wanted_seen[wname] = true
+	for vname: String in _views_meta:
+		if not wanted_seen.has(vname):
+			wanted_seen[vname] = true
+			wanted.append(vname)
+	if schema != null:
+		for t in schema.types:
+			var tname: String = t.get("name", "")
+			if tname.begins_with(VIEWS) and not wanted_seen.has(tname):
+				wanted_seen[tname] = true
+				wanted.append(tname)
 	var watched := PackedStringArray()
 	for c: String in _watched_set:
 		watched.append(c)
@@ -311,6 +404,8 @@ func _ensure_slot(s: int) -> void:
 		return
 	var old := _slot_node.size()
 	_slot_node.resize(need)
+	_slot_components.resize(need)
+	_slot_comp_nodes.resize(need)
 	_slot_key.resize(need)
 	_slot_is_scene_node.resize(need)
 	_slot_source_at.resize(need)
@@ -328,10 +423,46 @@ func _ensure_slot(s: int) -> void:
 		_slot_part_node[i] = -1
 
 
+func _bind_slot_components(s: int, comp_entries: Array, birth: int, lineage: int, owner_player: int, me: int) -> bool:
+	var comp_map := {}
+	var comp_nodes := []
+	var seen_nodes := {}
+	var need_sync := false
+	for entry in comp_entries:
+		var cnode_raw = entry.get("node")
+		if cnode_raw == null or not is_instance_valid(cnode_raw):
+			continue
+		var cnode: Node = cnode_raw
+		var ccls: String = str(entry.get("class", ""))
+		var nid := cnode.get_instance_id()
+		if not seen_nodes.has(nid):
+			seen_nodes[nid] = true
+			comp_nodes.append(cnode)
+			if "entity" in cnode:
+				cnode.entity = {"birth": birth, "lineage": lineage}
+			if "alive" in cnode:
+				cnode.alive = true
+			if "owner_id" in cnode:
+				cnode.owner_id = owner_player
+			if "is_owner" in cnode:
+				cnode.is_owner = owner_player > 0 and owner_player == me
+		for c: String in _chain_of(cnode, ccls):
+			if c == "" or c == "SimulatedComponent":
+				continue
+			comp_map[StringName(c)] = cnode
+			if not _watched_set.has(c):
+				_watched_set[c] = true
+				need_sync = true
+	_slot_components[s] = comp_map if not comp_map.is_empty() else null
+	_slot_comp_nodes[s] = comp_nodes if not comp_nodes.is_empty() else null
+	return need_sync
+
+
 # Applies only what changed this frame from C's purr_view_diff (view_step): gone/spawned entities, moving bodies and
 # transforms, ownership changes, changed script component fields, and heard events.
 func _apply_step(step: Array) -> void:
 	_leaving.clear()
+	_leaving_by_entity.clear()
 	var me: int = int(step[6])
 	var has_scene := not (_nodes.is_empty() and _scenes.is_empty())
 	var any_moved := false
@@ -342,6 +473,18 @@ func _apply_step(step: Array) -> void:
 			if s >= 0 and s < _slot_node.size():
 				var was = _slot_node[s]   # untyped: a freed node can't be assigned to a Node
 				_slot_node[s] = null
+				var gone_comps = _slot_comp_nodes[s]
+				_slot_components[s] = null
+				_slot_comp_nodes[s] = null
+				if gone_comps != null:
+					for comp in gone_comps:
+						if comp != null and is_instance_valid(comp):
+							if "alive" in comp:
+								comp.alive = false
+							if "owner_id" in comp:
+								comp.owner_id = 0
+							if "is_owner" in comp:
+								comp.is_owner = false
 				var key := _slot_key[s]
 				if key != "":
 					_by_entity.erase(key)
@@ -360,11 +503,17 @@ func _apply_step(step: Array) -> void:
 				if was != null and is_instance_valid(was):
 					var gone: Node = was
 					_leaving[s] = gone
+					if key != "":
+						_leaving_by_entity[key] = gone
 					if _slot_is_scene_node[s] != 0:
-						if _slot_has_entity[s] != 0:
+						if gone.has_method(&"_PurrSetEntity"):
+							gone.call(&"_PurrSetEntity", 0, 0, false, 0, false)
+						elif _slot_has_entity[s] != 0:
 							gone.alive = false
 						gone.visible = false
 					else:
+						if gone.has_method(&"_PurrSetEntity"):
+							gone.call(&"_PurrSetEntity", 0, 0, false, 0, false)
 						gone.queue_free()
 				_slot_is_scene_node[s] = 0
 				_slot_has_entity[s] = 0
@@ -394,16 +543,18 @@ func _apply_step(step: Array) -> void:
 			var is_scene_node := 0
 			var src_at := -1
 			var part_parent: Node = null
+			var part_root: Node = null
+			var part_root_scene := -1
 			if part_node >= 0:
 				var root_raw = _slot_node[part_root_slot] if part_root_slot >= 0 and part_root_slot < _slot_node.size() else null
-				var root: Node = root_raw if root_raw != null and is_instance_valid(root_raw) else null
-				var root_scene := _slot_scene_id[part_root_slot] if part_root_slot >= 0 and part_root_slot < _slot_scene_id.size() else -1
-				var parts: Array = _scenes[root_scene].get("parts", []) if root_scene >= 0 and root_scene < _scenes.size() else []
-				if root != null and part_node < parts.size():
+				part_root = root_raw if root_raw != null and is_instance_valid(root_raw) else null
+				part_root_scene = _slot_scene_id[part_root_slot] if part_root_slot >= 0 and part_root_slot < _slot_scene_id.size() else -1
+				var parts: Array = _scenes[part_root_scene].get("parts", []) if part_root_scene >= 0 and part_root_scene < _scenes.size() else []
+				if part_root != null and part_node < parts.size():
 					var at_d: Dictionary = parts[part_node]
 					var up: int = int(at_d.get("parent", -1))
-					part_parent = root if up < 0 or up >= parts.size() else root.get_node_or_null(NodePath(parts[up].path))
-					node = root.get_node_or_null(NodePath(at_d.path))
+					part_parent = part_root if up < 0 or up >= parts.size() else part_root.get_node_or_null(NodePath(parts[up].path))
+					node = part_root.get_node_or_null(NodePath(at_d.path))
 					cls = at_d["class"]
 					if node != null and not node.has_meta(&"purr_scale"):
 						_keep_scale(node, at_d)
@@ -438,23 +589,51 @@ func _apply_step(step: Array) -> void:
 			_slot_is_2d[s] = is2d
 			_slot_scale3[s] = Basis.from_scale(node.get_meta(&"purr_scale")) if is3d != 0 and node.has_meta(&"purr_scale") else null
 			_slot_scale2[s] = node.get_meta(&"purr_scale") if is2d != 0 and node.has_meta(&"purr_scale") else null
-			var has_ent := 1 if "entity" in node else 0
+			var has_ent := 1 if ("entity" in node or node.has_method(&"_PurrSetEntity")) else 0
 			_slot_has_entity[s] = has_ent
-			if has_ent != 0:
+			if node.has_method(&"_PurrSetEntity"):
+				node.call(&"_PurrSetEntity", birth, lineage, true, owner_player, owner_player > 0 and owner_player == me)
+			elif has_ent != 0:
 				node.entity = {"birth": birth, "lineage": lineage}
 				node.alive = true
-				node.mine = owner_player > 0 and owner_player == me
+				node.is_owner = owner_player > 0 and owner_player == me
+				node.owner_id = owner_player
 			if owner_player > 0:
 				_owner_of[s] = owner_player
 			else:
 				_owner_of.erase(s)
 			if is3d != 0 or node is CanvasItem:
 				node.visible = true
+			var comp_entries := []
+			if src_at >= 0:
+				comp_entries = _node_components.get(src_at, [])
+			elif part_node >= 0 and part_root != null and part_root_scene >= 0 and part_root_scene < _scenes.size():
+				for comp_d in _scenes[part_root_scene].get("components", []):
+					if typeof(comp_d) == TYPE_DICTIONARY and int(comp_d.get("part_node", -1)) == part_node:
+						var cpath: String = str(comp_d.get("path", ""))
+						if cpath == "":
+							continue
+						var cnode := part_root.get_node_or_null(NodePath(cpath))
+						if cnode == null:
+							cnode = node.get_node_or_null(NodePath(cpath))
+						if cnode != null:
+							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
+			elif scene_id >= 0 and scene_id < _scenes.size():
+				for comp_d in _scenes[scene_id].get("components", []):
+					if typeof(comp_d) == TYPE_DICTIONARY and int(comp_d.get("part_node", -1)) < 0:
+						var cpath: String = str(comp_d.get("path", ""))
+						if cpath == "":
+							continue
+						var cnode := node.get_node_or_null(NodePath(cpath))
+						if cnode != null:
+							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
+			var need_sync := _bind_slot_components(s, comp_entries, birth, lineage, owner_player, me)
 			for c: String in _chain_of(node, cls):
 				if c != "" and not _watched_set.has(c):
 					_watched_set[c] = true
-					_sync_view_want()
-					break
+					need_sync = true
+			if need_sync:
+				_sync_view_want()
 
 	var b3_slots = step[10]
 	if b3_slots != null:
@@ -554,18 +733,48 @@ func _apply_step(step: Array) -> void:
 				_owner_of[s] = pid
 			else:
 				_owner_of.erase(s)
-			if s >= 0 and s < _slot_node.size() and _slot_has_entity[s] != 0:
-				var raw = _slot_node[s]
-				if raw != null and is_instance_valid(raw):
-					raw.mine = pid > 0 and pid == me
+			if s >= 0 and s < _slot_node.size():
+				var is_mine: bool = pid > 0 and pid == me
+				if _slot_has_entity[s] != 0:
+					var raw = _slot_node[s]
+					if raw != null and is_instance_valid(raw):
+						if raw.has_method(&"_PurrSetEntity"):
+							var parts := _slot_key[s].split(":")
+							var b_id := int(parts[0]) if parts.size() == 2 else 0
+							var l_id := int(parts[1]) if parts.size() == 2 else 0
+							raw.call(&"_PurrSetEntity", b_id, l_id, true, pid, is_mine)
+						else:
+							raw.is_owner = is_mine
+							raw.owner_id = pid
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp):
+							if "owner_id" in comp:
+								comp.owner_id = pid
+							if "is_owner" in comp:
+								comp.is_owner = is_mine
 
 	if me != _last_me:
 		_last_me = me
 		for s: int in _owner_of:
-			if s < _slot_node.size() and _slot_has_entity[s] != 0:
-				var raw = _slot_node[s]
-				if raw != null and is_instance_valid(raw):
-					raw.mine = _owner_of[s] == me
+			if s < _slot_node.size():
+				var is_mine: bool = _owner_of[s] == me
+				if _slot_has_entity[s] != 0:
+					var raw = _slot_node[s]
+					if raw != null and is_instance_valid(raw):
+						if raw.has_method(&"_PurrSetEntity"):
+							var parts := _slot_key[s].split(":")
+							var b_id := int(parts[0]) if parts.size() == 2 else 0
+							var l_id := int(parts[1]) if parts.size() == 2 else 0
+							raw.call(&"_PurrSetEntity", b_id, l_id, true, int(_owner_of[s]), is_mine)
+						else:
+							raw.is_owner = is_mine
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp) and "is_owner" in comp:
+							comp.is_owner = is_mine
 
 	var field_changes = step[17]
 	if field_changes != null:
@@ -574,17 +783,51 @@ func _apply_step(step: Array) -> void:
 		var n := fc.size()
 		while i < n:
 			var s: int = fc[i]
-			var fname: StringName = fc[i + 1]
-			var val = fc[i + 2]
-			i += 3
+			var comp_name: StringName = fc[i + 1]
+			var fname: StringName = fc[i + 2]
+			var val = fc[i + 3]
+			i += 4
 			if s >= 0 and s < _slot_node.size():
-				var raw = _slot_node[s]
-				if raw != null and is_instance_valid(raw):
-					_write_field(raw as Node, fname, val)
+				var comp_map = _slot_components[s]
+				if comp_map != null and (comp_map as Dictionary).has(comp_name):
+					var cnode = (comp_map as Dictionary)[comp_name]
+					if cnode != null and is_instance_valid(cnode):
+						_write_field(cnode as Node, fname, val)
+				else:
+					var raw = _slot_node[s]
+					if raw != null and is_instance_valid(raw):
+						_write_field(raw as Node, fname, val)
+
+	var singleton_changes = step[20] if step.size() > 20 else null
+	if singleton_changes != null:
+		var sc_arr: Array = singleton_changes
+		var si := 0
+		var sn := sc_arr.size()
+		while si < sn:
+			var tname: String = sc_arr[si]
+			var fname: StringName = sc_arr[si + 1]
+			var val = sc_arr[si + 2]
+			si += 3
+			if tname == "Godot.MatchTime" or tname == "UnityEngine.MatchTime":
+				Match._scaled = true
+				match fname:
+					&"timeScale": Match.time_scale = float(val)
+					&"deltaTime": Match._delta_time = float(val)
+					&"time": Match._time = float(val)
+					&"fixedTime": Match._fixed_time = float(val)
+			elif tname.ends_with("Statics"):
+				var cls_name := tname.substr(0, tname.length() - 7)
+				var sc: Script = _class_scripts.get(cls_name)
+				if sc != null:
+					_write_script_static(sc, fname, val)
 
 	var events = step[18]
 	if events != null:
 		_raise_step(events as Array)
+	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
+	for raw in _slot_node:
+		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchViews"):
+			raw.call(&"_PurrDispatchViews")
 
 
 # The RigidBody3Ds and RigidBody2Ds of a scene instantiated for the match: the match moves them, not Godot's physics
@@ -601,8 +844,15 @@ func _freeze(body: Node) -> void:
 		(body as RigidBody2D).freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
 		(body as RigidBody2D).freeze = true
 		return
-	(body as RigidBody3D).freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
-	(body as RigidBody3D).freeze = true
+	var r := body as RigidBody3D
+	r.axis_lock_linear_x = false
+	r.axis_lock_linear_y = false
+	r.axis_lock_linear_z = false
+	r.axis_lock_angular_x = false
+	r.axis_lock_angular_y = false
+	r.axis_lock_angular_z = false
+	r.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	r.freeze = true
 
 
 # A body's scale as the scene has it (godot.json's `scale`), which the node is placed with: Godot's physics writes a
@@ -617,11 +867,11 @@ static func _keep_scale(node: Node, entry: Dictionary) -> void:
 
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
+const VIEWS := "Godot.Views."
 const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box2D.Touched": "body_entered",
 	"Box2D.Parted": "body_exited"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
-var _refused := {}   # "<node id>:<signal>" said once: connected to the match's own handler
 
 
 func _raise_step(events: Array) -> void:
@@ -637,6 +887,21 @@ func _raise_step(events: Array) -> void:
 		i += 7
 		var predicted: bool = (flags & PurrPacket.HEARD_PREDICTED) != 0
 		var verified: bool = (flags & PurrPacket.HEARD_VERIFIED) != 0
+		if ename.begins_with(VIEWS):
+			_run_view(ename, fields, predicted, verified)
+			continue
+		if ename.begins_with("PurrShown_") or ename.begins_with("PurrShownVerified_"):
+			var want_ver := ename.begins_with("PurrShownVerified_")
+			if (want_ver and verified) or (not want_ver and predicted):
+				var target_node := _node_of(fields.get("self", {}))
+				if target_node != null and target_node.has_method(&"_PurrPlayOnce"):
+					var pargs := []
+					var ai := 0
+					while fields.has("a%d" % ai):
+						pargs.append(_convert_val(fields["a%d" % ai]))
+						ai += 1
+					target_node.call(&"_PurrPlayOnce", int(fields.get("line", 0)), pargs)
+			continue
 		if WORLD_SIGNALS.has(ename):
 			if birth == 0 and lineage == 0:
 				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], [int(fields.get("player", 0))], predicted, verified)
@@ -656,6 +921,8 @@ func _raise_step(events: Array) -> void:
 		if heard == null or not is_instance_valid(heard):
 			continue
 		var node: Node = heard
+		if node.has_method(&"_PurrDispatchEvent"):
+			node.call(&"_PurrDispatchEvent", ename, fields, predicted, verified)
 		var sig := ""
 		var args := []
 		if ENTITY_SIGNALS.has(ename):
@@ -669,15 +936,47 @@ func _raise_step(events: Array) -> void:
 			if other == null:
 				continue
 			args = [other]
-		if sig == "" or not node.has_signal(sig) or not _may_raise(node, sig):
+		if sig == "" or not node.has_signal(sig):
 			continue
 		_emit_heard(node, sig, args, predicted, verified)
+
+
+func _run_view(ename: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
+	if _views_script == null or not _views_meta.has(ename):
+		return
+	var info: Dictionary = _views_meta[ename]
+	var want_verified: bool = bool(info.get("verified", false))
+	if want_verified and not verified:
+		return
+	if not want_verified and not predicted:
+		return
+	var self_ent = fields.get("self", {})
+	var has_self: bool = typeof(self_ent) == TYPE_DICTIONARY and (int(self_ent.get("birth", 0)) != 0 or int(self_ent.get("lineage", 0)) != 0)
+	var node := _node_of(self_ent) if has_self else null
+	if has_self and node == null:
+		return
+	var args := [node]
+	for p: String in info.get("params", []):
+		args.append(_convert_val(fields.get(p)))
+	_views_script.callv(info.fn, args)
+
+
+func _convert_val(v):
+	if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
+		return _node_of(v)
+	if v is Array:
+		var out := []
+		out.resize(v.size())
+		for idx in v.size():
+			out[idx] = _convert_val(v[idx])
+		return out
+	return v
 
 
 func _signal_args_dict(fields: Dictionary) -> Array:
 	var args := []
 	for v in fields.values():
-		args.append(_node_of(v) if typeof(v) == TYPE_DICTIONARY and v.has("birth") else v)
+		args.append(_convert_val(v))
 	return args
 
 
@@ -694,22 +993,11 @@ func _emit_heard(on: Object, sig: String, args: Array, predicted: bool, verified
 func _node_of(e) -> Node:
 	if typeof(e) != TYPE_DICTIONARY or not e.has("birth"):
 		return null
-	var node = _by_entity.get("%d:%d" % [e.birth, e.lineage])
+	var key := "%d:%d" % [e.birth, e.lineage]
+	var node = _by_entity.get(key)
+	if node == null:
+		node = _leaving_by_entity.get(key)
 	return node if node != null and is_instance_valid(node) else null
-
-
-# A signal connected to the match's own handler of it (`_on_<signal>` of the node's script) would run simulated code
-# again as this machine's: it isn't emitted, and that is said once
-func _may_raise(node: Node, sig: String) -> bool:
-	for c in node.get_signal_connection_list(sig):
-		var callable: Callable = c.callable
-		if callable.get_object() == node and callable.get_method() == "_on_" + sig:
-			var key := "%d:%s" % [node.get_instance_id(), sig]
-			if not _refused.has(key):
-				_refused[key] = true
-				push_error("Purr: %s's `%s` is connected to %s, the match's handler of it, so this machine would run the simulation's code again: disconnect it (the Node dock, or the `connect` call) and connect a view's function instead, `%s.connect(_flash)`. Until then %s's `%s` isn't emitted on this machine." % [node.name, sig, "_on_" + sig, sig, node.name, sig])
-			return false
-	return true
 
 
 var _chains := {}   # a script: the class names of it and its ancestors
@@ -725,7 +1013,9 @@ func _chain_of(node: Node, cls: String) -> Array:
 		var s := script
 		while s:
 			var name := s.get_global_name()
-			names.append(name if name != "" else s.resource_path.get_file().get_basename().to_pascal_case())
+			var cname := name if name != "" else s.resource_path.get_file().get_basename().to_pascal_case()
+			names.append(cname)
+			_class_scripts[cname] = s
 			s = s.get_base_script()
 		_chains[script] = names
 	return _chains[script]
@@ -749,11 +1039,36 @@ func _write_field(node: Node, fname: StringName, v) -> void:
 		if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
 			node.set(fname, _by_entity.get("%d:%d" % [v.birth, v.lineage]))
 		return
+	if v is Array:
+		var cur = node.get(fname)
+		if cur is Array:
+			cur.assign(_convert_val(v))
+			return
 	node.set(fname, v)
 
 
-## Sends a node's @rpc function as the match's command (Simulated.command): run on every machine at one tick, with
-## `values` as its parameters, in order
+func _write_script_static(script: Script, fname: StringName, v) -> void:
+	if v is Array:
+		var cur = script.get(fname)
+		if cur is Array:
+			cur.assign(_convert_val(v))
+			return
+	script.set(fname, _convert_val(v))
+
+
+## Sends a pre-resolved command by its Purr name and entity identity (used by C# PurrGodotBridge)
+func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = []) -> bool:
+	if simulation == null or schema == null:
+		push_error("Purr: the game isn't running, so `%s` can't be sent: %s" % [cmd_name, error if error != "" else "it hasn't started yet"])
+		return false
+	if not simulation.send_command(cmd_name, birth, lineage, values):
+		push_error(simulation.last_error())
+		return false
+	return true
+
+
+## Sends a node's simulated command (`Simulated.send_command`): run on every machine at one tick, with
+## `values` as its payload parameters, in order
 func command(node: Node, method: StringName, values: Array = []) -> bool:
 	if simulation == null or schema == null:
 		push_error("Purr: the game isn't running, so `%s` can't be sent: %s" % [method, error if error != "" else "it hasn't started yet"])
@@ -775,24 +1090,38 @@ func command(node: Node, method: StringName, values: Array = []) -> bool:
 			cmd_name = candidate
 		script = script.get_base_script()
 	if cmd_name == "":
-		push_error("Purr: %s has no command `%s`: a command is an @rpc function of a simulated script, built with the game (build again after adding one)." % [cls, method])
+		push_error("Purr: %s has no command `%s`: declare it in `_ready` with `Simulated.command(%s).with_sender()` or `.with_ownership()`, and build again." % [cls, method, method])
 		return false
 	var encoded_values := []
 	encoded_values.resize(values.size())
 	for i in values.size():
 		var v = values[i]
-		if v is Node:
-			if "entity" in v and v.alive:
-				encoded_values[i] = v.entity
-			else:
-				push_error("Purr: %s's command `%s` was given %s, which has no entity (not simulated, or gone)." % [cls, method, v.name])
-				return false
-		else:
-			encoded_values[i] = v
+		var enc = _encode_cmd_val(v, cls, method)
+		if enc is Dictionary and enc.has("_purr_err"):
+			return false
+		encoded_values[i] = enc
 	if not simulation.send_command(cmd_name, node.entity.birth, node.entity.lineage, encoded_values):
 		push_error(simulation.last_error())
 		return false
 	return true
+
+
+func _encode_cmd_val(v, cls: String, method: StringName):
+	if v is Node:
+		if "entity" in v and v.alive:
+			return v.entity
+		push_error("Purr: %s's command `%s` was given %s, which has no entity (not simulated, or gone)." % [cls, method, v.name])
+		return {"_purr_err": true}
+	if v is Array:
+		var out := []
+		out.resize(v.size())
+		for j in v.size():
+			var item = _encode_cmd_val(v[j], cls, method)
+			if item is Dictionary and item.has("_purr_err"):
+				return item
+			out[j] = item
+		return out
+	return v
 
 
 func _fail(why: String) -> void:
@@ -933,6 +1262,20 @@ func _notification(what: int) -> void:
 			simulation.close()
 			simulation.free()
 			simulation = null
+		Match._reset()
+
+
+## Reads the live match clock for Godot C# plain code (`PurrGodotBridge`).
+func match_clock_value(which: String) -> Variant:
+	match which:
+		"time_scale": return Match.time_scale
+		"delta_time": return Match.delta_time
+		"fixed_delta_time", "unscaled_delta_time", "dt": return Match.fixed_delta_time
+		"time": return Match.time
+		"fixed_time": return Match.fixed_time
+		"unscaled_time", "t": return Match.unscaled_time
+		"tick": return Match.tick
+	return 0.0
 
 
 ## A request of local code's Session: start, join a room, open the match to others, leave
@@ -959,6 +1302,7 @@ func _drain_log_records(records: Array) -> void:
 			Log.NOTICE: push_warning("Purr: " + text)
 			_: pass   # a reload, or a match started over by one: nothing to fix, so nothing said
 		if kind == Log.RELOADED or kind == Log.STARTED_OVER:
+			Match._reset()
 			# A newer build swapped in while the game runs (a save in the editor builds it): its types may be laid out anew
 			var again := PurrSchema.parse(simulation.schema())
 			if again != null:

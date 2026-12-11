@@ -1,0 +1,75 @@
+<!-- Written by the framework's docs tool from its shared page views.md: edit that page and write it again, not this file. -->
+
+# What only this machine shows
+
+Your simulated code is the match: it runs the same on every machine, rolled back and checked. What a machine shows
+(an animation, a sound, a UI panel, particles) is that machine's, and you write it apart from the match. A
+class that derives from `SimulatedIdentity` (or one of the simulated Godot body base classes) holds both: the match's fields and code, and beside them what this machine shows of it.
+
+```csharp
+public struct Damage : IEvent
+{
+    public int Amount;
+}
+
+public partial class Knight : SimulatedIdentity
+{
+    public int Hp = 10;
+    [Export] public AnimationPlayer Animator;
+    [Export] public AudioStreamPlayer3D HitSound;
+    [Export] public Control GameOverPanel;
+    [Export] public DeathScreen DeathScreen;                     // a plain Godot script of yours
+
+    [On<Damage>] void Hurt(Damage d)                             // the match
+    {
+        Hp -= d.Amount;
+        View(() => Animator.Play("hit"));                        // this machine, once the tick has run there
+        if (Hp <= 0) View(verified: true, () => DeathScreen.Open());   // ...once the server confirmed the tick
+    }
+
+    [On<Damage>, Local] void ShowHurt(Damage d) => HitSound.Play();    // this machine, when it hears the event
+
+    [View] void Show() => GameOverPanel.Visible = Hp <= 0;       // this machine, every frame
+}
+```
+
+- **`View(() => ...)`**, where the cause is: each machine runs the lambda once, after the tick has run there, as it
+  predicts it; with `verified: true`, once the server has confirmed the tick. What the lambda reads of the match is
+  copied at the line it stands on, and it changes nothing of the match. It runs once, so what a machine that joins
+  later must see goes in a `[View]` method (or unmarked `_Process`).
+- **A method marked `[On<T>, Local]`** hears an event of the match on this machine, as this machine predicted the tick: a rollback
+  may take it back, so let it start an effect, not count. A method marked `[On<T>, Local, Verified]` hears it once the server confirmed
+  the tick, never taken back.
+- **A `[View]` method (or unmarked `_Process`)** runs on this machine every frame, reading the match's fields as this frame has them: a health
+  bar, a panel shown while something is true, a model's wobble.
+- **A `[Local]` field** is this machine's: never sent, rolled back or checked. Only this machine's code reads and
+  writes it.
+- A class with a `View(...)` is `partial`: each lambda becomes a method of a part of the class made for you. Your IDE
+  offers to add the word.
+
+## A line left in the match
+
+In the match's code, a line that reaches Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script) is refused at its line.
+
+The error (PCS0548) says where it goes, with the wrap first among its fixes:
+
+```csharp
+[On<Damage>] void Hurt(Damage d)
+{
+    Hp -= d.Amount;
+    Animator.Play("hit");   // error (PCS0548): wrap it where it is, View(() => Animator.Play("hit"));
+}                           // or write it in an [On<Damage>, Local] method, or in a [View] / _Process
+```
+
+## What a View is handed
+
+What the lambda reads of the match is handed to it: numbers, bools, enums, vectors, rotations and colors, and an
+entity. A line inside the lambda that changes the match is an error; one that calls the match's code says to work its
+value out on the line before.
+
+## What a view doesn't do
+
+A view shows; it doesn't move, switch off or make what the match holds.
+
+This machine's code that moves a simulated object, turns one off or makes one is an error: move or turn a child that
+only shows (a model with nothing simulated on it), or do it in the match's code.

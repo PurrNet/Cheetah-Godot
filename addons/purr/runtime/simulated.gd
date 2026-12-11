@@ -1,15 +1,51 @@
 ## What simulated code and this machine's code ask of the match's nodes.
-##   for enemy: Enemy in Simulated.find_all(Enemy):     every node of a simulated class (in simulated code: a query)
-##   Simulated.command(arena, &"restart")                 an @rpc function of a simulated script, sent as a command:
-##   Simulated.command(probe, &"add", [5, Vector3.UP])    run on every machine at one tick (this machine's code only),
-##                                                        with its parameters' values in order
+##   Simulated.on(tick, _move)                            # simulated tick (chain .after(...) / .before(...))
+##   Simulated.on(damaged, _hurt)                         # simulated event handler
+##   Simulated.local(damaged, _flash)                     # this machine's handler (predicted)
+##   Simulated.verified(damaged, _score)                  # this machine's handler (once server-confirmed)
+##   Simulated.command(rename).with_ownership()           # simulated command (.with_sender() / .with_ownership())
+##   Simulated.send_command(arena.rename, [3])            # send a command from this machine's code
+##   Simulated.view(func(): ...)                          # run once on this machine after the tick
+##   Simulated.view_verified(func(): ...)                 # ...once the server confirmed the tick
+##   for enemy: Enemy in Simulated.find_all(Enemy):       # every node of a simulated class
 class_name Simulated
 extends Object
 
 
-## A player joined the match, or left it, as this machine ran the tick: Simulated.player_joined.connect(_welcome),
-## `func _welcome(player: int)`. Simulated.verified(Simulated.player_joined) is the copy heard once the server
-## confirmed the tick.
+## Chainable ordering builder returned by `Simulated.on(...)` at runtime (read at build time; no-op at runtime).
+class _Order:
+	extends RefCounted
+
+	func after(_target) -> _Order:
+		return self
+
+	func before(_target) -> _Order:
+		return self
+
+
+## Chainable command builder returned by `Simulated.command(...)` at runtime (read at build time; no-op at runtime).
+class _Command:
+	extends RefCounted
+
+	func with_sender() -> _Command:
+		return self
+
+	func with_ownership() -> _Command:
+		return self
+
+
+static var _order := _Order.new()
+static var _cmd := _Command.new()
+
+
+## The match's tick signal for static `SimulatedSystem` scripts: connect in `static func _ready()` with
+## `Simulated.on(Simulated.tick, fn)`.
+static var tick: Signal:
+	get:
+		return Signal(_World.hub(), &"tick")
+## A player joined the match, or left it: connect with `Simulated.on(Simulated.player_joined, _join)` in simulated
+## code, or `Simulated.local(Simulated.player_joined, _welcome)` / `Simulated.verified(Simulated.player_joined, _welcome)`
+## for this machine's code.
 static var player_joined: Signal:
 	get:
 		return Signal(_World.hub(), &"player_joined")
@@ -18,17 +54,61 @@ static var player_left: Signal:
 		return Signal(_World.hub(), &"player_left")
 
 
-## The copy of a match event this machine hears once the server confirmed its tick, as `signal` itself is heard as
-## this machine ran it (predicted, at once, and taken back on its own if the server's tick didn't have it):
-##   damaged.connect(_flash)                                  a flash at once
-##   Simulated.verified(damaged).connect(_add_to_score)       the score only once it is sure
-## `signal` is a simulated node's signal, or Simulated.player_joined / player_left.
-static func verified(sig: Signal) -> Signal:
+## Declares a simulated handler for a match signal (written at the top of `_ready`).
+## No-op at runtime: the compiled match runs the handler deterministically on every machine.
+static func on(_sig: Signal, _fn: Callable) -> _Order:
+	return _order
+
+
+## Connects a function on this machine to a match signal as this machine predicts the tick.
+static func local(sig: Signal, fn: Callable) -> void:
+	if sig.get_object() == null or sig.get_name() == &"":
+		push_error("Purr: Simulated.local takes a signal and a function: `Simulated.local(damaged, _flash)`.")
+		return
+	if not sig.is_connected(fn):
+		sig.connect(fn)
+
+
+## Connects a function on this machine to a match signal once the server has confirmed its tick.
+static func verified(sig: Signal, fn: Callable) -> void:
 	var owner := sig.get_object()
 	if owner == null or sig.get_name() == &"":
-		push_error("Purr: Simulated.verified takes a signal of a simulated node, `Simulated.verified(damaged)`, or Simulated.player_joined / player_left, and was given none.")
-		return Signal()
-	return Signal(_World.verified_of(owner, sig.get_name()), sig.get_name())
+		push_error("Purr: Simulated.verified takes a signal and a function: `Simulated.verified(damaged, _score)`.")
+		return
+	var copy := Signal(_World.verified_of(owner, sig.get_name()), sig.get_name())
+	if not copy.is_connected(fn):
+		copy.connect(fn)
+
+
+## Declares a simulated command (written at the top of `_ready`), chained with `.with_sender()` or `.with_ownership()`.
+## No-op at runtime: the compiled match runs the command when sent with `Simulated.send_command(node.fn, [args])`.
+static func command(_fn: Callable) -> _Command:
+	return _cmd
+
+
+## Sends a simulated command on a node, with its payload values in order:
+##   Simulated.send_command(arena.rename, [3])
+##   Simulated.send_command(arena.restart)
+static func send_command(fn: Callable, values: Array = []) -> bool:
+	if not fn.is_valid() or not (fn.get_object() is Node):
+		push_error("Purr: Simulated.send_command takes a node's command method: `Simulated.send_command(arena.rename, [3])`.")
+		return false
+	var tree := Engine.get_main_loop() as SceneTree
+	var runner := tree.root.get_node_or_null("Purr") if tree else null
+	if runner == null:
+		push_error("Purr: Simulated.send_command needs the Purr autoload (the plugin adds it): turn the Purr plugin on in Project Settings > Plugins.")
+		return false
+	return runner.command(fn.get_object() as Node, fn.get_method(), values)
+
+
+## Runs a view lambda once on this machine after the tick (simulated code only).
+static func view(_fn: Callable) -> void:
+	push_error("Purr: Simulated.view(func(): ...) is for simulated code, not this machine's code.")
+
+
+## Runs a view lambda once on this machine after the server confirms the tick (simulated code only).
+static func view_verified(_fn: Callable) -> void:
+	push_error("Purr: Simulated.view_verified(func(): ...) is for simulated code, not this machine's code.")
 
 
 # What the runner emits events of the whole match on, and each object's verified copies of its signals
@@ -43,7 +123,11 @@ class _World:
 
 	class Hub:
 		extends RefCounted
+		@warning_ignore("unused_signal")
+		signal tick(delta: float)
+		@warning_ignore("unused_signal")
 		signal player_joined(player: int)
+		@warning_ignore("unused_signal")
 		signal player_left(player: int)
 
 	# The object, kept in its owner's meta so it goes with it, whose user signals are the owner's verified copies
@@ -90,28 +174,17 @@ static func _is_a(script: Script, type: Script) -> bool:
 	return false
 
 
-## Sends a node's @rpc function as the match's command, with its parameters' values in order:
-## Simulated.command(probe, &"add", [5, Vector3.UP]). False, with the reason pushed as an error, where it can't be.
-static func command(node: Node, method: StringName, values: Array = []) -> bool:
-	var tree := Engine.get_main_loop() as SceneTree
-	var runner := tree.root.get_node_or_null("Purr") if tree else null
-	if runner == null:
-		push_error("Purr: Simulated.command needs the Purr autoload (the plugin adds it): turn the Purr plugin on in Project Settings > Plugins.")
-		return false
-	return runner.command(node, method, values)
-
-
 ## Lag-compensated 3D physics space rewound to the owning player's validated view time (Box3D.Physics.Rewind).
-## Simulated code only: call in `_tick` or a simulated handler/helper (`var space := Simulated.rewind_3d()`).
+## Simulated code only: call in a simulated tick, handler, or helper (`var space := Simulated.rewind_3d()`).
 ## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
 static func rewind_3d() -> PhysicsDirectSpaceState3D:
-	push_error("Purr: Simulated.rewind_3d() is for simulated code (_tick or a simulated handler/helper), not this machine's code.")
+	push_error("Purr: Simulated.rewind_3d() is for simulated code, not this machine's code.")
 	return null
 
 
 ## Lag-compensated 2D physics space rewound to the owning player's validated view time (Box2D.Physics.Rewind).
-## Simulated code only: call in `_tick` or a simulated handler/helper (`var space := Simulated.rewind_2d()`).
+## Simulated code only: call in a simulated tick, handler, or helper (`var space := Simulated.rewind_2d()`).
 ## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
 static func rewind_2d() -> PhysicsDirectSpaceState2D:
-	push_error("Purr: Simulated.rewind_2d() is for simulated code (_tick or a simulated handler/helper), not this machine's code.")
+	push_error("Purr: Simulated.rewind_2d() is for simulated code, not this machine's code.")
 	return null
