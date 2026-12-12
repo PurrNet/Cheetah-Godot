@@ -420,33 +420,239 @@ namespace PurrNet.Simulation
         }
 
         static object HydrateEvent(Type eventType, Godot.Collections.Dictionary fields)
+            => HydrateStruct(eventType, fields);
+
+        sealed class StructInfo
         {
-            var inst = Activator.CreateInstance(eventType);
-            if (fields == null) return inst;
-            foreach (var f in eventType.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            public readonly (FieldInfo Field, string CamelName)[] Fields;
+            public readonly (PropertyInfo Prop, string CamelName)[] Props;
+
+            public StructInfo(Type type)
             {
-                if (!fields.TryGetValue(f.Name, out var v) && !fields.TryGetValue(char.ToLowerInvariant(f.Name[0]) + f.Name.Substring(1), out v))
+                const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                var fs = type.GetFields(flags);
+                var flist = new List<(FieldInfo, string)>(fs.Length);
+                for (int i = 0; i < fs.Length; i++)
+                {
+                    var f = fs[i];
+                    if (f.Name.Length > 0 && f.Name[0] == '<') continue;
+                    string camel = f.Name.Length > 0 ? char.ToLowerInvariant(f.Name[0]) + f.Name.Substring(1) : f.Name;
+                    flist.Add((f, camel));
+                }
+                Fields = flist.ToArray();
+
+                var ps = type.GetProperties(flags);
+                var plist = new List<(PropertyInfo, string)>();
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    var p = ps[i];
+                    if (!p.CanWrite || p.GetIndexParameters().Length != 0) continue;
+                    string camel = p.Name.Length > 0 ? char.ToLowerInvariant(p.Name[0]) + p.Name.Substring(1) : p.Name;
+                    plist.Add((p, camel));
+                }
+                Props = plist.ToArray();
+            }
+        }
+
+        static readonly Dictionary<Type, StructInfo> StructCache = new Dictionary<Type, StructInfo>();
+
+        static StructInfo StructInfoFor(Type type)
+        {
+            if (StructCache.TryGetValue(type, out var info)) return info;
+            info = new StructInfo(type);
+            StructCache[type] = info;
+            return info;
+        }
+
+        static object HydrateStruct(Type structType, Godot.Collections.Dictionary fields)
+        {
+            var inst = Activator.CreateInstance(structType);
+            if (fields == null) return inst;
+            var sinfo = StructInfoFor(structType);
+            for (int i = 0; i < sinfo.Fields.Length; i++)
+            {
+                var (f, camel) = sinfo.Fields[i];
+                if (!fields.TryGetValue(f.Name, out var v) && !fields.TryGetValue(camel, out v))
                     continue;
                 object val = FromVariant(v, f.FieldType);
-                if (val != null) f.SetValue(inst, val);
+                if (val == null ? !f.FieldType.IsValueType : f.FieldType.IsInstanceOfType(val))
+                    f.SetValue(inst, val);
+            }
+            for (int i = 0; i < sinfo.Props.Length; i++)
+            {
+                var (p, camel) = sinfo.Props[i];
+                if (!fields.TryGetValue(p.Name, out var v) && !fields.TryGetValue(camel, out v))
+                    continue;
+                object val = FromVariant(v, p.PropertyType);
+                if (val == null ? !p.PropertyType.IsValueType : p.PropertyType.IsInstanceOfType(val))
+                    p.SetValue(inst, val);
             }
             return inst;
         }
 
+        sealed class StaticClassInfo
+        {
+            public readonly Dictionary<string, FieldInfo> Fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
+            public readonly Dictionary<string, PropertyInfo> Props = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
+        }
+
+        static Dictionary<string, StaticClassInfo> StaticsCache;
+
+        static Dictionary<string, StaticClassInfo> EnsureStaticsCache()
+        {
+            if (StaticsCache != null) return StaticsCache;
+            var map = new Dictionary<string, StaticClassInfo>(StringComparer.Ordinal);
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int a = 0; a < assemblies.Length; a++)
+            {
+                var asm = assemblies[a];
+                if (asm.IsDynamic) continue;
+                var aname = asm.GetName().Name;
+                if (string.IsNullOrEmpty(aname)) continue;
+                if (aname.StartsWith("System", StringComparison.Ordinal)
+                    || aname.StartsWith("Microsoft", StringComparison.Ordinal)
+                    || aname.Equals("netstandard", StringComparison.Ordinal)
+                    || aname.Equals("mscorlib", StringComparison.Ordinal)
+                    || aname.StartsWith("Godot", StringComparison.Ordinal)
+                    || aname.Equals("PurrNet.Simulation.Godot.Api", StringComparison.Ordinal))
+                    continue;
+
+                Type[] types;
+                try
+                {
+                    types = asm.GetTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    types = ex.Types;
+                }
+                catch
+                {
+                    continue;
+                }
+                if (types == null) continue;
+
+                const BindingFlags sflags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                for (int ti = 0; ti < types.Length; ti++)
+                {
+                    var t = types[ti];
+                    if (t == null || t.IsGenericTypeDefinition) continue;
+                    var fields = t.GetFields(sflags);
+                    var props = t.GetProperties(sflags);
+                    StaticClassInfo sinfo = null;
+                    for (int fi = 0; fi < fields.Length; fi++)
+                    {
+                        var f = fields[fi];
+                        if (f.IsInitOnly || f.IsLiteral) continue;
+                        if (f.Name.Length > 0 && f.Name[0] == '<') continue;
+                        if (sinfo == null) sinfo = new StaticClassInfo();
+                        sinfo.Fields[f.Name] = f;
+                    }
+                    for (int pi = 0; pi < props.Length; pi++)
+                    {
+                        var p = props[pi];
+                        if (!p.CanWrite || p.GetIndexParameters().Length != 0) continue;
+                        if (sinfo == null) sinfo = new StaticClassInfo();
+                        sinfo.Props[p.Name] = p;
+                    }
+                    if (sinfo == null) continue;
+                    string shortKey = t.Name + "Statics";
+                    if (!map.ContainsKey(shortKey))
+                        map[shortKey] = sinfo;
+                    if (!string.IsNullOrEmpty(t.FullName))
+                    {
+                        string fullKey = t.FullName.Replace('+', '.') + "Statics";
+                        map[fullKey] = sinfo;
+                    }
+                }
+            }
+            StaticsCache = map;
+            return map;
+        }
+
+        internal static void SyncStatics(Godot.Collections.Dictionary singletons)
+        {
+            if (singletons == null || singletons.Count == 0) return;
+            var cache = EnsureStaticsCache();
+            foreach (var kv in singletons)
+            {
+                string tname = kv.Key.AsString();
+                if (string.IsNullOrEmpty(tname)) continue;
+                if (!cache.TryGetValue(tname, out var sinfo))
+                {
+                    int dot = tname.LastIndexOf('.');
+                    if (dot < 0 || !cache.TryGetValue(tname.Substring(dot + 1), out sinfo))
+                        continue;
+                }
+                if (!(kv.Value.Obj is Godot.Collections.Dictionary fields)) continue;
+                foreach (var fkv in fields)
+                {
+                    string fname = fkv.Key.AsString();
+                    if (string.IsNullOrEmpty(fname)) continue;
+                    if (sinfo.Fields.TryGetValue(fname, out var fi))
+                    {
+                        if (typeof(Resource).IsAssignableFrom(fi.FieldType)) continue;
+                        object converted = FromVariant(fkv.Value, fi.FieldType);
+                        if (converted == null ? !fi.FieldType.IsValueType : fi.FieldType.IsInstanceOfType(converted))
+                            fi.SetValue(null, converted);
+                    }
+                    else if (sinfo.Props.TryGetValue(fname, out var pi))
+                    {
+                        if (typeof(Resource).IsAssignableFrom(pi.PropertyType)) continue;
+                        object converted = FromVariant(fkv.Value, pi.PropertyType);
+                        if (converted == null ? !pi.PropertyType.IsValueType : pi.PropertyType.IsInstanceOfType(converted))
+                            pi.SetValue(null, converted);
+                    }
+                }
+            }
+        }
+
         static object FromVariant(Variant v, Type target)
         {
+            if (target == typeof(byte)) return unchecked((byte)v.AsInt32());
+            if (target == typeof(sbyte)) return unchecked((sbyte)v.AsInt32());
+            if (target == typeof(short)) return unchecked((short)v.AsInt32());
+            if (target == typeof(ushort)) return unchecked((ushort)v.AsInt32());
             if (target == typeof(int)) return v.AsInt32();
+            if (target == typeof(uint)) return unchecked((uint)v.AsInt64());
             if (target == typeof(long)) return v.AsInt64();
             if (target == typeof(ulong)) return unchecked((ulong)v.AsInt64());
             if (target == typeof(float)) return v.AsSingle();
-            if (target == typeof(double)) return (double)v.AsSingle();
+            if (target == typeof(double)) return v.Obj is double dv ? dv : (double)v.AsSingle();
             if (target == typeof(bool)) return v.AsBool();
             if (target == typeof(string)) return v.AsString();
             if (target == typeof(Vector2)) return v.AsVector2();
             if (target == typeof(Vector3)) return v.AsVector3();
+            if (target == typeof(Vector4)) return v.As<Vector4>();
+            if (target == typeof(Vector2I)) return v.As<Vector2I>();
+            if (target == typeof(Vector3I)) return v.As<Vector3I>();
             if (target == typeof(Quaternion)) return v.As<Quaternion>();
             if (target == typeof(Color)) return v.As<Color>();
             if (target == typeof(PlayerID)) return new PlayerID(unchecked((ulong)v.AsInt64()));
+            if (target == typeof(Entity))
+            {
+                if (v.Obj is Entity ent) return ent;
+                if (v.Obj is ISimulatedNode sn) return sn.Entity;
+                if (v.AsGodotObject() is ISimulatedNode sn2) return sn2.Entity;
+                if (v.Obj is Godot.Collections.Dictionary ed)
+                {
+                    long birth = ed.TryGetValue("birth", out var bv) ? bv.AsInt64() : 0L;
+                    long lineage = ed.TryGetValue("lineage", out var lv) ? lv.AsInt64() : 0L;
+                    return new Entity(unchecked((ulong)birth), unchecked((ulong)lineage));
+                }
+                return default(Entity);
+            }
+            if (target == typeof(LocalEntity))
+            {
+                if (v.Obj is LocalEntity lent) return lent;
+                if (v.Obj is Godot.Collections.Dictionary ed)
+                {
+                    long birth = ed.TryGetValue("birth", out var bv) ? bv.AsInt64() : 0L;
+                    long lineage = ed.TryGetValue("lineage", out var lv) ? lv.AsInt64() : 0L;
+                    return new LocalEntity(unchecked((ulong)birth), unchecked((ulong)lineage));
+                }
+                return default(LocalEntity);
+            }
             if (target.IsEnum) return Enum.ToObject(target, v.AsInt32());
             if (target.IsArray && v.Obj is Godot.Collections.Array srcArr)
             {
@@ -490,13 +696,26 @@ namespace PurrNet.Simulation
                 var o = v.AsGodotObject();
                 return o != null && target.IsInstanceOfType(o) ? o : null;
             }
+            if (target.IsValueType && !target.IsPrimitive && !target.IsEnum)
+            {
+                if (v.Obj != null && target.IsInstanceOfType(v.Obj)) return v.Obj;
+                if (v.Obj is Godot.Collections.Dictionary srcStruct)
+                    return HydrateStruct(target, srcStruct);
+                return Activator.CreateInstance(target);
+            }
             return v.Obj;
         }
 
         static Variant ToVariant(object v)
         {
+            if (v is byte by) return (int)by;
+            if (v is sbyte sby) return (int)sby;
+            if (v is short sh) return (int)sh;
+            if (v is ushort ush) return (int)ush;
             if (v is int i) return i;
+            if (v is uint ui) return (long)ui;
             if (v is long l) return l;
+            if (v is ulong ul) return unchecked((long)ul);
             if (v is float f) return f;
             if (v is double d) return d;
             if (v is bool b) return b;
@@ -505,6 +724,7 @@ namespace PurrNet.Simulation
             if (v is Vector3 v3) return v3;
             if (v is Quaternion q) return q;
             if (v is Color c) return c;
+            if (v is Enum) return Convert.ToInt32(v);
             if (v is PlayerID p) return unchecked((long)p.Id);
             if (v is Entity e)
             {

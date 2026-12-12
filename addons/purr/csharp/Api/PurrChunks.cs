@@ -1,5 +1,4 @@
 // Endless worlds & chunk streaming in Godot C# simulated code: lowers to packages/chunks.
-// notes/chunks.md, notes/csharp-surface.md (ah).
 
 using System;
 using Godot;

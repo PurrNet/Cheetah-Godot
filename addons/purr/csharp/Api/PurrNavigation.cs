@@ -1,6 +1,5 @@
 // Deterministic navigation mesh (`Navigation.NavMesh`, `Navigation.PathStatus`) in Godot C# simulated code:
 // lowers to packages/navigation (`Navigation.NavMesh`, `Navigation.PathStatus`).
-// notes/navigation.md.
 
 using System;
 using System.Collections.Generic;

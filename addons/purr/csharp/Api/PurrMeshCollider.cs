@@ -1,5 +1,4 @@
 // Runtime procedural triangle-mesh collider for Godot C# simulated code: lowers to Box3D.MeshCollider.
-// notes/geometry.md, notes/csharp-surface.md (ag).
 
 using System;
 using System.Collections.Generic;

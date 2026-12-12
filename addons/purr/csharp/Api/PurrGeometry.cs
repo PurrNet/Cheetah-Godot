@@ -1,5 +1,4 @@
 // Procedural geometry in simulated code: lowers to packages/geometry (`Geometry.Mesh`, `Geometry.Bounds`).
-// notes/geometry.md, notes/csharp-surface.md (ag).
 
 using System;
 using System.Collections.Generic;

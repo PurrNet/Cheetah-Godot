@@ -256,6 +256,7 @@ var _free_slots: Array[int] = []
 var _next_slot := 0
 var _live_keys := {}      # "birth:lineage" -> true
 var _prev_owners := {}    # slot -> int player
+var _slot_parent := {}    # slot -> int parent_slot (-1 when none)
 var _prev_fields := {}    # "slot:comp:field" -> Variant
 var _prev_singletons := {} # "type:field" -> Variant
 
@@ -446,7 +447,7 @@ func _push_view_want() -> void:
 
 func view_step() -> Array:
 	var out: Array = []
-	out.resize(22)
+	out.resize(23)
 	if not _running:
 		out[0] = false
 		return out
@@ -482,12 +483,17 @@ func view_step() -> Array:
 
 	var current_keys := {}
 	var spawned_ents: Array[Dictionary] = []
-	for ent in pkt.entities:
+	var row_slots := PackedInt32Array()
+	row_slots.resize(pkt.entities.size())
+	for idx in pkt.entities.size():
+		var ent: Dictionary = pkt.entities[idx]
 		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
 		current_keys[key] = ent
 		if not _live_keys.has(key):
-			_alloc_slot(key)
+			row_slots[idx] = _alloc_slot(key)
 			spawned_ents.append(ent)
+		else:
+			row_slots[idx] = int(_slots.get(key, -1))
 
 	var gone_slots := PackedInt32Array()
 	var gone_keys: Array[String] = []
@@ -542,8 +548,20 @@ func view_step() -> Array:
 	var tr_s := PackedInt32Array()
 	var tr_v := PackedFloat32Array()
 	var own_changes := PackedInt32Array()
+	var parent_changes := PackedInt32Array()
 	var field_changes: Array = []
 	var poses: Array = []
+
+	for idx in pkt.entities.size():
+		var slot := row_slots[idx]
+		if slot < 0:
+			continue
+		var p_row: int = int(pkt.entities[idx].parent)
+		var p_slot := row_slots[p_row] if p_row != PurrPacket.NONE and p_row >= 0 and p_row < row_slots.size() else -1
+		if int(_slot_parent.get(slot, -1)) != p_slot:
+			_slot_parent[slot] = p_slot
+			parent_changes.append(slot)
+			parent_changes.append(p_slot)
 
 	var watched_map := {}
 	for w in _watched_names:
@@ -646,6 +664,7 @@ func view_step() -> Array:
 		_live_keys.erase(gk)
 		if gs >= 0:
 			_prev_owners.erase(gs)
+			_slot_parent.erase(gs)
 			_free_slots.append(gs)
 	for ck in current_keys:
 		_live_keys[ck] = true
@@ -673,6 +692,8 @@ func view_step() -> Array:
 		out[20] = singleton_changes
 	if not poses.is_empty():
 		out[21] = poses
+	if not parent_changes.is_empty():
+		out[22] = parent_changes
 	return out
 
 
@@ -961,5 +982,6 @@ func _reset_diff() -> void:
 	_next_slot = 0
 	_live_keys.clear()
 	_prev_owners.clear()
+	_slot_parent.clear()
 	_prev_fields.clear()
 	_prev_singletons.clear()

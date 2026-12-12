@@ -47,7 +47,7 @@ static func _walk_cs(dir: String, re: RegEx, out: PackedStringArray) -> void:
 	if d == null:
 		return
 	for sub in d.get_directories():
-		if sub.begins_with(".") or sub == "bin" or sub == "obj" or (dir == "res://" and sub == "addons"):
+		if sub.begins_with(".") or sub == "bin" or sub == "obj" or (dir == "res://" and sub == "addons") or d.is_link(sub):
 			continue
 		_walk_cs(dir.path_join(sub), re, out)
 	for file in d.get_files():
@@ -86,12 +86,11 @@ static func _find_godot_api(root: String) -> String:
 	return ""
 
 
-## Runs purr-cs --host godot on the project, bakes the main scene & PackedScenes when C# SimulatedIdentity nodes
-## are authored in .tscn scenes, and writes game.purr, game.purr.map, optional scene.purr, purr.packages, and godot.json.
-func lower(purr_path: String, out_dir: String, src_dir: String) -> bool:
+# Roslyn runs on a worker on external saves. The main thread resolves editor settings first
+# and reads the scene only after the subprocess has completed.
+func compile_scripts(purr_cs: String, out_dir: String, src_dir: String) -> bool:
 	diagnostics.clear()
 	output = ""
-	var purr_cs := find_purr_cs(purr_path)
 	if purr_cs == "":
 		diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
 			"message": "Purr: can't find purr-cs for C# simulated scripts. Set Editor Settings > Purr > Purr CS Path or the PURR_CS environment variable to purr-cs (or purr-cs.dll).", "notes": []})
@@ -102,7 +101,6 @@ func lower(purr_path: String, out_dir: String, src_dir: String) -> bool:
 	DirAccess.make_dir_recursive_absolute(src_abs)
 	DirAccess.make_dir_recursive_absolute(out_abs)
 	var game_purr := src_abs.path_join("game.purr")
-	var scene_purr := src_abs.path_join("scene.purr")
 	var line_map := src_abs.path_join("game.purr.map")
 	var packages_path := src_abs.path_join("purr.packages")
 	var manifest_path := out_abs.path_join("godot_csharp.json")
@@ -138,6 +136,14 @@ func lower(purr_path: String, out_dir: String, src_dir: String) -> bool:
 			diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
 				"message": "Purr: purr-cs failed with code %d:\n%s" % [code, output.strip_edges()], "notes": []})
 		return false
+	return true
+
+
+func bake(out_dir: String, src_dir: String) -> bool:
+	var game_purr := src_dir.path_join("game.purr")
+	var scene_purr := src_dir.path_join("scene.purr")
+	var packages_path := src_dir.path_join("purr.packages")
+	var manifest_path := out_dir.path_join("godot_csharp.json")
 	# Remove empty purr.packages if the game uses no physics (scene baking may still add box3d/box2d below)
 	if FileAccess.file_exists(packages_path) and FileAccess.get_file_as_string(packages_path).strip_edges() == "":
 		DirAccess.remove_absolute(packages_path)
@@ -1310,6 +1316,12 @@ static func _shapes_2d_all(b: Dictionary) -> Dictionary:
 static func _purr_literal(val, shape: int, shapes: Array = []) -> String:
 	match typeof(val):
 		TYPE_INT:
+			if shape >= 0 and shape < shapes.size():
+				var sd = shapes[shape]
+				if sd is Dictionary and str(sd.get("form", "")) == "enum":
+					var etype := str(sd.get("type", sd.get("enum", "")))
+					if etype != "":
+						return "%s(%d)" % [etype, int(val)]
 			return str(val)
 		TYPE_FLOAT:
 			return _fmt_float(val)

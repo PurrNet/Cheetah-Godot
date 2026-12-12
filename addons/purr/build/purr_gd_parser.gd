@@ -27,7 +27,7 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 	_bound_local = {}
 	_misplaced = []
 	var c := {"file": file, "name": "", "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
-		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [],
+		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [], "enums": [],
 		"bindings": [], "commands": [], "misplaced_bindings": _misplaced,
 		"has_ready": false, "ready_static": false, "errors": errors}
 	if not errors.is_empty():
@@ -124,7 +124,9 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 				_expect(")")
 			_end_line()
 			c.signals.append(s)
-		elif _is(t, "enum") or _is(t, "class"):
+		elif _is(t, "enum"):
+			_parse_enum(c)
+		elif _is(t, "class"):
 			_error(t, "PGD0032", "`%s` in a simulated script isn't lowered yet: the simulation's state is its typed fields." % t.text)
 			return c
 		else:
@@ -133,6 +135,97 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 	if c.name == "":
 		c.name = _pascal(file.get_file().get_basename())
 	return c
+
+
+func _parse_enum(c: Dictionary) -> void:
+	var kw := _expect("enum")
+	var ename := ""
+	if _peek().k == "ident":
+		ename = _next().text
+	_expect("{")
+	var members: Array = []
+	var member_vals := {}
+	var next_val := 0
+	while _peek().k != "eof" and errors.is_empty():
+		while _peek().k == "newline":
+			_i += 1
+		if _is(_peek(), "}"):
+			break
+		var m := _expect_ident()
+		if not errors.is_empty():
+			return
+		var val := next_val
+		if _accept("="):
+			var vexpr := _expr()
+			if not errors.is_empty():
+				return
+			var ev := _eval_enum_int(vexpr, member_vals)
+			if not ev.ok:
+				_error(m, "PGD0032", "enum value for `%s` must be an integer constant." % m.text)
+				return
+			val = ev.val
+		member_vals[m.text] = val
+		members.append({"name": m.text, "value": val, "line": m.line, "col": m.col})
+		next_val = val + 1
+		while _peek().k == "newline":
+			_i += 1
+		if not _accept(","):
+			break
+	while _peek().k == "newline":
+		_i += 1
+	_expect("}")
+	_end_line()
+	if ename == "":
+		for m in members:
+			var lit := {"k": "num", "text": str(abs(m.value)), "is_float": false, "line": m.line, "col": m.col}
+			var val_node: Dictionary = {"k": "unary", "op": "-", "arg": lit, "line": m.line, "col": m.col} if m.value < 0 else lit
+			c.consts.append({"name": m.name, "type": "int", "value": val_node, "line": m.line, "col": m.col})
+	else:
+		c.enums.append({"name": ename, "members": members, "line": kw.line, "col": kw.col})
+
+
+func _eval_enum_int(e: Dictionary, known: Dictionary) -> Dictionary:
+	if e.is_empty():
+		return {"ok": false, "val": 0}
+	match e.k:
+		"num":
+			if e.get("is_float", false):
+				return {"ok": false, "val": 0}
+			var txt: String = str(e.text).replace("_", "")
+			if txt.begins_with("0x") or txt.begins_with("0X"):
+				return {"ok": true, "val": txt.hex_to_int()}
+			if txt.begins_with("0b") or txt.begins_with("0B"):
+				return {"ok": true, "val": txt.bin_to_int()}
+			return {"ok": true, "val": int(txt)}
+		"name":
+			if known.has(e.id):
+				return {"ok": true, "val": int(known[e.id])}
+			return {"ok": false, "val": 0}
+		"unary":
+			var sub := _eval_enum_int(e.arg, known)
+			if not sub.ok:
+				return sub
+			match e.op:
+				"-": return {"ok": true, "val": -sub.val}
+				"+": return {"ok": true, "val": sub.val}
+				"~": return {"ok": true, "val": ~sub.val}
+			return {"ok": false, "val": 0}
+		"binary":
+			var l := _eval_enum_int(e.left, known)
+			var r := _eval_enum_int(e.right, known)
+			if not l.ok or not r.ok:
+				return {"ok": false, "val": 0}
+			match e.op:
+				"+": return {"ok": true, "val": l.val + r.val}
+				"-": return {"ok": true, "val": l.val - r.val}
+				"*": return {"ok": true, "val": l.val * r.val}
+				"<<": return {"ok": true, "val": l.val << r.val}
+				">>": return {"ok": true, "val": l.val >> r.val}
+				"|": return {"ok": true, "val": l.val | r.val}
+				"&": return {"ok": true, "val": l.val & r.val}
+				"^": return {"ok": true, "val": l.val ^ r.val}
+			return {"ok": false, "val": 0}
+	return {"ok": false, "val": 0}
 
 
 ## Lightweight scan of a script's `_ready` simulated bindings (`Simulated.on` / `Simulated.command`) so child scripts

@@ -316,6 +316,7 @@ static func _run_target_build(target_flag: String, out_res: String) -> Dictionar
 	var out := ProjectSettings.globalize_path(out_res)
 	DirAccess.make_dir_recursive_absolute(out)
 	var args := PackedStringArray(["unity", src, "-o", out, "--once", "--release", target_flag])
+	args.append_array(build.shared.project_args())
 	var res := PurrBuild.invoke_purr(str(plan.purr_path), args)
 	if not build.finish(res, plan.lower, args):
 		return {"out": "", "error": _build_error(build)}

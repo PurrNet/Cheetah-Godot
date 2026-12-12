@@ -10,6 +10,9 @@ const OUT := "res://.godot/purr"
 const RELEASE_OUT := "res://.godot/purr-export"
 const SOURCE := "res://.godot/purr/src"
 const GAME := "game.purr"
+const Shared = preload("res://addons/purr/build/purr_shared.gd")
+var shared := Shared.new()
+var cs_build: PurrBuildCSharp
 ## Project Settings > Purr > Host Migration: a player takes the match over when its host leaves
 const HOST_MIGRATION := "purr/host_migration"
 ## Project Settings > Purr > Max Players: how many players a match holds (4 by default)
@@ -51,14 +54,52 @@ static func find_purr() -> String:
 	return ""
 
 
+func _uses_csharp() -> bool:
+	if PurrBuildCSharp.find_scripts("res://").is_empty():
+		return false
+	var gd_scripts := []
+	_find_scripts("res://", gd_scripts)
+	return gd_scripts.is_empty()
+
+
+# On first import Godot must see the generated class_name scripts before it loads the main scene.
+func import_libraries() -> bool:
+	var exe := find_purr()
+	if exe == "" or not FileAccess.file_exists(exe):
+		return true # The normal build waits for the toolchain.
+	var inputs := shared.discover()
+	return publish_libraries(shared.check(exe, (not inputs.is_empty() or shared.has_packages) and _uses_csharp(), inputs))
+
+
+# No scene access or editor settings on this path. Safe to run on the save worker.
+func check_libraries() -> bool:
+	cs_build = PurrBuildCSharp.new() if _uses_csharp() else null
+	return shared.check(purr_path, cs_build != null, shared.discover())
+
+
+func publish_libraries(checked: bool) -> bool:
+	if checked and shared.publish():
+		return true
+	_read(shared.error, null)
+	if _errors() == 0:
+		_general(shared.error)
+	return false
+
+
 ## `full`: build the game for the runner (before Play); otherwise only check it (as a script is saved). `release`: an
 ## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own.
 ## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
 ## folder holds its .simulation); Godot games join it with Purr.request(CONNECT, "<address>/0", port)
 ## (notes/godot/server.md)
-## Prepares the project on the main thread (lowering scripts/scenes and writing game.purr, purr.packages, godot.json)
-## and returns the invocation plan {ok, waiting, purr_path, args, lower} so `invoke_purr` can run off the editor thread.
 func prepare(full: bool, release := false, server := "") -> Dictionary:
+	if not begin(full) or not publish_libraries(check_libraries()):
+		return {"ok": false, "waiting": waiting}
+	if cs_build != null and not compile_csharp(PurrBuildCSharp.find_purr_cs(purr_path), release):
+		return {"ok": false}
+	return bake(full, release, server)
+
+
+func begin(full: bool) -> bool:
 	diagnostics.clear()
 	output = ""
 	ok = false
@@ -68,29 +109,36 @@ func prepare(full: bool, release := false, server := "") -> Dictionary:
 	if purr_path == "" and own.named():
 		if own.missing != "":
 			_general("Purr: " + own.missing)
-			return {"ok": false}
+			return false
 		if own.phase == PurrToolchain.Phase.FAILED and not full:
 			_general("Purr: " + own.failure)
-			return {"ok": false}
+			return false
 		# On its way: nothing is wrong, and the game is built when it's here (a Play pressed meanwhile plays then)
 		own.begin()
 		waiting = own.phase == PurrToolchain.Phase.FETCHING
 		if waiting:
-			return {"ok": false, "waiting": true}
+			return false
 		purr_path = find_purr()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s (from a release of the PurrNet Framework, or a build of PurrFramework-Core), or put it on the PATH, or set the PURR environment variable." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
-		return {"ok": false}
+		return false
+	return true
+
+
+func compile_csharp(exe: String, release := false) -> bool:
+	if cs_build.compile_scripts(exe, RELEASE_OUT if release else OUT, SOURCE):
+		return true
+	diagnostics.append_array(cs_build.diagnostics)
+	output = cs_build.output
+	return false
+
+
+func bake(full: bool, release := false, server := "") -> Dictionary:
 	var lower: PurrLower = null
-	var cs_scripts := PurrBuildCSharp.find_scripts("res://")
-	var gd_scripts := []
-	_find_scripts("res://", gd_scripts)
-	if not cs_scripts.is_empty() and gd_scripts.is_empty():
-		var cs_build := PurrBuildCSharp.new()
-		if not cs_build.lower(purr_path, RELEASE_OUT if release else OUT, SOURCE):
+	if cs_build != null:
+		if not cs_build.bake(RELEASE_OUT if release else OUT, SOURCE):
 			diagnostics.append_array(cs_build.diagnostics)
-			output = cs_build.output
 			return {"ok": false}
 	else:
 		lower = lower_project()
@@ -101,6 +149,7 @@ func prepare(full: bool, release := false, server := "") -> Dictionary:
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
 	if server != "":
 		args = ["build", src, "--server", "--embedded-clients", "-o", server]
+	args.append_array(shared.project_args())
 	if full and release:
 		args.append("--release")
 	return {"ok": true, "purr_path": purr_path, "args": args, "lower": lower}
@@ -142,6 +191,8 @@ func lower_project() -> PurrLower:
 	_find_scripts("res://", scripts)
 	var scene := _main_scene(scripts)
 	var lower := PurrLower.new()
+	lower.shared_types = shared.types
+	lower.shared_helpers = shared.helpers
 	var actions := {}
 	for p in ProjectSettings.get_property_list():
 		var name: String = p.name
@@ -160,7 +211,14 @@ func lower_project() -> PurrLower:
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts()
 	lower.lower(scripts, scene, actions, title)
+	var has_other_errors := false
 	for e in lower.errors:
+		if e.code != "PGD0063":
+			has_other_errors = true
+			break
+	for e in lower.errors:
+		if has_other_errors and e.code == "PGD0063":
+			continue
 		diagnostics.append({"file": e.file, "line": e.line, "col": e.col, "severity": "error", "code": e.code,
 			"message": e.message, "notes": []})
 	if not lower.errors.is_empty():
@@ -301,7 +359,7 @@ func _gd_files(dir: String, out: Array) -> void:
 	if d == null:
 		return
 	for sub in d.get_directories():
-		if sub.begins_with(".") or (dir == "res://" and sub == "addons"):
+		if sub.begins_with(".") or (dir == "res://" and sub == "addons") or d.is_link(sub):
 			continue
 		_gd_files(dir.path_join(sub), out)
 	for file in d.get_files():
@@ -743,7 +801,9 @@ func _read(text: String, lower: PurrLower) -> void:
 			var d := {"file": file, "line": at, "col": col, "severity": "warning" if m.get_string(4) != "error" else "error",
 				"code": "", "message": m.get_string(5), "notes": []}
 			var norm := file.replace("\\", "/")
-			if norm == GAME or norm.ends_with("/.godot/purr/src/" + GAME) or norm.ends_with("/src/" + GAME) and not norm.contains("/packages/"):
+			if norm.contains(".godot/purr/src/shared/"):
+				d.file = "res://" + norm.get_slice(".godot/purr/src/shared/", 1)
+			elif norm == GAME or norm.ends_with("/.godot/purr/src/" + GAME) or norm.ends_with("/src/" + GAME) and not norm.contains("/packages/"):
 				var from: Dictionary = {}
 				if lower != null and at >= 1 and at <= lower.lines.size():
 					from = lower.lines[at - 1]

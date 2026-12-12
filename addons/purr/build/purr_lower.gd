@@ -81,8 +81,12 @@ var _changed_taps: Dictionary = {} # key -> "[Embed] local event(...) ... { }"
 var _out: PackedStringArray = []
 var _from: Array = []
 var _file := ""
-var _classes := {}       # name: {name, file, line, base, fields, local_fields, statics, local_statics, signals, funcs, consts, parent, chain, overridden, copies, bindings, commands, bound_sim, bound_local, cmd_names}
-var _systems := {}       # SimulatedSystem name: {name, file, line, consts, signals, funcs, bindings, bound_sim, called_helpers}
+var shared_types := {}
+var shared_helpers := {}
+var _classes := {}       # name: {name, file, line, base, fields, local_fields, statics, local_statics, signals, funcs, consts, enums, parent, chain, overridden, copies, bindings, commands, bound_sim, bound_local, cmd_names}
+var _systems := {}       # SimulatedSystem name: {name, file, line, consts, enums, signals, funcs, bindings, bound_sim, called_helpers}
+var _enums := {}         # "<Class>.<Enum>": {purr, owner, name, members: {name: int}, order: [{name, value}], file, line}
+var _cur_class := ""
 var _signals := {}       # name: {params, file, line}, and `world`: the events autoload's name, for one of the match's
 var _after_physics := {} # Purr tick system name explicitly or transitively after Stages.PHYSICS
 var _autoloads := {}     # an events autoload's name: true
@@ -128,6 +132,8 @@ func box() -> String:
 ## nodes with their class, static bodies with none); `actions`: Godot's InputMap, {name: {deadzone, events}}
 func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> bool:
 	_changed_taps.clear()
+	_enums.clear()
+	_cur_class = ""
 	_action_map = actions
 	var parsed := []
 	# Pre-scan class names, extends and `_ready` simulated bindings so child scripts parse overridden simulated funcs
@@ -199,7 +205,9 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 				declared = true
 	for c in ordered:
 		_file = c.file
+		_cur_class = c.name
 		_declare_signals(c)
+	_cur_class = ""
 	_declare_world_signals()
 	_discover_behavior_trees(ordered)
 	for n in scene:
@@ -225,10 +233,13 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	_dimensions(scene, system_scripts)
 	for c in ordered:
 		_file = c.file
+		_cur_class = c.name
 		_validate_bindings(c)
 	for c in system_scripts:
 		_file = c.file
+		_cur_class = c.name
 		_validate_system_bindings(c)
+	_cur_class = ""
 	_detect_time_scale(ordered, system_scripts)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
 	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s }" % [_escape(title),
@@ -239,6 +250,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	_emit("scene Main { }", "", 0)
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
 	_emit("component GodotScene { int scene; } // Which scene an entity code instantiated stands for", "", 0)
+	_emit_enums(ordered, system_scripts)
 	_signal_events()
 	_plan_copies(ordered)
 	_inherit_bindings(ordered)
@@ -248,15 +260,19 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		for c in ordered:
 			if _classes.has(c.name):
 				_file = c.file
+				_cur_class = c.name
 				_analyse_helpers(c)
 	for c in ordered:
 		if _classes.has(c.name):
 			_file = c.file
+			_cur_class = c.name
 			_class(c)
 	for c in system_scripts:
 		if _systems.has(c.name):
 			_file = c.file
+			_cur_class = c.name
 			_system_class(c)
+	_cur_class = ""
 	var super_done := {}
 	while super_done.size() < _super_targets.size():
 		for key in _super_targets.keys():
@@ -266,14 +282,26 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 			var info: Dictionary = _classes[key.get_slice(".", 0)]
 			var f: Dictionary = _super_targets[key]
 			_file = info.file
+			_cur_class = info.name
 			_helper(info, f, "%s_%s_Super" % [info.name, f.name])
+	_cur_class = ""
 	_file = ""
 	_emit_behavior_trees()
 	_scene(scene)
 	_scenes_code()
 	_emit_baked_animators()
 	if _carries:
-		_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n[After(Box3D.PhysicsStages.Step)]\nsystem Godot_FollowBody(Box3D.Body body, mut Transform transform)\n{\n    transform.localPosition = body.position;\n    transform.localRotation = body.rotation;\n}", "", 0)
+		var follow_attrs := "[After(%s.PhysicsStages.Step)]" % box()
+		if not _after_physics.is_empty():
+			var after_list := PackedStringArray()
+			for sname in _after_physics.keys():
+				after_list.append(str(sname))
+			after_list.sort()
+			follow_attrs += "\n[Before(%s)]" % ", ".join(after_list)
+		if flat:
+			_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n%s\nsystem Godot_FollowBody(Box2D.Body body, mut Transform transform)\n{\n    transform.localPosition = float3(body.position.x, body.position.y, 0.0);\n    transform.localRotation = quaternion.AxisAngle(float3(0.0, 0.0, 1.0), body.angle);\n}" % follow_attrs, "", 0)
+		else:
+			_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n%s\nsystem Godot_FollowBody(Box3D.Body body, mut Transform transform)\n{\n    transform.localPosition = body.position;\n    transform.localRotation = body.rotation;\n}" % follow_attrs, "", 0)
 	if _parted:
 		_emit("component GodotPart { Entity root; int node; } // Which node under the root of a scene code instantiated an entity stands for (-1: none shown)", "", 0)
 		_emit("\n// A scene's root destroyed: what was made under it goes with it (a body is placed in the world, under no parent)\nevent(Destroyed) Godot_PartsGo(with GodotScene, query (GodotPart part) parts)\n{\n    foreach (var p in parts)\n    {\n        if (p.part.root == this) p.entity.Destroy();\n    }\n}", "", 0)
@@ -456,9 +484,10 @@ func _declare(c: Dictionary) -> void:
 	var consts := {}
 	for k in c.consts:
 		consts[k.name] = k
+	var enums := _register_enums(c)
 	_classes[c.name] = {"name": c.name, "file": c.file, "line": c.line, "base": base, "fields": fields,
 		"local_fields": local_fields, "animators": animators, "statics": statics, "local_statics": local_statics, "signals": signals,
-		"funcs": c.funcs, "consts": consts, "parent": parent, "chain": chain, "overridden": {}, "copies": {},
+		"funcs": c.funcs, "consts": consts, "enums": enums, "parent": parent, "chain": chain, "overridden": {}, "copies": {},
 		"bindings": [], "commands": [], "bound_sim": {}, "bound_local": {}, "cmd_names": {}}
 	# What it writes again of its ancestors': their function runs for every entity of theirs but this class's
 	for f in c.funcs:
@@ -474,8 +503,10 @@ func _declare(c: Dictionary) -> void:
 			ctx.const_class = c.name
 			var t: String = ctx.expr(f.value)[1]
 			errors.resize(quiet)
-			if TYPES.has(t):
+			if TYPES.has(t) or shared_types.has(t):
 				f.type = t
+			elif t.begins_with("Enum:"):
+				f.type = t.substr(5)
 
 
 # The last class of `chain` has its own `name` (written, or copied): each ancestor's that has one runs without it
@@ -615,6 +646,65 @@ func _declare_world_signals() -> void:
 			_signals[sig.name] = {"params": params, "file": s.path, "line": sig.line, "world": s.autoload}
 
 
+func _register_enums(c: Dictionary) -> Dictionary:
+	var out := {}
+	for en in c.get("enums", []):
+		var key := "%s.%s" % [c.name, en.name]
+		var purr_name := "%s_%s" % [c.name, en.name]
+		var members := {}
+		for m in en.members:
+			members[m.name] = int(m.value)
+		_enums[key] = {
+			"purr": purr_name,
+			"owner": c.name,
+			"name": en.name,
+			"members": members,
+			"order": en.members,
+			"file": c.file,
+			"line": en.line,
+		}
+		out[en.name] = key
+	return out
+
+
+func _emit_enums(ordered: Array, system_scripts: Array) -> void:
+	var emitted := false
+	for c in ordered + system_scripts:
+		for en in c.get("enums", []):
+			var key := "%s.%s" % [c.name, en.name]
+			if not _enums.has(key):
+				continue
+			var info: Dictionary = _enums[key]
+			var items := PackedStringArray()
+			for m in info.order:
+				items.append("%s = %d" % [m.name, int(m.value)])
+			if not emitted:
+				_emit("", c.file, en.line)
+				emitted = true
+			_emit("enum %s { %s }" % [info.purr, ", ".join(items)], c.file, en.line)
+
+
+func resolve_enum(t: String, ctx_cls := "") -> String:
+	if _enums.has(t):
+		return t
+	var cls := ctx_cls if ctx_cls != "" else _cur_class
+	if cls != "":
+		if _classes.has(cls):
+			var owner := declaring(cls, "enums", t)
+			if owner != "":
+				return "%s.%s" % [owner, t]
+		if _systems.has(cls) and _systems[cls].get("enums", {}).has(t):
+			return _systems[cls].enums[t]
+	return ""
+
+
+func is_enum_purr(pt: String) -> bool:
+	for info in _enums.values():
+		if info.purr == pt:
+			return true
+	return false
+
+
 func _type_error(line: int, col: int, code: String, what: String, gd_type: String, example: String) -> void:
 	if gd_type == "Array":
 		_error(line, col, code, "%s is an untyped Array: write a typed array so the match knows its elements, like `Array[int]`." % what)
@@ -624,12 +714,12 @@ func _type_error(line: int, col: int, code: String, what: String, gd_type: Strin
 		var g := parse_generic(gd_type)
 		if g.size() == 3:
 			var kt := _purr_type(g[1])
-			if kt != "" and not kt in MAP_KEY_PURR:
-				_error(line, col, code, "%s uses `%s` as a Dictionary key, which isn't a deterministic map key: use int, String, Vector2i, Vector3i, or a simulated node." % [what, g[1]])
+			if kt != "" and not kt in MAP_KEY_PURR and not is_enum_purr(kt):
+				_error(line, col, code, "%s uses `%s` as a Dictionary key, which isn't a deterministic map key: use int, String, Vector2i, Vector3i, an enum, or a simulated node." % [what, g[1]])
 				return
 		_error(line, col, code, "%s has type `%s`, which the match can't hold: write `%s`." % [what, gd_type, example])
 	else:
-		_error(line, col, code, "%s needs a type the match has (int, float, bool, String, Vector2, Vector3, Vector2i, Vector3i, Quaternion, Color, Array[T], Dictionary[K, V], a simulated class or Node3D): `%s`." % [what, example])
+		_error(line, col, code, "%s needs a type the match has (int, float, bool, String, Vector2, Vector3, Vector2i, Vector3i, Quaternion, Color, Array[T], Dictionary[K, V], an enum, a simulated class or Node3D): `%s`." % [what, example])
 
 
 static func _signature(params: Array) -> String:
@@ -640,9 +730,14 @@ static func _signature(params: Array) -> String:
 
 
 ## The Purr type of a GDScript type a field, a parameter or a signal's value has ("" for none the match holds)
-func _purr_type(t: String) -> String:
+func _purr_type(t: String, ctx_cls := "") -> String:
+	if shared_types.has(t):
+		return t
 	if TYPES.has(t):
 		return TYPES[t]
+	var ek := resolve_enum(t, ctx_cls)
+	if ek != "":
+		return _enums[ek].purr
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData":
 		uses_geometry = true
 		return "Geometry.Mesh"
@@ -687,22 +782,27 @@ func _purr_type(t: String) -> String:
 		return "Entity"
 	var g := parse_generic(t)
 	if g.size() == 2 and g[0] == "Array":
-		var elem := _purr_type(g[1])
+		var elem := _purr_type(g[1], ctx_cls)
 		return ("List<%s>" % elem) if elem != "" else ""
 	if g.size() == 3 and g[0] == "Dictionary":
-		var kt := _purr_type(g[1])
-		var vt := _purr_type(g[2])
-		if kt == "" or vt == "" or not kt in MAP_KEY_PURR:
+		var kt := _purr_type(g[1], ctx_cls)
+		var vt := _purr_type(g[2], ctx_cls)
+		if kt == "" or vt == "" or (not kt in MAP_KEY_PURR and not is_enum_purr(kt)):
 			return ""
 		return "Map<%s, %s>" % [kt, vt]
 	return ""
 
 
 ## The lowering's own type of a GDScript type: TYPES' names, "Entity:<Class>" or "Entity", "PackedScene",
-## "Array[<ctx>]", "Dictionary[<ctx>, <ctx>]"
-func _ctx_type(t: String) -> String:
+## "Enum:<Class>.<Enum>", "Array[<ctx>]", "Dictionary[<ctx>, <ctx>]"
+func _ctx_type(t: String, ctx_cls := "") -> String:
+	if shared_types.has(t):
+		return t
 	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID" or t == "Audience" or t == "VisibilityGroup":
 		return t
+	var ek := resolve_enum(t, ctx_cls)
+	if ek != "":
+		return "Enum:" + ek
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
 		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
@@ -726,12 +826,12 @@ func _ctx_type(t: String) -> String:
 		return "Entity"
 	var g := parse_generic(t)
 	if g.size() == 2 and g[0] == "Array":
-		var elem := _ctx_type(g[1])
+		var elem := _ctx_type(g[1], ctx_cls)
 		return ("Array[%s]" % elem) if elem != "" else ""
 	if g.size() == 3 and g[0] == "Dictionary":
-		var kt := _ctx_type(g[1])
-		var vt := _ctx_type(g[2])
-		if kt == "" or vt == "" or not purr_of_ctx(kt) in MAP_KEY_PURR:
+		var kt := _ctx_type(g[1], ctx_cls)
+		var vt := _ctx_type(g[2], ctx_cls)
+		if kt == "" or vt == "" or (not kt.begins_with("Enum:") and not purr_of_ctx(kt) in MAP_KEY_PURR):
 			return ""
 		return "Dictionary[%s, %s]" % [kt, vt]
 	return ""
@@ -739,8 +839,13 @@ func _ctx_type(t: String) -> String:
 
 ## Converts an internal ctx type ("Entity:Enemy", "Array[Entity:Enemy]", "PlayerID", etc.) to a Purr type
 func purr_of_ctx(t: String) -> String:
+	if shared_types.has(t):
+		return t
 	if TYPES.has(t):
 		return TYPES[t]
+	if t.begins_with("Enum:"):
+		var ek := t.substr(5)
+		return _enums[ek].purr if _enums.has(ek) else ""
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
 		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
@@ -790,16 +895,16 @@ func purr_of_ctx(t: String) -> String:
 	return ""
 
 
-## Whether a GDScript type can be carried by a Purr command (plain values, String, Entity, or List of plain values)
-func is_command_type(t: String) -> bool:
+## Whether a GDScript type can be carried by a Purr command (plain values, String, Entity, enums, or List of plain values)
+func is_command_type(t: String, ctx_cls := "") -> bool:
 	if t == "PackedScene" or t == "":
 		return false
-	if TYPES.has(t) or PACKED_ARRAYS.has(t) or t in NODE_TYPES or _classes.has(t):
+	if TYPES.has(t) or PACKED_ARRAYS.has(t) or t in NODE_TYPES or _classes.has(t) or resolve_enum(t, ctx_cls) != "":
 		return true
 	var g := parse_generic(t)
 	if g.size() == 2 and g[0] == "Array":
 		var elem: String = g[1]
-		return elem != "String" and elem != "PackedScene" and (TYPES.has(elem) or elem in NODE_TYPES or _classes.has(elem))
+		return elem != "String" and elem != "PackedScene" and (TYPES.has(elem) or elem in NODE_TYPES or _classes.has(elem) or resolve_enum(elem, ctx_cls) != "")
 	return false
 
 
@@ -1013,10 +1118,16 @@ func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, a
 	if found.params.size() > 2:
 		_error(found.line, 1, "PGD0097", "`%s` takes 0, 1 `(new_value)`, or 2 `(old_value, new_value)` parameters for `%s`." % [fn_name, mark])
 		return
+	var f_ctx := _ctx_type(ftype, owner_cls)
 	for p in found.params:
-		if p.type != "" and p.type != ftype:
-			_error(found.line, 1, "PGD0097", "`%s` watches `%s` (`%s`), so parameter `%s` must be `%s` (got `%s`)." % [fn_name, field_name, ftype, p.name, ftype, p.type])
-			return
+		if p.type != "":
+			var p_ctx := _ctx_type(p.type, info.name)
+			var ok_match: bool = (p.type == ftype) or (p_ctx != "" and p_ctx == f_ctx)
+			if not ok_match and bkind != "changed" and f_ctx.begins_with("Enum:") and p.type == "int":
+				ok_match = true
+			if not ok_match:
+				_error(found.line, 1, "PGD0097", "`%s` watches `%s` (`%s`), so parameter `%s` must be `%s` (got `%s`)." % [fn_name, field_name, ftype, p.name, ftype, p.type])
+				return
 	if bkind != "changed" and not b.chain.is_empty():
 		_error(b.chain[0].line, b.chain[0].col, "PGD0098", "`.%s(...)` orders simulated handlers (`Simulated.changed`), not `%s`." % [b.chain[0].name, mark])
 		return
@@ -1030,7 +1141,7 @@ func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, a
 		var orders := _parse_order_chain(info, resolved, fn_name, b.chain)
 		info.bound_sim[fn_name] = true
 		info.bindings.append({"kind": "changed", "purr_event": purr_event, "sig_name": field_name,
-			"field_type": ftype, "is_static": is_static, "fn": fn_name, "order": orders, "line": b.line, "col": b.col})
+			"field_type": ftype, "field_owner": owner_cls, "is_static": is_static, "fn": fn_name, "order": orders, "line": b.line, "col": b.col})
 	else:
 		if info.bound_sim.has(fn_name) or info.cmd_names.has(fn_name):
 			_error(b.line, b.col, "PGD0097", "`%s` is connected both to the match and to this machine (`%s`): give each its own function." % [fn_name, mark])
@@ -1568,7 +1679,13 @@ func _expr_const(e: Dictionary, type: String, cls := "") -> String:
 	var ctx := PurrLowerCtx.new(self, {}, "const")
 	ctx.const_class = cls
 	var r := ctx.expr(e)
-	return r[0] if r[1] != "" else ""
+	if r[1] == "":
+		return ""
+	if r[1] == "int":
+		var ek := resolve_enum(type, cls)
+		if ek != "":
+			return "%s(%s)" % [_enums[ek].purr, r[0]]
+	return r[0]
 
 
 # A script's `const NAME := value`: a constant of the game, `<Class>_<NAME>`, named in the class's code as NAME and
@@ -1721,6 +1838,8 @@ func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> PurrLowerCtx:
 		check_name(p)
 		var t := _ctx_type(p.type)
 		ctx.locals[p.name] = t if t != "" else p.type
+		if p.type != "":
+			ctx.local_raw_types[p.name] = p.type
 	return ctx
 
 
@@ -1921,8 +2040,9 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 
 
 func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> void:
-	var ctx_t := _ctx_type(binding.field_type)
-	var purr_t := _purr_type(binding.field_type)
+	var fowner: String = binding.get("field_owner", info.name)
+	var ctx_t := _ctx_type(binding.field_type, fowner)
+	var purr_t := _purr_type(binding.field_type, fowner)
 	if binding.get("is_static", false):
 		var ctx_s := _new_ctx(info, f, "helper")
 		var val_params := []
@@ -3048,6 +3168,10 @@ func _field_values(cls: String, values: Dictionary) -> Array:
 			var res = values[name]
 			if res is PackedScene and res.resource_path != "":
 				v = str(scene_of(res.resource_path))
+		elif resolve_enum(t, cls) != "":
+			var ek := resolve_enum(t, cls)
+			if typeof(values[name]) == TYPE_INT:
+				v = "%s(%d)" % [_enums[ek].purr, int(values[name])]
 		elif TYPES.has(t) or t.begins_with("Array["):
 			v = _value(values[name])
 		if v != "":
@@ -3522,6 +3646,7 @@ namespace Godot.Characters3D
         c.onWall = false;
         c.onCeiling = false;
         mut bool collided = false;
+        mut bool recovered = false;
         mut float3 at = body.position;
         mut float3 motion = c.velocity * dt;
         for (mut int i = 0; i < c.slides; i++)
@@ -3536,13 +3661,45 @@ namespace Godot.Characters3D
             collided = true;
             if (Math.LengthSq(hit.normal) < 0.5)
             {
-                at += c.up * gap;
-                continue;
+                float3 hMotion = motion - c.up * Math.Dot(motion, c.up);
+                if (Math.LengthSq(hMotion) > 0.000001)
+                {
+                    float3 back = -Math.Normalize(hMotion);
+                    at += back * (gap * 2.0);
+                    c.onWall = true;
+                    c.wallNormal = back;
+                    float intoW = Math.Dot(c.velocity, back);
+                    if (intoW < 0.0) c.velocity -= back * intoW;
+                    motion = c.up * Math.Dot(motion, c.up);
+                    continue;
+                }
+                if (!recovered)
+                {
+                    recovered = true;
+                    float3 lifted = at + c.up * (gap * 2.0);
+                    bool stillIn = CastCharacter(physics, body, c, lifted, motion, out var checkHit, filter);
+                    if (!stillIn || Math.LengthSq(checkHit.normal) >= 0.5)
+                    {
+                        at = lifted;
+                        continue;
+                    }
+                }
+                break;
             }
             float3 n = hit.normal;
+            float up = Math.Dot(n, c.up);
+            if (up >= floor && c.stopOnSlope && Math.LengthSq(motion - c.up * Math.Dot(motion, c.up)) < 0.000001)
+            {
+                c.onFloor = true;
+                c.floorNormal = n;
+                float downDist = -Math.Dot(motion, c.up) * hit.fraction - gap;
+                if (downDist > 0.0) at -= c.up * downDist;
+                float intoF = Math.Dot(c.velocity, c.up);
+                if (intoF < 0.0) c.velocity -= c.up * intoF;
+                break;
+            }
             at += motion * hit.fraction + n * gap;
             mut float3 rest = motion * (1.0 - hit.fraction);
-            float up = Math.Dot(n, c.up);
             if (up >= floor)
             {
                 c.onFloor = true;
@@ -3562,13 +3719,15 @@ namespace Godot.Characters3D
             float into = Math.Dot(c.velocity, n);
             if (into < 0.0) c.velocity -= n * into;
         }
-        if (!c.onFloor && was && Math.Dot(c.velocity, c.up) <= 0.0)
+        if (!c.onFloor && Math.Dot(c.velocity, c.up) <= 0.0)
         {
-            float3 down = c.up * -(c.snap + gap);
+            float probe = was ? (c.snap + gap) : (gap * 2.0);
+            float3 down = c.up * -probe;
             bool met = CastCharacter(physics, body, c, at, down, out var under, filter);
-            if (met && Math.Dot(under.normal, c.up) >= floor)
+            if (met && Math.LengthSq(under.normal) >= 0.5 && Math.Dot(under.normal, c.up) >= floor)
             {
-                at += down * under.fraction + under.normal * gap;
+                float drop = under.fraction * probe - gap;
+                if (drop > 0.0) at -= c.up * drop;
                 c.onFloor = true;
                 c.floorNormal = under.normal;
             }
@@ -3815,7 +3974,8 @@ func _declare_system(c: Dictionary) -> void:
 	var consts := {}
 	for k in c.consts:
 		consts[k.name] = k
-	_systems[c.name] = {"name": c.name, "file": c.file, "line": c.line, "consts": consts, "signals": signals,
+	var enums := _register_enums(c)
+	_systems[c.name] = {"name": c.name, "file": c.file, "line": c.line, "consts": consts, "enums": enums, "signals": signals,
 		"funcs": c.funcs, "bindings": [], "bound_sim": {}, "called_helpers": {}}
 	for k in c.consts:
 		if k.type == "" and k.value != null:
@@ -4069,6 +4229,8 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 			_type_error(p.get("line", f.line), p.get("col", 1), "PGD0056", "`%s`'s parameter `%s`" % [f.name, p.name], p.type, "%s: float" % p.name)
 			return
 		ctx.locals[p.name] = _ctx_type(p.type)
+		if p.type != "":
+			ctx.local_raw_types[p.name] = p.type
 		params.append("%s %s" % [t, p.name])
 	ctx.run(f.body)
 	var ret := "void"

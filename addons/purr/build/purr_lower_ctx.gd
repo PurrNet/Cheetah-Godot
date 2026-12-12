@@ -76,8 +76,10 @@ var called := {}         # the helpers called, by name
 var comp := ""
 var body_class := false
 var locals := {}
+var local_raw_types := {}  # local/param name -> raw GDScript type annotation (for body-type diagnostics)
 var renamed := {}        # a handler's parameter: the event's field it is
 var assigned := {}
+var _reparented_keep := {} # entity Purr expr -> true when reparented with keep_global_transform=true in this tick
 var delta_name := ""
 var delta_used := false
 var fixed_side := false  # true in physics touch/part handlers (Box3D/Box2D Touched/Parted)
@@ -101,6 +103,10 @@ var const_class := ""
 
 func _emitting() -> bool:
 	return not planning and not analyzing
+
+
+func _ctx_cls() -> String:
+	return info.get("name", fclass if fclass != "" else const_class)
 
 
 func _init(l: PurrLower, class_info: Dictionary, k: String) -> void:
@@ -186,18 +192,23 @@ func block(stmts: Array, depth: int) -> Array:
 				if type == "Dictionary" or (type == "" and r[1] == "EmptyDictionary"):
 					err(s, "PGD0008", "`%s` is an untyped Dictionary: write a typed dictionary so the match knows its keys and values, like `var %s: Dictionary[int, int] = {}` (or `Dictionary[int, bool]` for a set)." % [s.name, s.name])
 					continue
-				var t: String = lower._ctx_type(type) if type != "" else r[1]
+				var t: String = lower._ctx_type(type, _ctx_cls()) if type != "" else r[1]
 				var purr := lower.purr_of_ctx(t)
 				if t == "" or purr == "":
 					if type.begins_with("Dictionary["):
 						lower._type_error(s.line, s.col, "PGD0008", "`%s`" % s.name, type, "var %s: Dictionary[int, int] = {}" % s.name)
 					else:
-						err(s, "PGD0008", "`%s` needs a type the match has: `var %s: float = ...` (int, float, bool, String, Vector2, Vector3, Quaternion, Array[T], Dictionary[K, V], a simulated class)." % [s.name, s.name])
+						err(s, "PGD0008", "`%s` needs a type the match has: `var %s: float = ...` (int, float, bool, String, Vector2, Vector3, Quaternion, Array[T], Dictionary[K, V], an enum, a simulated class)." % [s.name, s.name])
 					continue
 				locals[s.name] = t
+				if type != "":
+					local_raw_types[s.name] = type
 				var rhs := ""
 				if r[0] != "":
-					rhs = " = " + r[0]
+					if t.begins_with("Enum:") and r[1] == "int":
+						rhs = " = %s(%s)" % [purr, r[0]]
+					else:
+						rhs = " = " + r[0]
 				out.append({"text": "%s%s%s %s%s;" % [pad, "mut " if assigned.has(s.name) else "", purr, s.name, rhs], "line": s.line})
 			"assign":
 				if _query_assign(s) or _shape_assign(s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out):
@@ -217,6 +228,9 @@ func block(stmts: Array, depth: int) -> Array:
 					var z_val := "1.0" if base_xf.ends_with("localScale") and s.op == "=" else "0.0"
 					out.append({"text": "%s%s %s float3((%s).x, (%s).y, %s);" % [pad, base_xf, s.op, v[0], v[0], z_val], "line": s.line})
 					continue
+				if t[1].begins_with("Enum:") and v[1] == "int" and s.op == "=":
+					out.append({"text": "%s%s = %s(%s);" % [pad, t[0], lower.purr_of_ctx(t[1]), v[0]], "line": s.line})
+					continue
 				out.append({"text": "%s%s %s %s;" % [pad, t[0], s.op, v[0]], "line": s.line})
 			"expr":
 				if _spawn_call(s, pad, out) or _layer_call(s, pad, out):
@@ -226,6 +240,7 @@ func block(stmts: Array, depth: int) -> Array:
 					var semi := "" if r[0].ends_with("}") else ";"
 					out.append({"text": "%s%s%s" % [pad, r[0], semi], "line": s.line})
 			"await":
+				_reparented_keep.clear()
 				if _is_physics_frame(s.e):
 					awaits = true
 					if lower._time_scaled:
@@ -255,18 +270,27 @@ func block(stmts: Array, depth: int) -> Array:
 				else:
 					out.append({"text": "%sawait Wait.Seconds(%s);" % [pad, t], "line": s.line})
 			"if":
+				var before_keep := _reparented_keep.duplicate()
+				var after_keep := before_keep.duplicate()
 				for b in s.branches.size():
 					var br: Array = s.branches[b]
 					var c := expr(br[0])
 					out.append({"text": "%s%sif (%s)" % [pad, "else " if b > 0 else "", c[0]], "line": br[0].line})
 					out.append({"text": pad + "{", "line": br[0].line})
+					_reparented_keep = before_keep.duplicate()
 					out.append_array(block(br[1], depth + 1))
+					for rk in _reparented_keep:
+						after_keep[rk] = true
 					out.append({"text": pad + "}", "line": br[0].line})
 				if s.else_body != null:
 					out.append({"text": pad + "else", "line": s.line})
 					out.append({"text": pad + "{", "line": s.line})
+					_reparented_keep = before_keep.duplicate()
 					out.append_array(block(s.else_body, depth + 1))
+					for rk in _reparented_keep:
+						after_keep[rk] = true
 					out.append({"text": pad + "}", "line": s.line})
+				_reparented_keep = after_keep
 			"while":
 				var c := expr(s.cond)
 				out.append({"text": "%swhile (%s)" % [pad, c[0]], "line": s.line})
@@ -902,11 +926,11 @@ func _match(s: Dictionary, pad: String, depth: int, out: Array) -> void:
 	var value: String = subject[0]
 	if s.subject.k != "name":
 		var t: String = subject[1]
-		if t == "" or (t != "PlayerID" and not TYPES.has(t) and not t.begins_with("Entity")):
-			err(s.subject, "PGD0041", "`match` here takes a value the match has (an int, a float, a bool, a vector, a node): this is a %s." % (t if t != "" else "value of no known type"))
+		if t == "" or (t != "PlayerID" and not TYPES.has(t) and not t.begins_with("Entity") and not t.begins_with("Enum:")):
+			err(s.subject, "PGD0041", "`match` here takes a value the match has (an int, a float, a bool, a vector, an enum, a node): this is a %s." % (t if t != "" else "value of no known type"))
 			return
 		value = "matched_%d" % s.line
-		out.append({"text": "%s%s %s = %s;" % [pad, TYPES.get(t, "Entity" if t.begins_with("Entity") else t), value, subject[0]], "line": s.line})
+		out.append({"text": "%s%s %s = %s;" % [pad, lower.purr_of_ctx(t), value, subject[0]], "line": s.line})
 	var first := true
 	for b in s.branches:
 		var tests := []
@@ -947,7 +971,7 @@ func _container_var(s: Dictionary, pad: String, out: Array) -> bool:
 	var type: String = s.type
 	if type == "" or (not type.begins_with("Array[") and not type.begins_with("Dictionary[")):
 		return false
-	var ct := lower._ctx_type(type)
+	var ct := lower._ctx_type(type, _ctx_cls())
 	var purr := lower.purr_of_ctx(ct)
 	if ct == "" or purr == "":
 		lower._type_error(s.line, s.col, "PGD0008", "`%s`" % s.name, type, "var %s: Array[int] = []" % s.name)
@@ -1381,6 +1405,10 @@ func _binary(e: Dictionary) -> Array:
 			return ["%s %s %s" % [l[0], op, _as_player_id(r)], "bool"]
 		if r[1] == "PlayerID" and l[1] == "int":
 			return ["%s %s %s" % [_as_player_id(l), op, r[0]], "bool"]
+		if l[1].begins_with("Enum:") and r[1] == "int":
+			return ["%s %s %s(%s)" % [l[0], op, lower.purr_of_ctx(l[1]), r[0]], "bool"]
+		if r[1].begins_with("Enum:") and l[1] == "int":
+			return ["%s(%s) %s %s" % [lower.purr_of_ctx(r[1]), l[0], op, r[0]], "bool"]
 	var type: String = l[1]
 	if op in ["==", "!=", "<", ">", "<=", ">=", "&&", "||"]:
 		type = "bool"
@@ -1410,7 +1438,12 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	var o := _name(t.obj, false)
 	# Its place, `other.global_position = v`: its body's or its Transform's, set through the World
 	var place: String = {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}.get(t.name, "")
-	if place != "" and o[1].begins_with("Entity") and not lower.declaring(o[1].substr(7), "fields", t.name) and o[0] != me():
+	if (place != "" or t.name in ["rotation", "scale"]) and o[1].begins_with("Entity") and not lower.declaring(o[1].substr(7), "fields", t.name) and o[0] != me():
+		if t.name in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has(o[0]):
+			err(t, "PGD0105", "`%s.%s` is local to its parent, and `%s` was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `%s.reparent(parent, false)` when setting local coordinates right away." % [id, t.name, id, id])
+			return true
+		if place == "":
+			return false
 		var v := expr(s.value)
 		if v[0] == "":
 			return true
@@ -1514,20 +1547,20 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return ["anim", "PurrAnimator"]
 	if not info.is_empty() and info.fields.has(id):
 		needs.comp = 2 if target else maxi(needs.comp, 1)
-		var t := lower._ctx_type(info.fields[id].type)
+		var t := lower._ctx_type(info.fields[id].type, info.name)
 		return ["%s.%s" % [comp, id], t]
 	# An ancestor's field (`extends Enemy`): its component, which this entity has too
 	var owner := lower.declaring(info.get("name", ""), "fields", id)
 	if owner != "":
 		needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
-		return ["%s.%s" % [PurrLower._comp_name(owner), id], lower._ctx_type(lower._classes[owner].fields[id].type)]
+		return ["%s.%s" % [PurrLower._comp_name(owner), id], lower._ctx_type(lower._classes[owner].fields[id].type, owner)]
 	# Simulated `static var` on this class or an ancestor (`<Class>Statics` singleton)
 	if not info.is_empty() and lower._behavior_trees.has("%s.%s" % [info.name, id]):
 		return ["", "BehaviorTree:%s.%s" % [info.name, id]]
 	var st_owner := lower.declaring(info.get("name", ""), "statics", id)
 	if st_owner != "":
 		needs.statics[st_owner] = 2 if target else maxi(needs.statics.get(st_owner, 0), 1)
-		return ["%sStatics.%s" % [PurrLower._comp_name(st_owner), id], lower._ctx_type(lower._classes[st_owner].statics[id].type)]
+		return ["%sStatics.%s" % [PurrLower._comp_name(st_owner), id], lower._ctx_type(lower._classes[st_owner].statics[id].type, st_owner)]
 	if not info.is_empty() and info.local_fields.has(id):
 		err(e, "PGD0074", "`%s` is this machine's field (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it the match's state." % id)
 		return ["", ""]
@@ -1601,6 +1634,9 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 	if map.has(id):
 		if info.is_empty():
 			return []
+		if target and not body_class and id in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has(me()):
+			err(e, "PGD0105", "`%s` is local to the parent, and this node was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `reparent(parent, false)` when setting local coordinates right away." % id)
+			return ["", ""]
 		needs.xf = 2 if target else maxi(needs.xf, 1)
 		return map[id]
 	if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis", "scale"]:
@@ -1769,6 +1805,10 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		if bmap.has(name):
 			lower.uses_behaviortrees = true
 			return ["BehaviorTrees.Status." + bmap[name], "BehaviorStatus"]
+	if obj.k == "attr" and obj.obj.k == "name" and not locals.has(obj.obj.id):
+		var enum_type: String = obj.obj.id + "." + obj.name
+		if lower.shared_types.has(enum_type) and name in lower.shared_types[enum_type].members:
+			return [enum_type + "." + name, enum_type]
 	if obj.k == "attr" and obj.obj.k == "name" and obj.obj.id == "Navigation" and obj.name == "PathStatus":
 		var nmap := {"COMPLETE": "Complete", "PARTIAL": "Partial", "INVALID": "Invalid"}
 		if nmap.has(name):
@@ -1804,6 +1844,29 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return ["%s%d(%s)" % ["int" if is_int else "float", 3 if three else 2, c[name]], obj.id]
 	if obj.k == "name" and obj.id == "Quaternion" and name == "IDENTITY":
 		return ["quaternion.identity", "Quaternion"]
+	# GDScript enum member read: `EnumName.MEMBER` (in this class or ancestor) or `ClassName.EnumName.MEMBER`
+	if obj.k == "name" and not locals.has(obj.id):
+		var ek := lower.resolve_enum(obj.id, _ctx_cls())
+		if ek != "":
+			if target:
+				err(e, "PGD0031", "`%s.%s` is an enum value: it isn't set." % [obj.id, name])
+				return ["", ""]
+			var einfo: Dictionary = lower._enums[ek]
+			if einfo.members.has(name):
+				return ["%s.%s" % [einfo.purr, name], "Enum:" + ek]
+			err(e, "PGD0022", "enum `%s` has no member `%s`." % [obj.id, name])
+			return ["", ""]
+	if obj.k == "attr" and obj.obj.k == "name" and not locals.has(obj.obj.id):
+		var qek := "%s.%s" % [obj.obj.id, obj.name]
+		if lower._enums.has(qek):
+			if target:
+				err(e, "PGD0031", "`%s.%s` is an enum value: it isn't set." % [qek, name])
+				return ["", ""]
+			var einfo: Dictionary = lower._enums[qek]
+			if einfo.members.has(name):
+				return ["%s.%s" % [einfo.purr, name], "Enum:" + qek]
+			err(e, "PGD0022", "enum `%s` has no member `%s`." % [qek, name])
+			return ["", ""]
 	# Another script's const or simulated static var, `Target.SWAY` / `Coin.collected`
 	if obj.k == "name" and not locals.has(obj.id) and (lower._classes.has(obj.id) or lower._systems.has(obj.id)):
 		var k := _const(obj.id, name)
@@ -1818,7 +1881,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			var st_cls := lower.declaring(obj.id, "statics", name)
 			if st_cls != "":
 				needs.statics[st_cls] = 2 if target else maxi(needs.statics.get(st_cls, 0), 1)
-				return ["%sStatics.%s" % [PurrLower._comp_name(st_cls), name], lower._ctx_type(lower._classes[st_cls].statics[name].type)]
+				return ["%sStatics.%s" % [PurrLower._comp_name(st_cls), name], lower._ctx_type(lower._classes[st_cls].statics[name].type, st_cls)]
 			if lower._classes[obj.id].local_statics.has(name):
 				err(e, "PGD0074", "`%s.%s` is this machine's static variable (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it simulated." % [obj.id, name])
 				return ["", ""]
@@ -1855,7 +1918,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				err(e, "PGD0059", "`%s.%s` is another node's field: a node found by find_all is read here; change it by emitting a signal it handles." % [obj.id, name])
 				return ["", ""]
 			needs.queries[cls] = true
-			return ["%s.%s.%s" % [obj.id, PurrLower._comp_name(cls), name], lower._ctx_type(ci.fields[name].type)]
+			return ["%s.%s.%s" % [obj.id, PurrLower._comp_name(cls), name], lower._ctx_type(ci.fields[name].type, cls)]
 		var owner := lower.declaring(cls, "fields", name)
 		if owner != "" and not target:
 			# A field its class inherits: the ancestor's component, through the World
@@ -1868,6 +1931,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		return ["%s.%s" % [o[0], name], "int" if o[1].ends_with("i") else "float"]
 	if o[1] == "Quaternion" and name in ["x", "y", "z", "w"]:
 		return ["%s.value.%s" % [o[0], name], "float"]
+	if lower.shared_types.has(o[1]) and lower.shared_types[o[1]].fields.has(name):
+		return [o[0] + "." + name, lower.shared_types[o[1]].fields[name]]
 	if o[1] == "Geometry.Mesh":
 		lower.uses_geometry = true
 		var gm := {"vertices": "Array[Vector3]", "normals": "Array[Vector3]", "tangents": "Array[Vector4]",
@@ -2058,6 +2123,25 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Session" and not locals.has("Session"):
 		err(e, "PGD0100", "`Session.%s(...)` manages this machine's connection and isn't called from simulated code: call it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % callee.name)
 		return ["", ""]
+	if callee.k == "attr" and callee.obj.k == "name" and not locals.has(callee.obj.id):
+		var key: String = callee.obj.id + "." + callee.name
+		if lower.shared_helpers.has(key):
+			var helper: Dictionary = lower.shared_helpers[key]
+			if e.args.size() != helper.count:
+				return _bad_arity(e, key, helper.count)
+			var values := PackedStringArray()
+			for arg in e.args:
+				var value := expr(arg)
+				if value[0] == "":
+					return ["", ""]
+				values.append(value[0])
+			return ["%s(%s)" % [helper.name, ", ".join(values)], helper.result]
+	if callee.k == "attr" and callee.name == "new" and callee.obj.k == "attr" and callee.obj.obj.k == "name":
+		var shared_type: String = callee.obj.obj.id + "." + callee.obj.name
+		if lower.shared_types.has(shared_type) and lower.shared_types[shared_type].members.is_empty():
+			if not e.args.is_empty():
+				return _bad_arity(e, shared_type + ".new", 0)
+			return [shared_type + " { }", shared_type]
 	# Geometry.MeshData.new() / Geometry.Mesh.new() / Geometry.Bounds.new()
 	if callee.k == "attr" and callee.name == "new" and callee.obj.k == "attr" \
 			and callee.obj.obj.k == "name" and callee.obj.obj.id == "Geometry":
@@ -2111,6 +2195,14 @@ func _call(e: Dictionary) -> Array:
 		var d := expr(e.args[0])
 		var up: String = expr(e.args[1])[0] if e.args.size() > 1 else "float3(0, 1, 0)"
 		return ["quaternion.LookRotation(-(%s), %s)" % [d[0], up], "Basis"]
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Quaternion" and not locals.has("Quaternion"):
+		if callee.name == "from_euler":
+			if e.args.size() != 1:
+				return _bad_arity(e, "Quaternion.from_euler", 1)
+			var ev := expr(e.args[0])
+			if ev[0] == "":
+				return ["", ""]
+			return ["quaternion.Euler(%s)" % ev[0], "Quaternion"]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "multiplayer" and callee.name == "get_remote_sender_id":
 		err(e, "PGD0069", "`multiplayer.get_remote_sender_id()` isn't used in simulated code: declare a command with `Simulated.command(fn).with_sender()` in `_ready()` and read its `sender: int` first parameter.")
 		return ["", ""]
@@ -2166,6 +2258,9 @@ func _call(e: Dictionary) -> Array:
 			"float": return ["float(%s)" % joined, "float"]
 			"is_instance_valid":
 				return ["%s != default" % joined, "bool"]
+		var cast_ek := lower.resolve_enum(name, _ctx_cls())
+		if cast_ek != "" and args.size() == 1:
+			return ["%s(%s)" % [lower._enums[cast_ek].purr, joined], "Enum:" + cast_ek]
 		if name in ["floori", "ceili", "roundi"]:
 			var fn: String = {"floori": "Floor", "ceili": "Ceil", "roundi": "Round"}[name]
 			return ["int(Math.%s(%s))" % [fn, joined], "int"]
@@ -2269,6 +2364,14 @@ func _call(e: Dictionary) -> Array:
 		match name:
 			"queue_free":
 				return ["%s.Destroy()" % o[0], "void"]
+			"reparent":
+				return _reparent_call(e, o[0], o[1], false, callee.obj, args)
+			"get_parent":
+				return _hierarchy_call(e, o[0], "get_parent", args)
+			"get_child_count":
+				return _hierarchy_call(e, o[0], "get_child_count", args)
+			"get_child":
+				return _hierarchy_call(e, o[0], "get_child", args)
 			"apply_central_impulse":
 				needs.world = 2
 				lower._helpers_used["Impulse"] = true
@@ -2303,8 +2406,26 @@ func _call(e: Dictionary) -> Array:
 		var rest := [o[0]]
 		rest.append_array(texts)
 		return ["Math.%s(%s)" % [m[0], ", ".join(rest)], m[1] if m[1] != "" else o[1]]
-	if o[1] == "Quaternion" and name in ["normalized", "inverse"]:
-		return ["Math.%s(%s)" % ["Normalize" if name == "normalized" else "Inverse", o[0]], "Quaternion"]
+	if o[1] == "Quaternion":
+		match name:
+			"normalized":
+				if not args.is_empty(): return _bad_arity(e, "Quaternion.normalized", 0)
+				return ["Math.Normalize(%s)" % o[0], "Quaternion"]
+			"inverse":
+				if not args.is_empty(): return _bad_arity(e, "Quaternion.inverse", 0)
+				return ["Math.Inverse(%s)" % o[0], "Quaternion"]
+			"slerp":
+				if args.size() != 2: return _bad_arity(e, "Quaternion.slerp", 2)
+				return ["Math.Slerp(%s, %s, %s)" % [o[0], texts[0], texts[1]], "Quaternion"]
+			"dot":
+				if args.size() != 1: return _bad_arity(e, "Quaternion.dot", 1)
+				return ["Math.Dot(%s, %s)" % [o[0], texts[0]], "float"]
+			"get_euler":
+				if args.size() > 1:
+					err(e, "PGD0022", "`Quaternion.get_euler()` takes no arguments (YXZ order) in simulated code.")
+					return ["", ""]
+				lower._extra_helpers["QuatToEuler"] = "    float3 QuatToEuler(quaternion q)\n    {\n        float4 v = Math.Normalize(q).value;\n        float sinx = Math.Clamp(2.0 * (v.w * v.x - v.y * v.z), -1.0, 1.0);\n        float ex = Math.Asin(sinx);\n        if (Math.Abs(sinx) >= 0.99999)\n        {\n            float m00 = 1.0 - 2.0 * (v.y * v.y + v.z * v.z);\n            float m20 = 2.0 * (v.x * v.z - v.w * v.y);\n            return float3(ex, Math.Atan2(-m20, m00), 0.0);\n        }\n        float m02 = 2.0 * (v.x * v.z + v.w * v.y);\n        float m22 = 1.0 - 2.0 * (v.x * v.x + v.y * v.y);\n        float m10 = 2.0 * (v.x * v.y + v.w * v.z);\n        float m11 = 1.0 - 2.0 * (v.x * v.x + v.z * v.z);\n        return float3(ex, Math.Atan2(m02, m22), Math.Atan2(m10, m11));\n    }"
+				return ["Godot.QuatToEuler(%s)" % o[0], "Vector3"]
 	err(e, "PGD0022", "`%s.%s(...)` isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % [o[1], name])
 	return ["", ""]
 
@@ -2342,6 +2463,14 @@ func _own_call(e: Dictionary, name: String) -> Array:
 	match name:
 		"queue_free":
 			return ["%s.Destroy()" % me(), "void"]
+		"reparent":
+			return _reparent_call(e, me(), "Entity:" + info.get("name", ""), true)
+		"get_parent":
+			return _hierarchy_call(e, me(), "get_parent")
+		"get_child_count":
+			return _hierarchy_call(e, me(), "get_child_count")
+		"get_child":
+			return _hierarchy_call(e, me(), "get_child")
 		"apply_central_impulse":
 			if not body_class or e.args.size() != 1:
 				return []
@@ -2382,6 +2511,127 @@ func _own_call(e: Dictionary, name: String) -> Array:
 				called[name] = true
 				return _helper_call(e, f, cls)
 	return []
+
+
+const PHYSICS_BODY_TYPES := [
+	"SimulatedRigidBody3D", "SimulatedAnimatableBody3D", "SimulatedCharacterBody3D", "SimulatedArea3D",
+	"RigidBody3D", "AnimatableBody3D", "CharacterBody3D", "StaticBody3D", "Area3D", "PhysicsBody3D", "CollisionObject3D",
+	"SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
+	"RigidBody2D", "AnimatableBody2D", "CharacterBody2D", "StaticBody2D", "Area2D", "PhysicsBody2D", "CollisionObject2D",
+]
+
+
+func _physics_body_of(node_expr: Dictionary, ctx_type: String, is_self: bool) -> String:
+	if is_self:
+		if not node_expr.is_empty() and node_expr.k == "name" and sys_params.has(node_expr.id):
+			var sp_base: String = sys_params[node_expr.id].base
+			if PurrLower.BASES.get(sp_base, "") != "":
+				return sp_base
+		elif body_class:
+			return "%s (%s)" % [info.name, info.base]
+		return ""
+	if ctx_type.begins_with("Entity:"):
+		var cls := ctx_type.substr(7)
+		if lower._classes.has(cls) and PurrLower.BASES.get(lower._classes[cls].base, "") != "":
+			return "%s (%s)" % [cls, lower._classes[cls].base]
+	if node_expr.is_empty():
+		return ""
+	if node_expr.k == "name":
+		var id: String = node_expr.id
+		if id == "self" and body_class:
+			return "%s (%s)" % [info.name, info.base]
+		if sys_params.has(id) and PurrLower.BASES.get(sys_params[id].base, "") != "":
+			return sys_params[id].base
+		if local_raw_types.has(id) and str(local_raw_types[id]) in PHYSICS_BODY_TYPES:
+			return str(local_raw_types[id])
+		if not info.is_empty():
+			var owner_cls := lower.declaring(info.name, "fields", id)
+			if owner_cls != "":
+				var ft: String = lower._classes[owner_cls].fields[id].type
+				if ft in PHYSICS_BODY_TYPES:
+					return ft
+	elif node_expr.k == "attr" and node_expr.obj.k == "name" and node_expr.obj.id == "self" and not info.is_empty():
+		var owner_cls := lower.declaring(info.name, "fields", node_expr.name)
+		if owner_cls != "":
+			var ft: String = lower._classes[owner_cls].fields[node_expr.name].type
+			if ft in PHYSICS_BODY_TYPES:
+				return ft
+	elif node_expr.k == "binary" and node_expr.op == "as" and node_expr.r.k == "name" and str(node_expr.r.id) in PHYSICS_BODY_TYPES:
+		return str(node_expr.r.id)
+	return ""
+
+
+func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_self: bool, target_node: Dictionary = {}, pre_args = null) -> Array:
+	if e.args.size() < 1 or e.args.size() > 2:
+		err(e, "PGD0104", "`reparent` takes the new parent and an optional `keep_global_transform` bool (`reparent(parent)`, `reparent(parent, false)`, or `reparent(null)` to detach).")
+		return ["", ""]
+	var self_body := _physics_body_of(target_node, target_type, is_self)
+	if self_body != "":
+		err(e, "PGD0104", "`reparent()` isn't supported on physics bodies (%s moves in physics space without a `Transform`): reparent a `SimulatedIdentity` or `SimulatedIdentity2D` node instead." % self_body)
+		return ["", ""]
+	var p: Array = pre_args[0] if pre_args != null else expr(e.args[0])
+	if p[0] == "":
+		return ["", ""]
+	if p[1] != "Null" and not p[1].begins_with("Entity"):
+		err(e.args[0], "PGD0104", "`reparent` expects a simulated node or `null`: this is a %s." % p[1])
+		return ["", ""]
+	if p[1] != "Null":
+		var parent_body := _physics_body_of(e.args[0], p[1], false)
+		if parent_body != "":
+			err(e.args[0], "PGD0104", "`reparent()` can't target a physics body (%s doesn't carry a `Transform`): reparent under a `SimulatedIdentity` or `SimulatedIdentity2D` node instead." % parent_body)
+			return ["", ""]
+	var keep_arg := ""
+	var keep_is_true := true
+	if e.args.size() == 2:
+		var k: Array = pre_args[1] if pre_args != null else expr(e.args[1])
+		if k[0] == "":
+			return ["", ""]
+		if k[1] != "bool":
+			err(e.args[1], "PGD0104", "`reparent`'s second argument (`keep_global_transform`) must be a bool: this is a %s." % k[1])
+			return ["", ""]
+		if e.args[1].k == "bool":
+			if e.args[1].value:
+				keep_is_true = true
+			else:
+				keep_is_true = false
+				keep_arg = ", false"
+		else:
+			keep_is_true = false
+			keep_arg = ", " + k[0]
+	if keep_is_true:
+		_reparented_keep[target_expr] = true
+	else:
+		_reparented_keep.erase(target_expr)
+	return ["%s.SetParent(%s%s)" % [target_expr, p[0], keep_arg], "void"]
+
+
+func _hierarchy_call(e: Dictionary, target_expr: String, name: String, pre_args = null) -> Array:
+	match name:
+		"get_parent":
+			if not e.args.is_empty():
+				err(e, "PGD0104", "`get_parent()` takes no arguments.")
+				return ["", ""]
+			needs.world = maxi(needs.world, 1)
+			return ["world.Parent(%s)" % target_expr, "Entity"]
+		"get_child_count":
+			if not e.args.is_empty():
+				err(e, "PGD0104", "`get_child_count()` takes no arguments.")
+				return ["", ""]
+			needs.world = maxi(needs.world, 1)
+			return ["world.ChildCount(%s)" % target_expr, "int"]
+		"get_child":
+			if e.args.size() != 1:
+				err(e, "PGD0104", "`get_child(idx)` takes one integer index.")
+				return ["", ""]
+			var idx: Array = pre_args[0] if pre_args != null else expr(e.args[0])
+			if idx[0] == "":
+				return ["", ""]
+			if idx[1] != "int":
+				err(e.args[0], "PGD0104", "`get_child(idx)` expects an int index: this is a %s." % idx[1])
+				return ["", ""]
+			needs.world = maxi(needs.world, 1)
+			return ["world.Child(%s, %s)" % [target_expr, idx[0]], "Entity"]
+	return ["", ""]
 
 
 # Godot's own methods of a 2D body this node is: a RigidBody2D's forces and impulses (a force is the step's: its
@@ -2719,7 +2969,7 @@ func _helper_call(e: Dictionary, f: Dictionary, cls: String, fn_name := "") -> A
 	if n.me:
 		me()
 	texts.append_array(lower._args(lower._classes[cls], n, me() if n.me else ""))
-	var ret := lower._ctx_type(f.ret) if f.ret != "" and f.ret != "void" else "void"
+	var ret := lower._ctx_type(f.ret, cls) if f.ret != "" and f.ret != "void" else "void"
 	var callee := fn_name if fn_name != "" else "%s_%s" % [cls, f.name]
 	return ["%s(%s)" % [callee, ", ".join(texts)], ret]
 
@@ -3261,15 +3511,15 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 		var ci: Dictionary = lower._classes[cls]
 		if ci.fields.has(name):
 			sp.mode = 2 if target else maxi(sp.mode, 1)
-			return ["%s.%s" % [pid, name], lower._ctx_type(ci.fields[name].type)]
+			return ["%s.%s" % [pid, name], lower._ctx_type(ci.fields[name].type, cls)]
 		var owner := lower.declaring(cls, "fields", name)
 		if owner != "":
 			for other_id in sys_params:
 				if sys_params[other_id].kind == "comp" and sys_params[other_id].cls == owner:
 					sys_params[other_id].mode = 2 if target else maxi(sys_params[other_id].mode, 1)
-					return ["%s.%s" % [other_id, name], lower._ctx_type(lower._classes[owner].fields[name].type)]
+					return ["%s.%s" % [other_id, name], lower._ctx_type(lower._classes[owner].fields[name].type, owner)]
 			needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
-			return ["%s.%s" % [PurrLower._comp_name(owner), name], lower._ctx_type(lower._classes[owner].fields[name].type)]
+			return ["%s.%s" % [PurrLower._comp_name(owner), name], lower._ctx_type(lower._classes[owner].fields[name].type, owner)]
 		if ci.local_fields.has(name):
 			err(e, "PGD0074", "`%s` is this machine's field (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it the match's state." % name)
 			return ["", ""]
@@ -3337,6 +3587,9 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 		var map := {"position": ["transform.localPosition", "Vector3"], "global_position": ["transform.position", "Vector3"],
 			"quaternion": ["transform.localRotation", "Quaternion"], "scale": ["transform.localScale", "Vector3"]}
 		if map.has(id):
+			if target and id in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has("this"):
+				err(e, "PGD0105", "`%s` is local to the parent, and this node was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `reparent(parent, false)` when setting local coordinates right away." % id)
+				return ["", ""]
 			needs.xf = 2 if target else maxi(needs.xf, 1)
 			return map[id]
 		if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis"]:
@@ -3350,6 +3603,14 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 	match name:
 		"queue_free":
 			return ["this.Destroy()", "void"]
+		"reparent":
+			return _reparent_call(e, "this", "Entity:" + sp.cls if sp.cls != "" else "Entity", true, {"k": "name", "id": pid})
+		"get_parent":
+			return _hierarchy_call(e, "this", "get_parent")
+		"get_child_count":
+			return _hierarchy_call(e, "this", "get_child_count")
+		"get_child":
+			return _hierarchy_call(e, "this", "get_child")
 		"give_ownership":
 			if e.args.size() != 1:
 				err(e, "PGD0100", "`give_ownership(player)` takes one player argument.")
@@ -3525,7 +3786,7 @@ func _sys_helper_call(e: Dictionary, pid: String, sp: Dictionary, f: Dictionary,
 		texts.append("every" + q)
 	if n.me:
 		texts.append("this")
-	var ret := lower._ctx_type(f.ret) if f.ret != "" and f.ret != "void" else "void"
+	var ret := lower._ctx_type(f.ret, hcls) if f.ret != "" and f.ret != "void" else "void"
 	return ["%s_%s(%s)" % [hcls, f.name, ", ".join(texts)], ret]
 
 

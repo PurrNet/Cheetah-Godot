@@ -26,7 +26,7 @@ static func describe(node: Node, node_key := "") -> Dictionary:
 	var explicit_triggers := {}
 	var blend_params := {}
 	if purr_anim != null:
-		apply_root_motion = bool(_read_prop(purr_anim, "apply_root_motion", "ApplyRootMotion", false))
+		apply_root_motion = bool(_read_prop(purr_anim, "apply_root_motion", "ApplyRootMotion", _read_prop(purr_anim, "applyRootMotion", "", false)))
 		speed = float(_read_prop(purr_anim, "speed", "Speed", 1.0))
 		var trig_val = _read_prop(purr_anim, "triggers", "Triggers", [])
 		if trig_val is PackedStringArray or trig_val is Array:
@@ -37,6 +37,27 @@ static func describe(node: Node, node_key := "") -> Dictionary:
 		var bp_val = _read_prop(purr_anim, "blend_parameters", "BlendParameters", {})
 		if bp_val is Dictionary:
 			blend_params = bp_val
+		elif bp_val is PackedStringArray or bp_val is Array:
+			for entry in bp_val:
+				var s := str(entry).strip_edges()
+				var eq := s.find("=")
+				if eq > 0:
+					var state_key := s.substr(0, eq).strip_edges()
+					var param_val := s.substr(eq + 1).strip_edges()
+					if state_key != "" and param_val != "":
+						if param_val.contains(","):
+							var parts := param_val.split(",", false)
+							var pair := []
+							for p in parts:
+								var ps := p.strip_edges()
+								if ps != "":
+									pair.append(ps)
+							if pair.size() == 1:
+								blend_params[state_key] = pair[0]
+							elif pair.size() >= 2:
+								blend_params[state_key] = pair
+						else:
+							blend_params[state_key] = param_val
 
 	var raw_id := node_key if node_key != "" else str(node.name)
 	var res_path := ""
@@ -436,7 +457,10 @@ static func _bake_motion(
 		var bs := anim_node as AnimationNodeBlendSpace1D
 		var pcount := bs.get_blend_point_count()
 		if pcount > 0:
-			var pname := str(blend_params.get(sname, sname))
+			var bp = blend_params.get(sname, sname)
+			var pname := str(bp[0]) if (bp is Array and not bp.is_empty()) else str(bp).split(",")[0].strip_edges()
+			if pname == "":
+				pname = sname
 			var px := _ensure_param(params, param_index, pname, "Float", 0.0)
 			var pts := []
 			for i in pcount:

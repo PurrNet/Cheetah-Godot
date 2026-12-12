@@ -1,5 +1,4 @@
 // Chunk streaming viewer on a Godot C# player node: lowers to Chunks.Viewer.
-// notes/chunks.md, notes/csharp-surface.md (ah).
 
 using Godot;
 

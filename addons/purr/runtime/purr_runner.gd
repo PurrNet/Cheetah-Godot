@@ -100,6 +100,9 @@ func _ready() -> void:
 			return
 		Match._reset()
 		simulation = ClassDB.instantiate("PurrSimulation")
+	if OS.has_feature("editor") and OS.has_environment("PURR_EDITOR_PLAY"):
+		build_folder = OS.get_environment("PURR_EDITOR_PLAY")
+		load("res://addons/purr/build/purr_play_watch.gd").new().follow(self, build_folder)
 	var folder := game_folder()
 	if not simulation.open(folder, arguments, tick_rate, project_key()):
 		_fail(simulation.last_error())
@@ -230,6 +233,9 @@ var _slot_scale2: Array = []
 var _slot_has_entity := PackedByteArray()
 var _slot_is_3d := PackedByteArray()
 var _slot_is_2d := PackedByteArray()
+var _slot_home_parent: Array = []
+var _slot_sim_parent := PackedInt32Array()
+var _slot_strayed := PackedByteArray()
 var _owner_of := {}      # slot: player id
 var _last_me := -1
 var _nested_local := {}  # _nodes index: [slot, Transform3D, parent _nodes index]
@@ -463,10 +469,15 @@ func _ensure_slot(s: int) -> void:
 	_slot_has_entity.resize(need)
 	_slot_is_3d.resize(need)
 	_slot_is_2d.resize(need)
+	_slot_home_parent.resize(need)
+	_slot_sim_parent.resize(need)
+	_slot_strayed.resize(need)
 	for i in range(old, need):
 		_slot_source_at[i] = -1
 		_slot_scene_id[i] = -1
 		_slot_part_node[i] = -1
+		_slot_sim_parent[i] = -1
+		_slot_strayed[i] = 0
 
 
 func _bind_slot_components(s: int, comp_entries: Array, birth: int, lineage: int, owner_player: int, me: int) -> bool:
@@ -548,12 +559,20 @@ func _apply_step(step: Array) -> void:
 				_slot_part_parent[s] = null
 				_slot_scale3[s] = null
 				_slot_scale2[s] = null
+				var was_home = _slot_home_parent[s]
+				var was_strayed := _slot_strayed[s]
+				_slot_home_parent[s] = null
+				_slot_sim_parent[s] = -1
+				_slot_strayed[s] = 0
 				if was != null and is_instance_valid(was):
 					var gone: Node = was
 					_leaving[s] = gone
 					if key != "":
 						_leaving_by_entity[key] = gone
 					if _slot_is_scene_node[s] != 0:
+						if was_strayed != 0:
+							var home: Node = was_home as Node if was_home != null and is_instance_valid(was_home) and was_home is Node else _scene_root
+							_reparent_node(gone, home)
 						if gone.has_method(&"_PurrSetEntity"):
 							gone.call(&"_PurrSetEntity", 0, 0, false, 0, false)
 						elif _slot_has_entity[s] != 0:
@@ -624,6 +643,9 @@ func _apply_step(step: Array) -> void:
 			if node == null:
 				continue
 			_slot_node[s] = node
+			_slot_home_parent[s] = node.get_parent()
+			_slot_sim_parent[s] = -1
+			_slot_strayed[s] = 0
 			_slot_key[s] = key
 			_by_entity[key] = node
 			_slot_is_scene_node[s] = is_scene_node
@@ -683,6 +705,10 @@ func _apply_step(step: Array) -> void:
 			if need_sync:
 				_sync_view_want()
 
+	var parent_changes = step[22] if step.size() > 22 else null
+	if parent_changes != null:
+		_apply_parents(parent_changes as PackedInt32Array)
+
 	var b3_slots = step[10]
 	if b3_slots != null:
 		any_moved = true
@@ -735,16 +761,24 @@ func _apply_step(step: Array) -> void:
 						Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
 						* Basis.from_scale(Vector3(vals[j + 7], vals[j + 8], vals[j + 9])),
 						Vector3(vals[j], vals[j + 1], vals[j + 2]))
-					var pnode := _slot_part_node[s]
-					if pnode >= 0:
-						_part_local[s] = [pnode, s, local, _slot_part_parent[s]]
-					else:
-						var at := _slot_source_at[s]
-						var up := _parents[at] if at >= 0 and at < _parents.size() else -1
-						if up >= 0:
-							_nested_local[at] = [s, local, up]
+					var sim_parent := _slot_sim_parent[s]
+					if _slot_strayed[s] == 0:
+						var pnode := _slot_part_node[s]
+						if pnode >= 0:
+							_part_local[s] = [pnode, s, local, _slot_part_parent[s]]
 						else:
-							(raw as Node3D).global_transform = local
+							var at := _slot_source_at[s]
+							var up := _parents[at] if at >= 0 and at < _parents.size() else -1
+							if up >= 0:
+								_nested_local[at] = [s, local, up]
+							elif sim_parent >= 0:
+								_apply_dynamic_transform_3d(raw as Node3D, sim_parent, local)
+							else:
+								(raw as Node3D).global_transform = local
+					elif sim_parent >= 0:
+						_apply_dynamic_transform_3d(raw as Node3D, sim_parent, local)
+					else:
+						(raw as Node3D).global_transform = local
 			elif s < _slot_node.size() and _slot_is_2d[s] != 0:
 				var raw = _slot_node[s]
 				if raw != null and is_instance_valid(raw):
@@ -754,7 +788,12 @@ func _apply_step(step: Array) -> void:
 					var sx := vals[j + 7]
 					var sy := vals[j + 8]
 					var scale := Vector2(sx if sx != 0.0 else 1.0, sy if sy != 0.0 else 1.0)
-					n2.global_transform = Transform2D(ang, scale, 0.0, Vector2(vals[j], vals[j + 1]))
+					var local2 := Transform2D(ang, scale, 0.0, Vector2(vals[j], vals[j + 1]))
+					var sim_parent := _slot_sim_parent[s]
+					if sim_parent >= 0:
+						_apply_dynamic_transform_2d(n2, sim_parent, local2)
+					else:
+						n2.global_transform = local2
 			j += 10
 
 	if any_moved:
@@ -861,6 +900,7 @@ func _apply_step(step: Array) -> void:
 		var sc_arr: Array = singleton_changes
 		var si := 0
 		var sn := sc_arr.size()
+		var csharp_singletons := {}
 		while si < sn:
 			var tname: String = sc_arr[si]
 			var fname: StringName = sc_arr[si + 1]
@@ -876,8 +916,13 @@ func _apply_step(step: Array) -> void:
 			elif tname.ends_with("Statics"):
 				var cls_name := tname.substr(0, tname.length() - 7)
 				var sc: Script = _class_scripts.get(cls_name)
-				if sc != null:
+				if sc is GDScript:
 					_write_script_static(sc, fname, val)
+				var sdict: Dictionary = csharp_singletons.get(tname, {})
+				sdict[String(fname)] = _convert_val(val)
+				csharp_singletons[tname] = sdict
+		if not csharp_singletons.is_empty():
+			_sync_csharp_statics(csharp_singletons)
 
 	var events = step[18]
 	if events != null:
@@ -889,6 +934,118 @@ func _apply_step(step: Array) -> void:
 	for raw in _slot_node:
 		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchViews"):
 			raw.call(&"_PurrDispatchViews")
+
+
+func _baked_parent_of(s: int) -> Node:
+	if _slot_part_node[s] >= 0:
+		var pp = _slot_part_parent[s]
+		return pp as Node if pp != null and is_instance_valid(pp) else null
+	var at := _slot_source_at[s]
+	if at >= 0 and at < _parents.size():
+		var up := _parents[at]
+		if up >= 0 and up < _nodes.size():
+			var pn = _nodes[up]
+			return pn as Node if pn != null and is_instance_valid(pn) else null
+	return null
+
+
+func _reparent_node(node: Node, target: Node) -> void:
+	if target == null or not is_instance_valid(target):
+		return
+	if node == target or node.is_ancestor_of(target):
+		return
+	var cur := node.get_parent()
+	if cur == target:
+		return
+	var prev_owner := node.owner
+	if cur != null:
+		cur.remove_child(node)
+	target.add_child(node)
+	if prev_owner != null and is_instance_valid(prev_owner) and prev_owner.is_ancestor_of(node):
+		node.owner = prev_owner
+
+
+func _apply_parents(changes: PackedInt32Array) -> void:
+	var i := 0
+	var n := changes.size()
+	while i + 1 < n:
+		var s := changes[i]
+		var p_slot := changes[i + 1]
+		i += 2
+		if s < 0 or s >= _slot_node.size():
+			continue
+		_slot_sim_parent[s] = p_slot
+		var raw = _slot_node[s]
+		if raw == null or not is_instance_valid(raw) or not (raw is Node):
+			continue
+		var node: Node = raw
+		var baked_parent := _baked_parent_of(s)
+		if p_slot >= 0:
+			var p_raw = _slot_node[p_slot] if p_slot < _slot_node.size() else null
+			var target: Node = p_raw as Node if p_raw != null and is_instance_valid(p_raw) and p_raw is Node else null
+			if target == null:
+				continue
+			if baked_parent != null and target == baked_parent:
+				if _slot_strayed[s] != 0:
+					var home_raw = _slot_home_parent[s]
+					var home: Node = home_raw as Node if home_raw != null and is_instance_valid(home_raw) and home_raw is Node else target
+					_reparent_node(node, home)
+					_slot_strayed[s] = 0
+				continue
+			_part_local.erase(s)
+			var src_at := _slot_source_at[s]
+			if src_at >= 0:
+				_nested_local.erase(src_at)
+			_slot_strayed[s] = 1
+			_reparent_node(node, target)
+		else:
+			_part_local.erase(s)
+			var src_at := _slot_source_at[s]
+			if src_at >= 0:
+				_nested_local.erase(src_at)
+			var home_raw = _slot_home_parent[s]
+			var home: Node = home_raw as Node if home_raw != null and is_instance_valid(home_raw) and home_raw is Node else null
+			if baked_parent != null:
+				_slot_strayed[s] = 1
+				_reparent_node(node, _scene_root)
+			else:
+				_slot_strayed[s] = 0
+				_reparent_node(node, home if home != null else _scene_root)
+
+
+func _apply_dynamic_transform_3d(node: Node3D, parent_slot: int, local: Transform3D) -> void:
+	var p_raw = _slot_node[parent_slot] if parent_slot >= 0 and parent_slot < _slot_node.size() else null
+	if p_raw != null and is_instance_valid(p_raw) and node.get_parent() == p_raw:
+		node.transform = local
+	elif p_raw != null and is_instance_valid(p_raw) and p_raw is Node3D:
+		node.global_transform = (p_raw as Node3D).global_transform * local
+	else:
+		node.global_transform = local
+
+
+func _apply_dynamic_transform_2d(node: Node2D, parent_slot: int, local: Transform2D) -> void:
+	var p_raw = _slot_node[parent_slot] if parent_slot >= 0 and parent_slot < _slot_node.size() else null
+	if p_raw != null and is_instance_valid(p_raw) and node.get_parent() == p_raw:
+		node.transform = local
+	elif p_raw != null and is_instance_valid(p_raw) and p_raw is Node2D:
+		node.global_transform = (p_raw as Node2D).global_transform * local
+	else:
+		node.global_transform = local
+
+
+func _restore_authored_nodes() -> void:
+	for s in _slot_node.size():
+		if _slot_is_scene_node[s] == 0 or _slot_strayed[s] == 0:
+			continue
+		var raw = _slot_node[s]
+		var home_raw = _slot_home_parent[s]
+		if raw != null and is_instance_valid(raw) and raw is Node \
+				and home_raw != null and is_instance_valid(home_raw) and home_raw is Node:
+			var node: Node = raw
+			var home: Node = home_raw
+			if node.is_inside_tree() and home.is_inside_tree():
+				_reparent_node(node, home)
+		_slot_strayed[s] = 0
 
 
 var _slot_skeleton := {}   # slot -> Skeleton3D (or null when searched and absent)
@@ -1051,9 +1208,15 @@ func _raise_step(events: Array) -> void:
 				var inner_g := ename.substr(8, ename.length() - 9)
 				var gdot := inner_g.rfind(".")
 				var gfield := inner_g.substr(gdot + 1) if gdot >= 0 else inner_g
+				var gowner := inner_g.substr(0, gdot) if gdot >= 0 else ""
+				var gns := gowner.rfind(".")
+				if gns >= 0:
+					gowner = gowner.substr(gns + 1)
+				if gowner.ends_with("Statics"):
+					gowner = gowner.substr(0, gowner.length() - 7)
 				for raw in _slot_node:
 					if raw != null and is_instance_valid(raw):
-						_dispatch_gd_changed(raw, gfield, fields, predicted, verified)
+						_dispatch_gd_changed(raw, gfield, fields, predicted, verified, gowner)
 			elif ename.begins_with(SIGNALS):
 				var world_sig: String = ename.substr(SIGNALS.length())
 				for bus in get_tree().root.get_children():
@@ -1076,7 +1239,11 @@ func _raise_step(events: Array) -> void:
 			var inner_c := ename.substr(8, ename.length() - 9)
 			var cdot := inner_c.rfind(".")
 			var cfield := inner_c.substr(cdot + 1) if cdot >= 0 else inner_c
-			_dispatch_gd_changed(node, cfield, fields, predicted, verified)
+			var cowner := inner_c.substr(0, cdot) if cdot >= 0 else ""
+			var cns := cowner.rfind(".")
+			if cns >= 0:
+				cowner = cowner.substr(cns + 1)
+			_dispatch_gd_changed(node, cfield, fields, predicted, verified, cowner)
 			continue
 		var sig := ""
 		var args := []
@@ -1099,9 +1266,13 @@ func _raise_step(events: Array) -> void:
 		_emit_heard(node, sig, args, predicted, verified)
 
 
-func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
+func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, predicted: bool, verified: bool, owner_class: String = "") -> void:
 	if not node.has_meta(&"_purr_changed"):
 		return
+	if owner_class != "":
+		var chain := _chain_of(node, "")
+		if not (owner_class in chain):
+			return
 	var handlers: Array = node.get_meta(&"_purr_changed")
 	for h in handlers:
 		if h.field != field_name:
@@ -1126,6 +1297,17 @@ func _dispatch_csharp_global(ename: String, fields: Dictionary, predicted: bool,
 	for raw in _slot_node:
 		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchGlobalEvent"):
 			raw.call(&"_PurrDispatchGlobalEvent", ename, fields, predicted, verified)
+			return
+
+
+func _sync_csharp_statics(singletons: Dictionary) -> void:
+	for raw in _slot_node:
+		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrSyncStatics"):
+			raw.call(&"_PurrSyncStatics", singletons)
+			return
+	for raw in _nodes:
+		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrSyncStatics"):
+			raw.call(&"_PurrSyncStatics", singletons)
 			return
 
 
@@ -1471,6 +1653,7 @@ func _notification(what: int) -> void:
 		if simulation != null:
 			simulation.background(what == NOTIFICATION_APPLICATION_PAUSED)
 	elif what == NOTIFICATION_PREDELETE:
+		_restore_authored_nodes()
 		if EngineDebugger.has_profiler(PurrProfile.NAME):
 			EngineDebugger.unregister_profiler(PurrProfile.NAME)
 		if _monitors:

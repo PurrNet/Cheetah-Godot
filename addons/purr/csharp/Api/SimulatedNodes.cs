@@ -53,6 +53,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -100,6 +102,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -136,6 +140,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -202,6 +208,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -250,6 +258,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -300,6 +310,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -347,6 +359,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -405,6 +419,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -453,6 +469,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -501,6 +519,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -548,6 +568,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -598,6 +620,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
@@ -648,6 +672,8 @@ namespace PurrNet.Simulation
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
+            => PurrGodotBridge.SyncStatics(singletons);
         public void _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }

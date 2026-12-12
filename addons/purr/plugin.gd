@@ -10,6 +10,7 @@ const CS_SETTING := "purr/purr_cs_path"
 
 var _dock: PurrDock
 var _checking := false
+var _share := preload("res://addons/purr/build/purr_shared_play.gd").new()
 
 
 func _enter_tree() -> void:
@@ -52,6 +53,7 @@ func _enter_tree() -> void:
 	add_control_to_bottom_panel(_dock, "Purr")
 	add_tool_menu_item("Purr: Build", _build_now)
 	add_tool_menu_item("Purr: Check", _check_now)
+	add_tool_menu_item("Purr: Shared Play...", func() -> void: _share.show(EditorInterface.get_base_control()))
 	add_tool_menu_item("Purr: Build Dedicated Server...", _build_server)
 	resource_saved.connect(_saved)
 	_actions = _input_map()
@@ -63,6 +65,10 @@ func _enter_tree() -> void:
 	add_debugger_plugin(_debugger)   # the debugger's Purr tab: where the match's time goes
 	# A released addon's own purr, fetched the first time it's needed on this machine, without asking
 	PurrToolchain.the().begin()
+	var libraries := PurrBuild.new()
+	if not libraries.import_libraries():
+		_present_result(libraries, false, false)
+	_libraries = libraries.shared.watch
 	set_process(true)
 
 
@@ -72,31 +78,40 @@ var _play_when_fetched := false
 var _last_waiting := false
 var _watching := false   # a fetch of the addon's purr seen going on, whose end is answered
 var _fetching_shown := -1.0
+enum SavePhase { LIBRARIES, CSHARP, BUILD }
+var _phase := SavePhase.LIBRARIES
 var _bg_thread: Thread = null
 var _bg_build: PurrBuild = null
 var _bg_plan: Dictionary = {}
 var _bg_full := false
 var _bg_queued := false
 var _bg_queued_full := false
+var _libraries: PurrBuild.Shared.Watch
+var _check_libraries_at := 0
+var _scan_task := -1
+var _scanning: PurrBuild.Shared.Watch
 
 
 # The addon's own purr on its way, and any background save/hot-reload build: polled without blocking the editor thread
 func _process(_delta: float) -> void:
+	if not _share.watch.is_empty():
+		_share.poll(EditorInterface.is_playing_scene(), _dock)
 	if _bg_thread != null and not _bg_thread.is_alive():
-		var res: Dictionary = _bg_thread.wait_to_finish()
-		var build := _bg_build
-		var plan := _bg_plan
-		var full := _bg_full
+		var result: Variant = _bg_thread.wait_to_finish()
 		_bg_thread = null
-		_bg_build = null
-		_bg_plan = {}
-		var ok := build.finish(res, plan.lower, plan.args)
-		_present_result(build, full, ok)
-		if _bg_queued:
-			var next_full := _bg_queued_full
-			_bg_queued = false
-			_bg_queued_full = false
-			_run_async(next_full)
+		_checking = true
+		_advance(result)
+		_checking = false
+	if _scan_task >= 0 and WorkerThreadPool.is_task_completed(_scan_task):
+		WorkerThreadPool.wait_for_task_completion(_scan_task)
+		_scan_task = -1
+		if _scanning == _libraries and _scanning.dirty:
+			_run_async(EditorInterface.is_playing_scene())
+		_scanning = null
+	if _libraries != null and _scan_task < 0 and not _libraries.dirty and Time.get_ticks_msec() >= _check_libraries_at:
+		_check_libraries_at = Time.get_ticks_msec() + 200
+		_scanning = _libraries
+		_scan_task = WorkerThreadPool.add_task(_scanning.scan)
 	var own := PurrToolchain.the()
 	match own.phase:
 		PurrToolchain.Phase.FETCHING:
@@ -124,6 +139,10 @@ func _process(_delta: float) -> void:
 
 
 func _exit_tree() -> void:
+	if _scan_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_scan_task)
+		_scan_task = -1
+	_share.stop()
 	_join_bg()
 	PurrToolchain.the().stop()
 	resource_saved.disconnect(_saved)
@@ -137,6 +156,7 @@ func _exit_tree() -> void:
 		_debugger = null
 	remove_tool_menu_item("Purr: Build")
 	remove_tool_menu_item("Purr: Check")
+	remove_tool_menu_item("Purr: Shared Play...")
 	remove_tool_menu_item("Purr: Build Dedicated Server...")
 	if _dock:
 		remove_control_from_bottom_panel(_dock)
@@ -156,7 +176,7 @@ func _build() -> bool:
 	# The addon's own purr on its way: no error; the main scene plays when it's here (Provisional: Godot doesn't say
 	# which Play was pressed)
 	_play_when_fetched = not ok and _last_waiting
-	return ok
+	return ok and _share.start()
 
 
 # Project > Tools > Purr: Build, pressed: its answer is a line (a Play's build says nothing when it works)
@@ -250,12 +270,11 @@ static func _input_map() -> String:
 	return "\n".join(out)
 
 
+# Play and export run a fresh synchronous build. Wait for any subprocess writing
+# the same staging folder first. An editor save never waits for a compiler here.
 func _join_bg() -> void:
 	if _bg_thread != null:
-		var res: Dictionary = _bg_thread.wait_to_finish()
-		if _bg_build != null and not _bg_plan.is_empty():
-			var ok := _bg_build.finish(res, _bg_plan.lower, _bg_plan.args)
-			_present_result(_bg_build, _bg_full, ok)
+		_bg_thread.wait_to_finish()
 		_bg_thread = null
 		_bg_build = null
 		_bg_plan = {}
@@ -263,31 +282,76 @@ func _join_bg() -> void:
 	_bg_queued_full = false
 
 
+func _work(phase: SavePhase, job: Callable) -> void:
+	_phase = phase
+	_bg_thread = Thread.new()
+	if _bg_thread.start(job) != OK:
+		_bg_thread = null
+		_bg_build._general("Purr: could not start a build worker. Try Purr: Check again.")
+		_done(false)
+
+
 func _run_async(full: bool) -> void:
+	if not _share.watch.is_empty() and not _share.host:
+		return
 	if _bg_thread != null:
 		_bg_queued = true
 		_bg_queued_full = _bg_queued_full or full
 		return
-	_checking = true
-	var build := PurrBuild.new()
-	var plan := build.prepare(full)
-	_checking = false
-	_last_waiting = build.waiting
-	if build.waiting:
+	_bg_build = PurrBuild.new()
+	_bg_full = full
+	var ready := _bg_build.begin(full)
+	_last_waiting = _bg_build.waiting
+	if _last_waiting:
 		_fetching_shown = -1.0
 		_watching = true
 		make_bottom_panel_item_visible(_dock)
+	elif ready:
+		_work(SavePhase.LIBRARIES, _bg_build.check_libraries)
+	else:
+		_done(false)
+
+
+# A new save supersedes the pending diagnostics. Only publish checked declarations,
+# and only touch the script cache or instantiate a scene back on the main thread.
+func _advance(result: Variant) -> void:
+	if _bg_queued:
+		_done(false)
 		return
-	if not plan.get("ok", false):
-		_present_result(build, full, false)
-		return
-	_bg_build = build
-	_bg_plan = plan
-	_bg_full = full
-	_bg_thread = Thread.new()
-	var exe: String = plan.purr_path
-	var args: PackedStringArray = plan.args
-	_bg_thread.start(func() -> Dictionary: return PurrBuild.invoke_purr(exe, args))
+	match _phase:
+		SavePhase.LIBRARIES:
+			_libraries = _bg_build.shared.watch
+			if not _bg_build.publish_libraries(result):
+				_done(false)
+				return
+			if _bg_build.cs_build != null:
+				var cs := PurrBuildCSharp.find_purr_cs(_bg_build.purr_path)
+				_work(SavePhase.CSHARP, _bg_build.compile_csharp.bind(cs))
+				return
+		SavePhase.CSHARP:
+			if not result:
+				_done(false)
+				return
+		SavePhase.BUILD:
+			_done(_bg_build.finish(result, _bg_plan.lower, _bg_plan.args))
+			return
+	_bg_plan = _bg_build.bake(_bg_full)
+	if _bg_plan.ok:
+		_work(SavePhase.BUILD, PurrBuild.invoke_purr.bind(_bg_plan.purr_path, _bg_plan.args))
+	else:
+		_done(false)
+
+
+func _done(ok: bool) -> void:
+	if not _bg_queued:
+		_present_result(_bg_build, _bg_full, ok)
+	_bg_build = null
+	_bg_plan = {}
+	if _bg_queued:
+		var full := _bg_queued_full or _bg_full
+		_bg_queued = false
+		_bg_queued_full = false
+		_run_async(full)
 
 
 func _run(full: bool, server := "", release := false) -> bool:
@@ -296,6 +360,7 @@ func _run(full: bool, server := "", release := false) -> bool:
 	var build := PurrBuild.new()
 	var ok := build.run(full, release, server)
 	_checking = false
+	_libraries = build.shared.watch
 	_last_waiting = build.waiting
 	if build.waiting:
 		_fetching_shown = -1.0   # the panel's line of how far the fetch is, written again at once
@@ -307,6 +372,8 @@ func _run(full: bool, server := "", release := false) -> bool:
 
 
 func _present_result(build: PurrBuild, full: bool, ok: bool) -> void:
+	if ok and full and not _share.watch.is_empty():
+		_share.saved()
 	_dock.show_result(build, full)
 	_diagnostics = build.diagnostics
 	_highlight()

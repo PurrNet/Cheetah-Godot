@@ -381,52 +381,127 @@ namespace PurrNet.Simulation
     public static class Math
     {
         public const float PI = 3.1415927f;
-        public static float Sin(float x) => 0f;
-        public static float Cos(float x) => 0f;
-        public static float Tan(float x) => 0f;
-        public static float Asin(float x) => 0f;
-        public static float Acos(float x) => 0f;
-        public static float Atan(float x) => 0f;
-        public static float Atan2(float y, float x) => 0f;
-        public static float Sqrt(float x) => 0f;
-        public static float Pow(float a, float b) => 0f;
-        public static float Exp(float x) => 0f;
-        public static float Log(float x) => 0f;
-        public static float Abs(float x) => 0f;
-        public static int Abs(int x) => 0;
-        public static float Sign(float x) => 0f;
-        public static float Floor(float x) => 0f;
-        public static float Ceil(float x) => 0f;
-        public static float Round(float x) => 0f;
-        public static float Min(float a, float b) => 0f;
-        public static int Min(int a, int b) => 0;
-        public static float Max(float a, float b) => 0f;
-        public static int Max(int a, int b) => 0;
-        public static float Clamp(float x, float a, float b) => 0f;
-        public static int Clamp(int x, int a, int b) => 0;
-        public static float Lerp(float a, float b, float t) => 0f;
-        public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => default;
-        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => default;
-        public static float Length(Vector2 v) => 0f;
-        public static float Length(Vector3 v) => 0f;
-        public static float LengthSq(Vector2 v) => 0f;
-        public static float LengthSq(Vector3 v) => 0f;
-        public static Vector2 Normalize(Vector2 v) => default;
-        public static Vector3 Normalize(Vector3 v) => default;
-        public static Quaternion Normalize(Quaternion q) => default;
-        public static float Dot(Vector2 a, Vector2 b) => 0f;
-        public static float Dot(Vector3 a, Vector3 b) => 0f;
-        public static Vector3 Cross(Vector3 a, Vector3 b) => default;
-        public static float Perlin(Vector2 p) => 0f;
-        public static int AsInt(float x) => 0;
+        public static float Sin(float x) => (float)System.Math.Sin(x);
+        public static float Cos(float x) => (float)System.Math.Cos(x);
+        public static float Tan(float x) => (float)System.Math.Tan(x);
+        public static float Asin(float x) => (float)System.Math.Asin(x);
+        public static float Acos(float x) => (float)System.Math.Acos(x);
+        public static float Atan(float x) => (float)System.Math.Atan(x);
+        public static float Atan2(float y, float x) => (float)System.Math.Atan2(y, x);
+        public static float Sqrt(float x) => (float)System.Math.Sqrt(x);
+        public static float Pow(float a, float b) => (float)System.Math.Pow(a, b);
+        public static float Exp(float x) => (float)System.Math.Exp(x);
+        public static float Log(float x) => (float)System.Math.Log(x);
+        public static float Abs(float x) => System.Math.Abs(x);
+        public static int Abs(int x) => x < 0 ? unchecked(-x) : x;
+        public static float Sign(float x) => x > 0f ? 1f : (x < 0f ? -1f : 0f);
+        public static float Floor(float x) => (float)System.Math.Floor(x);
+        public static float Ceil(float x) => (float)System.Math.Ceiling(x);
+        public static float Round(float x) => (float)System.Math.Round(x);
+        public static float Min(float a, float b) => a < b ? a : b;
+        public static int Min(int a, int b) => a < b ? a : b;
+        public static float Max(float a, float b) => a > b ? a : b;
+        public static int Max(int a, int b) => a > b ? a : b;
+        public static float Clamp(float x, float a, float b) => x < a ? a : (x > b ? b : x);
+        public static int Clamp(int x, int a, int b) => x < a ? a : (x > b ? b : x);
+        public static float Lerp(float a, float b, float t) => a + (b - a) * t;
+        public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => new Vector2(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t);
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => new Vector3(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t);
+        public static float Length(Vector2 v) => (float)System.Math.Sqrt(v.X * v.X + v.Y * v.Y);
+        public static float Length(Vector3 v) => (float)System.Math.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
+        public static float LengthSq(Vector2 v) => v.X * v.X + v.Y * v.Y;
+        public static float LengthSq(Vector3 v) => v.X * v.X + v.Y * v.Y + v.Z * v.Z;
+        public static Vector2 Normalize(Vector2 v)
+        {
+            float len = Length(v);
+            return len > 0f ? new Vector2(v.X / len, v.Y / len) : Vector2.Zero;
+        }
+        public static Vector3 Normalize(Vector3 v)
+        {
+            float len = Length(v);
+            return len > 0f ? new Vector3(v.X / len, v.Y / len, v.Z / len) : Vector3.Zero;
+        }
+        public static Quaternion Normalize(Quaternion q)
+        {
+            float len = (float)System.Math.Sqrt(q.X * q.X + q.Y * q.Y + q.Z * q.Z + q.W * q.W);
+            return len > 0f ? new Quaternion(q.X / len, q.Y / len, q.Z / len, q.W / len) : Quaternion.Identity;
+        }
+        public static float Dot(Vector2 a, Vector2 b) => a.X * b.X + a.Y * b.Y;
+        public static float Dot(Vector3 a, Vector3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+        public static Vector3 Cross(Vector3 a, Vector3 b)
+            => new Vector3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+        public static float Perlin(Vector2 p) => Perlin2D(p, 0);
+        public static int AsInt(float x) => BitConverter.SingleToInt32Bits(x);
+
+        const uint XxhP2 = 0x85EBCA77u;
+        const uint XxhP3 = 0xC2B2AE3Du;
+        const uint XxhP4 = 0x27D4EB2Fu;
+        const uint XxhP5 = 0x165667B1u;
+
+        static uint XxhRotl(uint x, int r) => (x << r) | (x >> (32 - r));
+        static uint XxhWord(uint h, int word) => XxhRotl(unchecked(h + (uint)word * XxhP3), 17) * XxhP4;
+        static int XxhEnd(uint h)
+        {
+            h ^= h >> 15;
+            h *= XxhP2;
+            h ^= h >> 13;
+            h *= XxhP3;
+            h ^= h >> 16;
+            return (int)(h & 0x7FFFFFFFu);
+        }
+        static int Hash3(int x, int y, int seed) => XxhEnd(XxhWord(XxhWord(XxhWord(XxhP5 + 12u, x), y), seed));
+        static float Fade(float t) => t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+        static float Grad2(int h, float x, float y)
+        {
+            float gx = 1.0f;
+            float gy = 0.0f;
+            if ((h & 4) != 0)
+            {
+                gx = 0.70710678f;
+                gy = 0.70710678f;
+                if ((h & 1) != 0) gx = -0.70710678f;
+                if ((h & 2) != 0) gy = -0.70710678f;
+            }
+            else if ((h & 2) != 0)
+            {
+                gx = 0.0f;
+                gy = 1.0f;
+                if ((h & 1) != 0) gy = -1.0f;
+            }
+            else if ((h & 1) != 0)
+            {
+                gx = -1.0f;
+            }
+            return gx * x + gy * y;
+        }
+        static float Perlin2D(Vector2 p, int seed)
+        {
+            float fx = Floor(p.X);
+            float fy = Floor(p.Y);
+            int ix = (int)fx;
+            int iy = (int)fy;
+            int jx = unchecked(ix + 1);
+            int jy = unchecked(iy + 1);
+            float x = p.X - fx;
+            float y = p.Y - fy;
+            float u = Fade(x);
+            float v = Fade(y);
+            float n00 = Grad2(Hash3(ix, iy, seed), x, y);
+            float n10 = Grad2(Hash3(jx, iy, seed), x - 1.0f, y);
+            float n01 = Grad2(Hash3(ix, jy, seed), x, y - 1.0f);
+            float n11 = Grad2(Hash3(jx, jy, seed), x - 1.0f, y - 1.0f);
+            float a = n00 + u * (n10 - n00);
+            float b = n01 + u * (n11 - n01);
+            return (a + v * (b - a)) * 1.41421356f;
+        }
     }
 
     public static class Random
     {
-        public static float NextFloat() => 0f;
-        public static int NextInt() => 0;
-        public static int Range(int min, int max) => 0;
-        public static float Range(float min, float max) => 0f;
+        public static float NextFloat() => throw new InvalidOperationException("PurrNet.Simulation.Random.NextFloat is simulated only; call it inside [Simulate], [On<T>], or [Command].");
+        public static int NextInt() => throw new InvalidOperationException("PurrNet.Simulation.Random.NextInt is simulated only; call it inside [Simulate], [On<T>], or [Command].");
+        public static int Range(int min, int max) => throw new InvalidOperationException("PurrNet.Simulation.Random.Range is simulated only; call it inside [Simulate], [On<T>], or [Command].");
+        public static float Range(float min, float max) => throw new InvalidOperationException("PurrNet.Simulation.Random.Range is simulated only; call it inside [Simulate], [On<T>], or [Command].");
     }
 
     public static class Debug
@@ -613,7 +688,7 @@ namespace PurrNet.Simulation
         public Vector3I Vector3I(int i) => At(i) is Vector3I v ? v : default;
         public Quaternion Quaternion(int i) => At(i) is Quaternion v ? v : Godot.Quaternion.Identity;
         public Color Color(int i) => At(i) is Color v ? v : default;
-        public Entity Entity(int i) => At(i) is Entity v ? v : default;
+        public Entity Entity(int i) => At(i) is Entity v ? v : At(i) is ISimulatedNode sn ? sn.Entity : default;
         public PlayerID Player(int i) => At(i) is PlayerID v ? v : new PlayerID((ulong)Convert.ToInt64(At(i) ?? 0L));
         public T Identity<T>(int i) where T : class => At(i) as T;
     }
