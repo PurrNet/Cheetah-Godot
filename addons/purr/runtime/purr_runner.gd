@@ -211,6 +211,10 @@ var _by_entity := {}
 ## The nodes of entities gone this frame, hidden or being freed, keyed by slot, which their `destroyed` is still emitted on
 var _leaving := {}
 var _leaving_by_entity := {}
+# Static systems bind once per slot, after its component nodes are available.
+var _system_views := []
+var _frame_views := {}
+var _system_signals := {}
 ## Compiled view lambdas from godot.json (`Simulated.view` / `Simulated.view_verified`)
 var _views_meta := {}
 var _views_script: GDScript
@@ -318,8 +322,61 @@ func _find_nodes(folder: String) -> void:
 			"parts": s.get("parts", []),
 			"components": s.get("components", []),
 		})
+	_system_views.clear()
+	_frame_views.clear()
+	_system_signals.clear()
+	for plan in data.get("system_views", []):
+		var script := load(plan.path) as GDScript
+		if script == null or not script.can_instantiate():
+			push_error("Purr: fix the script errors in %s to run %s." % [plan.path, plan.fn])
+			continue
+		plan.callable = Callable(script, plan.fn)
+		if plan.signal.begins_with("Changed<") and not _extra_events.has(plan.signal):
+			_extra_events.append(plan.signal)
+		if plan.world and plan.types.is_empty():
+			if not _system_signals.has(plan.signal):
+				_system_signals[plan.signal] = {}
+			if not _system_signals[plan.signal].has(-1):
+				_system_signals[plan.signal][-1] = []
+			_system_signals[plan.signal][-1].append([plan.callable, plan.verified, plan.count])
+		else:
+			_system_views.append(plan)
 	_load_views(data.get("views", {}))
 	_collect_watched_classes()
+
+
+# Resolve a static view once when the slot is filled. Bound arguments follow the event's own.
+func _bind_system_views(slot: int, node: Node, cls: String) -> void:
+	var chain := _chain_of(node, cls)
+	var components = _slot_components[slot]
+	for plan in _system_views:
+		if plan.filter != "" and plan.filter not in chain and (components == null or not components.has(plan.filter)):
+			continue
+		var args := []
+		for type in plan.types:
+			if type in chain:
+				args.append(node)
+			elif components != null and components.has(type):
+				args.append(components[type])
+			elif type == "PurrAnimator":
+				for child in node.get_children():
+					if child is PurrAnimator:
+						args.append(child)
+						break
+		if args.size() != plan.types.size():
+			continue
+		var fn: Callable = plan.callable.bindv(args)
+		if plan.signal == "":
+			if not _frame_views.has(slot):
+				_frame_views[slot] = []
+			_frame_views[slot].append([fn, plan.delta])
+		else:
+			if not _system_signals.has(plan.signal):
+				_system_signals[plan.signal] = {}
+			var key = slot if plan.world else node
+			if not _system_signals[plan.signal].has(key):
+				_system_signals[plan.signal][key] = []
+			_system_signals[plan.signal][key].append([fn, plan.verified, plan.count])
 
 
 func _load_views(views: Dictionary) -> void:
@@ -530,6 +587,9 @@ func _apply_step(step: Array) -> void:
 			if s >= 0 and s < _slot_node.size():
 				var was = _slot_node[s]   # untyped: a freed node can't be assigned to a Node
 				_slot_node[s] = null
+				_frame_views.erase(s)
+				for sig in _system_signals:
+					_system_signals[sig].erase(s)
 				_slot_skeleton.erase(s)
 				_slot_bone_map.erase(s)
 				var gone_comps = _slot_comp_nodes[s]
@@ -698,6 +758,8 @@ func _apply_step(step: Array) -> void:
 						if cnode != null:
 							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
 			var need_sync := _bind_slot_components(s, comp_entries, birth, lineage, owner_player, me)
+			if not _system_views.is_empty():
+				_bind_system_views(s, node, cls)
 			for c: String in _chain_of(node, cls):
 				if c != "" and not _watched_set.has(c):
 					_watched_set[c] = true
@@ -927,13 +989,20 @@ func _apply_step(step: Array) -> void:
 	var events = step[18]
 	if events != null:
 		_raise_step(events as Array)
+	# Keep exiting nodes bound through the frame's Destroyed and Hidden events.
+	if not _system_signals.is_empty():
+		for slot in _leaving:
+			for sig in _system_signals:
+				_system_signals[sig].erase(_leaving[slot])
 	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
 	if step.size() > 21 and step[21] != null:
 		_apply_animator_poses(step[21])
 
+	var first_view := true
 	for raw in _slot_node:
 		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchViews"):
-			raw.call(&"_PurrDispatchViews")
+			raw.call(&"_PurrDispatchViews", first_view)
+			first_view = false
 
 
 func _baked_parent_of(s: int) -> Node:
@@ -1198,6 +1267,9 @@ func _raise_step(events: Array) -> void:
 						ai += 1
 					target_node.call(&"_PurrPlayOnce", int(fields.get("line", 0)), pargs)
 			continue
+		if ename.begins_with("Changed<") and _system_signals.has(ename):
+			var target = _slot_node[target_slot] if target_slot >= 0 and target_slot < _slot_node.size() else null
+			_hear_systems(ename, target, [_convert_val(fields.get("old")), _convert_val(fields.get("value"))], predicted, verified)
 		if WORLD_SIGNALS.has(ename):
 			if birth == 0 and lineage == 0:
 				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], [int(fields.get("player", 0))], predicted, verified)
@@ -1261,9 +1333,13 @@ func _raise_step(events: Array) -> void:
 				if other == null:
 					continue
 				args = [other]
-		if sig == "" or not node.has_signal(sig):
+		if sig == "":
 			continue
-		_emit_heard(node, sig, args, predicted, verified)
+		if node.has_signal(sig):
+			_emit_heard(node, sig, args, predicted, verified)
+		elif _system_signals.has(sig):
+			# A child component can declare the signal. The event targets its parent entity.
+			_hear_systems(sig, node, args, predicted, verified)
 
 
 func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, predicted: bool, verified: bool, owner_class: String = "") -> void:
@@ -1356,7 +1432,26 @@ func _signal_args_dict(fields: Dictionary) -> Array:
 
 
 # An event's copies, as heard: the predicted one on `on`'s signal, the verified one on its verified copy, if asked for
+func _hear_systems(sig: String, on: Object, args: Array, predicted: bool, verified: bool) -> void:
+	var slots: Dictionary = _system_signals[sig]
+	if on != null:
+		if slots.has(on):
+			_call_systems(slots[on], args, predicted, verified)
+	else:
+		for slot in slots:
+			if slot is int:
+				_call_systems(slots[slot], args, predicted, verified)
+
+
+func _call_systems(handlers: Array, args: Array, predicted: bool, verified: bool) -> void:
+	for handler in handlers:
+		if (verified if handler[1] else predicted):
+			handler[0].callv(args if handler[2] == args.size() else args.slice(args.size() - int(handler[2])))
+
+
 func _emit_heard(on: Object, sig: String, args: Array, predicted: bool, verified: bool) -> void:
+	if _system_signals.has(sig):
+		_hear_systems(sig, on if on is Node and not on is SimulatedEvents else null, args, predicted, verified)
 	if predicted:
 		on.callv("emit_signal", [sig] + args)
 	if verified:
@@ -1572,6 +1667,12 @@ func _process(delta: float) -> void:
 	packet._set_header(simulation, schema, int(step[2]), int(step[3]), float(step[4]), bool(step[5]))
 	if bool(step[1]):
 		_apply_step(step)
+	for slot in _frame_views:
+		for view in _frame_views[slot]:
+			if view[1]:
+				view[0].call(delta)
+			else:
+				view[0].call()
 	if frame_shown.get_connections().size() > 0:
 		frame_shown.emit(packet)
 	if bool(step[7]):

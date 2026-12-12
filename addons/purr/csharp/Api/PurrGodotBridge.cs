@@ -184,8 +184,101 @@ namespace PurrNet.Simulation
 
         // ---- Reflection-cached [View] and [On<T>, Local] dispatch for C# nodes ----
 
+        // A plan is shared by all nodes of a script. Only nodes on the same entity
+        // can supply arguments. A nested simulated body is a separate entity.
+        sealed class StaticView
+        {
+            readonly MethodInfo method;
+            readonly Type[] types;
+            readonly object[] args;
+            readonly List<Type> with = new List<Type>();
+            readonly List<Type> without = new List<Type>();
+            readonly bool? owned;
+
+            public StaticView(MethodInfo method)
+            {
+                this.method = method;
+                types = Array.ConvertAll(method.GetParameters(), p =>
+                    p.ParameterType.IsByRef ? p.ParameterType.GetElementType() : p.ParameterType);
+                args = new object[types.Length];
+                foreach (var a in method.GetCustomAttributesData())
+                {
+                    var t = a.AttributeType;
+                    if (t == typeof(WithOwnershipAttribute)) owned = true;
+                    if (t == typeof(WithoutOwnershipAttribute)) owned = false;
+                    if (t == typeof(WithAttribute)) with.Add((Type)a.ConstructorArguments[0].Value);
+                    if (t == typeof(WithoutAttribute)) without.Add((Type)a.ConstructorArguments[0].Value);
+                    if (!t.IsGenericType) continue;
+                    if (t.GetGenericTypeDefinition() == typeof(WithAttribute<>)) with.Add(t.GetGenericArguments()[0]);
+                    if (t.GetGenericTypeDefinition() == typeof(WithoutAttribute<>)) without.Add(t.GetGenericArguments()[0]);
+                }
+            }
+
+            static bool CanBind(Type type, Type root) => type == typeof(Entity) ||
+                type.IsAssignableFrom(root) || typeof(SimulatedComponent).IsAssignableFrom(type);
+
+            public bool Matches(Type root)
+            {
+                foreach (var t in types) if (!CanBind(t, root)) return false;
+                foreach (var t in with) if (!CanBind(t, root)) return false;
+                return true;
+            }
+
+            static Node Find(Type type, Node root)
+            {
+                if (type.IsInstanceOfType(root)) return root;
+                if (!typeof(SimulatedComponent).IsAssignableFrom(type)) return null;
+                for (int i = 0, count = root.GetChildCount(); i < count; i++)
+                {
+                    var child = root.GetChild(i);
+                    if (child is SimulatedComponent && type.IsInstanceOfType(child)) return child;
+                }
+                return null;
+            }
+
+            public void Invoke(Node node, bool first)
+            {
+                if (types.Length == 0 && with.Count == 0 && !first) return;
+                var script = (ISimulatedNode)node;
+                if (owned.HasValue && owned.Value != script.IsOwner) return;
+                foreach (var t in with) if (Find(t, node) == null) return;
+                foreach (var t in without) if (Find(t, node) != null) return;
+                try
+                {
+                    for (int i = 0; i < types.Length; i++)
+                    {
+                        args[i] = types[i] == typeof(Entity) ? (object)script.Entity : Find(types[i], node);
+                        if (args[i] == null) return;
+                    }
+                    method.Invoke(null, args);
+                }
+                finally { Array.Clear(args, 0, args.Length); }
+            }
+        }
+
+        static readonly Dictionary<Assembly, List<StaticView>> AssemblyViews = new Dictionary<Assembly, List<StaticView>>();
+
+        static List<StaticView> ViewsIn(Assembly assembly)
+        {
+            if (AssemblyViews.TryGetValue(assembly, out var views)) return views;
+            views = new List<StaticView>();
+            Type[] types;
+            try { types = assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException e) { types = e.Types; }
+            foreach (var type in types)
+            {
+                if (type == null || type.ContainsGenericParameters) continue;
+                foreach (var method in type.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                    if (method.IsDefined(typeof(ViewAttribute), false) && !method.IsDefined(typeof(NativeAttribute), false))
+                        views.Add(new StaticView(method));
+            }
+            AssemblyViews[assembly] = views;
+            return views;
+        }
+
         sealed class NodeDispatchInfo
         {
+            public readonly List<StaticView> StaticViews = new List<StaticView>();
             public readonly List<MethodInfo> Views = new List<MethodInfo>();
             public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified)>> LocalHandlers
                 = new Dictionary<string, List<(MethodInfo, Type, bool)>>(StringComparer.Ordinal);
@@ -201,6 +294,8 @@ namespace PurrNet.Simulation
         {
             if (Cache.TryGetValue(type, out var info)) return info;
             info = new NodeDispatchInfo();
+            foreach (var view in ViewsIn(type.Assembly))
+                if (view.Matches(type)) info.StaticViews.Add(view);
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             foreach (var m in type.GetMethods(flags))
             {
@@ -296,11 +391,12 @@ namespace PurrNet.Simulation
             }
         }
 
-        internal static void DispatchNodeViews(Node node)
+        internal static void DispatchNodeViews(Node node, bool first)
         {
             var info = InfoFor(node.GetType());
             for (int i = 0; i < info.Views.Count; i++)
                 info.Views[i].Invoke(node, null);
+            foreach (var view in info.StaticViews) view.Invoke(node, first);
         }
 
         internal static void DispatchNodeEvent(Node node, string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)

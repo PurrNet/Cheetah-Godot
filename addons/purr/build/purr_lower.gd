@@ -72,6 +72,7 @@ var max_players := 4
 var max_rewind := 0.0
 ## Compiled view lambdas for godot.json: {"Godot.Views.V0": {fn, params, body, verified}}
 var views := {}
+var system_views := []
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
 var events_scripts: Array = []
@@ -220,8 +221,6 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		var bound_fns := {}
 		for b in c.get("bindings", []):
 			if b.kind == "on" and b.args.size() >= 2:
-				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited", "joint_broke"]:
-					physics = true
 				if b.args[1].k == "name":
 					bound_fns[b.args[1].id] = true
 		for f in c.funcs:
@@ -353,12 +352,9 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 	for c in system_scripts:
 		var name: String = c.name
 		var bound_fns := {}
-		var body_ev_fns := {}
 		for b in c.get("bindings", []):
 			if b.kind == "on" and b.args.size() >= 2 and b.args[1].k == "name":
 				bound_fns[b.args[1].id] = true
-				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited", "joint_broke"]:
-					body_ev_fns[b.args[1].id] = true
 		for f in c.funcs:
 			if not f.read or not bound_fns.has(f.name):
 				continue
@@ -368,11 +364,6 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 					flat_at = flat_at if flat_at != "" else "%s.%s (%s)" % [name, f.name, p.type]
 				elif sb != "":
 					deep_at = deep_at if deep_at != "" else "%s.%s (%s)" % [name, f.name, p.type]
-			if body_ev_fns.has(f.name) and not f.params.is_empty():
-				if f.params[0].type == "Node2D":
-					flat_at = flat_at if flat_at != "" else "%s.%s (Node2D)" % [name, f.name]
-				elif f.params[0].type == "Node3D":
-					deep_at = deep_at if deep_at != "" else "%s.%s (Node3D)" % [name, f.name]
 	for n in scene:
 		var is_flat: bool = n.get("flat", false) or n.get("joint", {}).get("flat", false)
 		var has_body: bool = not n.get("body", {}).is_empty() or n.has("joint")
@@ -389,7 +380,7 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 				_class_masks[n["class"]] = n.get("body", {}).get("mask", 1)
 	if flat_at != "" and deep_at != "":
 		_file = ProjectSettings.get_setting("application/run/main_scene", "")
-		_error(0, 0, "PGD0091", "the game has 2D physics (%s) and 3D physics (%s): the match's 2D bodies (Box2D's) and 3D bodies (Box3D's) never meet, as Godot's 2D and 3D worlds don't, so a game has one or the other. Make its bodies all 2D or all 3D." % [flat_at, deep_at])
+		_error(0, 0, "PGD0091", "Choose one physics dimension per match. Found 2D at %s and 3D at %s." % [flat_at, deep_at])
 
 
 func _error(line: int, col: int, code: String, message: String) -> void:
@@ -560,7 +551,7 @@ func _plan_copies(parsed: Array) -> void:
 							var w: Dictionary = _nearest(chain, h)
 							if w.cls == c.name:
 								_file = c.file
-								_error(w.line, 1, "PGD0080", "`%s` is %s's too, and %s's command `%s` calls it, which isn't copied for %s: give this one its own name, or call it from a tick or event handler." % [h, chain[i], chain[i], f.name, c.name])
+								_error(w.line, 1, "PGD0080", "Rename `%s`. The inherited command `%s` cannot call an overridden helper." % [h, f.name])
 							break
 						info.copies[f.name] = f
 						_overrides(chain, f.name)
@@ -614,7 +605,7 @@ func _declare_signals(c: Dictionary) -> void:
 		if _signals.has(s.name):
 			var was: Dictionary = _signals[s.name]
 			if _signature(was.params) != _signature(params):
-				_error(s.line, s.col, "PGD0051", "signal `%s` is declared in %s with other parameters (%s): a signal of one name is one event of the match, so every script that declares it gives it the same parameters." % [s.name, was.file, _signature(was.params)])
+				_error(s.line, s.col, "PGD0051", "Match signal `%s` to its declaration in %s (%s), or rename it." % [s.name, was.file, _signature(was.params)])
 			continue
 		_signals[s.name] = {"params": params, "file": c.file, "line": s.line}
 
@@ -626,14 +617,14 @@ func _declare_world_signals() -> void:
 	for s in events_scripts:
 		_file = s.path
 		if s.get("autoload", "") == "":
-			_error(1, 1, "PGD0082", "%s extends SimulatedEvents and isn't an autoload: add it in Project Settings > Globals > Autoload, and simulated code reaches its signals by that name (`Events.round_over.emit(3)`)." % s.path.get_file())
+			_error(1, 1, "PGD0082", "Add %s as an autoload in Project Settings > Globals." % s.path.get_file())
 			continue
 		_autoloads[s.autoload] = true
 		var c := PurrGDParser.new().parse(s.text, s.path)
 		for sig in c.signals:
 			check_name(sig)
 			if _signals.has(sig.name):
-				_error(sig.line, sig.col, "PGD0082", "signal `%s` is declared in %s too: an events autoload's signal is the whole match's and a node's is its entity's, so one of them takes another name." % [sig.name, _signals[sig.name].file])
+				_error(sig.line, sig.col, "PGD0082", "Rename `%s`. A global event with that name already exists in %s." % [sig.name, _signals[sig.name].file])
 				continue
 			var params := []
 			for p in sig.params:
@@ -709,7 +700,7 @@ func _type_error(line: int, col: int, code: String, what: String, gd_type: Strin
 	if gd_type == "Array":
 		_error(line, col, code, "%s is an untyped Array: write a typed array so the match knows its elements, like `Array[int]`." % what)
 	elif gd_type == "Dictionary":
-		_error(line, col, code, "%s is an untyped Dictionary: write a typed dictionary so the match knows its keys and values, like `Dictionary[int, int]` (or `Dictionary[int, bool]` for a set)." % what)
+		_error(line, col, code, "Give %s key and value types, e.g. `Dictionary[int, int]`." % what)
 	elif gd_type.begins_with("Dictionary["):
 		var g := parse_generic(gd_type)
 		if g.size() == 3:
@@ -719,7 +710,7 @@ func _type_error(line: int, col: int, code: String, what: String, gd_type: Strin
 				return
 		_error(line, col, code, "%s has type `%s`, which the match can't hold: write `%s`." % [what, gd_type, example])
 	else:
-		_error(line, col, code, "%s needs a type the match has (int, float, bool, String, Vector2, Vector3, Vector2i, Vector3i, Quaternion, Color, Array[T], Dictionary[K, V], an enum, a simulated class or Node3D): `%s`." % [what, example])
+		_error(line, col, code, "%s needs a supported simulation type. Try `%s`." % [what, example])
 
 
 static func _signature(params: Array) -> String:
@@ -959,12 +950,12 @@ func _validate_bindings(c: Dictionary) -> void:
 		return
 	var info: Dictionary = _classes[c.name]
 	for m in c.get("misplaced_bindings", []):
-		_error(m.line, m.col, "PGD0097", "`Simulated.%s(...)` goes at the top of `_ready()`, outside any `if`, loop, or other function, so the match's bindings are fixed when the game builds." % m.kind)
+		_error(m.line, m.col, "PGD0097", "Move `Simulated.%s(...)` to the top of `_ready()`, outside any branch or loop." % m.kind)
 	for f in c.funcs:
 		if f.name == "_order":
-			_error(f.line, 1, "PGD0098", "`_order()` isn't used: chain `.before(...)` or `.after(...)` on `Simulated.on(...)` at the top of `_ready()` (for example `Simulated.on(tick, _move).before(Stages.PHYSICS)`).")
+			_error(f.line, 1, "PGD0098", "Replace `_order()` with `.before(...)` or `.after(...)` on `Simulated.on(...)`.")
 		if f.get("rpc", false):
-			_error(f.get("rpc_line", f.line), f.get("rpc_col", 1), "PGD0096", "`@rpc` isn't used on a simulated script: declare commands at the top of `_ready()` with `Simulated.command(%s).with_sender()` or `Simulated.command(%s).with_ownership()`, and send them with `Simulated.send_command(node.%s, [...])`." % [f.name, f.name, f.name])
+			_error(f.get("rpc_line", f.line), f.get("rpc_col", 1), "PGD0096", "Replace `@rpc` with `Simulated.command(%s).with_sender()` or `.with_ownership()` in `_ready()`." % f.name)
 	var attempted_bound := {}
 	for b in c.get("bindings", []):
 		var bkind: String = b.kind
@@ -1032,7 +1023,7 @@ func _validate_bindings(c: Dictionary) -> void:
 		if bad:
 			continue
 		if not with_sender and not with_ownership:
-			_error(cmd.line, cmd.col, "PGD0097", "command `%s` needs `.with_sender()` or `.with_ownership()`: write `Simulated.command(%s).with_sender()` (anyone, first parameter is `sender: int`) or `Simulated.command(%s).with_ownership()` (owner only)." % [fn_name, fn_name, fn_name])
+			_error(cmd.line, cmd.col, "PGD0097", "Add `.with_sender()` or `.with_ownership()` to `Simulated.command(%s)`." % fn_name)
 			continue
 		if with_sender and (found.params.is_empty() or (found.params[0].type != "" and found.params[0].type != "int")):
 			_error(found.line, 1, "PGD0097", "command `%s` uses `.with_sender()`, so its first parameter is the sender: write `func %s(sender: int, ...) -> void:`." % [fn_name, fn_name])
@@ -1049,14 +1040,19 @@ func _validate_bindings(c: Dictionary) -> void:
 		if f.name == "_tick":
 			_error(f.line, 1, "PGD0097", "`_tick` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(tick, _tick)`.")
 		elif f.name == "_spawned":
-			_error(f.line, 1, "PGD0097", "`_spawned` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(early_spawned, _spawned)` (or `Simulated.on(spawned, _spawned)`).")
+			_error(f.line, 1, "PGD0097", "Connect `_spawned` in `_ready()` with `Simulated.on(spawned, _spawned)` or use `early_spawned`.")
 		elif f.name in ["_player_joined", "_player_left"]:
 			_error(f.line, 1, "PGD0097", "`%s` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(Simulated.%s, %s)`." % [f.name, f.name.substr(1), f.name])
 		elif f.name.begins_with("_on_"):
 			var sig: String = f.name.substr(4)
 			if sig in ["body_entered", "body_exited", "joint_broke"] or _signals.has(sig):
 				var sig_ref: String = ("%s.%s" % [_signals[sig].world, sig]) if _signals.get(sig, {}).has("world") else sig
-				_error(f.line, 1, "PGD0097", "`%s` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(%s, %s)` (or `Simulated.local` / `Simulated.verified` for this machine)." % [f.name, sig_ref, f.name])
+				_error(f.line, 1, "PGD0097", "Connect `%s` in `_ready()` with `Simulated.on(%s, %s)`." % [f.name, sig_ref, f.name])
+
+
+static func _watchable(ftype: String) -> bool:
+	return not (ftype == "String" or ftype.begins_with("Array") or ftype.begins_with("Dictionary") or ftype.begins_with("Packed") \
+			or ftype in ["Geometry.Mesh", "Navigation.NavMesh", "Navigation.Path", "BehaviorTree", "PurrAnimator"])
 
 
 func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, attempted_bound: Dictionary) -> void:
@@ -1077,7 +1073,7 @@ func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, a
 		field_name = field_expr.text
 	elif field_expr.k == "name":
 		if bkind != "changed":
-			_error(field_expr.line, field_expr.col, "PGD0097", "`%s` takes the field name as a String so Godot knows which field to watch at runtime: `%s(\"%s\", %s)`." % [mark, mark, field_expr.id, fn_name])
+			_error(field_expr.line, field_expr.col, "PGD0097", "Quote the field name. Use `%s(\"%s\", %s)`." % [mark, field_expr.id, fn_name])
 			return
 		field_name = field_expr.id
 	else:
@@ -1111,9 +1107,8 @@ func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, a
 			_error(field_expr.line, field_expr.col, "PGD0097", "`%s` names unknown simulated field `%s` on %s." % [mark, field_name, info.name])
 		return
 	var ftype: String = field_info.type
-	if ftype == "String" or ftype.begins_with("Array") or ftype.begins_with("Dictionary") or ftype.begins_with("Packed") \
-			or ftype in ["Geometry.Mesh", "Navigation.NavMesh", "Navigation.Path", "BehaviorTree", "PurrAnimator"]:
-		_error(field_expr.line, field_expr.col, "PGD0097", "`%s` can't watch `%s` (%s): Changed watches int, float, bool, Vector2/3/4, Vector2i/3i, Quaternion, Color, enums, and node references." % [mark, field_name, ftype])
+	if not _watchable(ftype):
+		_error(field_expr.line, field_expr.col, "PGD0097", "`%s` cannot watch `%s` (%s). Watch a scalar, vector, rotation or entity reference." % [mark, field_name, ftype])
 		return
 	if found.params.size() > 2:
 		_error(found.line, 1, "PGD0097", "`%s` takes 0, 1 `(new_value)`, or 2 `(old_value, new_value)` parameters for `%s`." % [fn_name, mark])
@@ -1135,7 +1130,7 @@ func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, a
 	var purr_event := "Changed<%s.%s>" % [purr_owner, field_name]
 	if bkind == "changed":
 		if info.bound_local.has(fn_name):
-			_error(b.line, b.col, "PGD0097", "`%s` is connected both to the match (`Simulated.changed`) and to this machine (`Simulated.local`/`verified`/`changed_local`): give each its own function." % fn_name)
+			_error(b.line, b.col, "PGD0097", "Split `%s` into separate handlers for simulated and local changes." % fn_name)
 			return
 		var resolved := {"kind": "changed", "purr_event": purr_event, "sig_name": field_name}
 		var orders := _parse_order_chain(info, resolved, fn_name, b.chain)
@@ -1160,7 +1155,7 @@ func _validate_system_bindings(c: Dictionary) -> void:
 		return
 	var sys: Dictionary = _systems[c.name]
 	for m in c.get("misplaced_bindings", []):
-		_error(m.line, m.col, "PGD0097", "`Simulated.%s(...)` goes at the top of `static func _ready()`, outside any `if`, loop, or other function, so the match's bindings are fixed when the game builds." % m.kind)
+		_error(m.line, m.col, "PGD0097", "Move `Simulated.%s(...)` to the top of `static func _ready()`, outside branches and loops." % m.kind)
 	if c.get("has_ready", false) and not c.get("ready_static", false):
 		_error(c.line, 1, "PGD0098", "`_ready` on %s (extends SimulatedSystem) must be `static func _ready() -> void:`." % c.name)
 	for cmd in c.get("commands", []):
@@ -1169,39 +1164,50 @@ func _validate_system_bindings(c: Dictionary) -> void:
 		if f.name == "_ready":
 			continue
 		if f.name == "_order":
-			_error(f.line, 1, "PGD0098", "`static func _order()` isn't used: chain `.before(...)` or `.after(...)` on `Simulated.on(...)` at the top of `static func _ready()` (for example `Simulated.on(Simulated.tick, step).before(Stages.PHYSICS)`).")
+			_error(f.line, 1, "PGD0098", "Replace `_order()` with `.before(...)` or `.after(...)` on `Simulated.on(...)`.")
 			continue
 		if f.get("rpc", false):
-			_error(f.get("rpc_line", f.line), f.get("rpc_col", 1), "PGD0096", "`@rpc` isn't used on a simulated script, and commands belong on a node script (`SimulatedIdentity` or a simulated body) declared in `_ready()` with `Simulated.command(%s).with_sender()` or `.with_ownership()`." % f.name)
+			_error(f.get("rpc_line", f.line), f.get("rpc_col", 1), "PGD0096", "Move `%s` to a node script and register it with `Simulated.command` instead of `@rpc`." % f.name)
 			continue
 		if not f.get("static", false):
 			_error(f.line, 1, "PGD0098", "`%s` on %s (extends SimulatedSystem) must be `static func`: external ECS systems are static functions." % [f.name, c.name])
+		elif f.name == "_process":
+			_system_view(sys, f, {}, false)
 	var attempted_bound := {}
 	for b in c.get("bindings", []):
 		var bkind: String = b.kind
-		if bkind in ["position", "rotation", "changed", "changed_local", "changed_verified"]:
+		if bkind in ["position", "rotation"]:
 			_error(b.line, b.col, "PGD0097", "Put `Simulated.%s(...)` in the node script that declares the match field." % bkind)
 			continue
-		if bkind != "on":
-			_error(b.line, b.col, "PGD0097", "`Simulated.%s(...)` connects a view handler on a node, not in `SimulatedSystem` %s: connect view handlers in a node script's `_ready()`." % [bkind, c.name])
+		if bkind not in ["on", "local", "verified", "changed", "changed_local", "changed_verified"]:
+			_error(b.line, b.col, "PGD0097", "Use `Simulated.on`, `local` or `verified` in a static system.")
 			continue
 		if b.args.size() != 2:
-			_error(b.line, b.col, "PGD0097", "`Simulated.on` takes a signal and a static function: `Simulated.on(Simulated.tick, step)`." )
+			_error(b.line, b.col, "PGD0097", "Pass a %s and a static function to `Simulated.%s`." % ["field name" if bkind.begins_with("changed") else "signal", bkind])
 			continue
 		var fn_expr: Dictionary = b.args[1]
 		if fn_expr.k != "name":
-			_error(fn_expr.line, fn_expr.col, "PGD0097", "`Simulated.on`'s second argument is a `static func` of %s: `Simulated.on(Simulated.tick, step)`." % c.name)
+			_error(fn_expr.line, fn_expr.col, "PGD0097", "Pass a static function from %s as the second argument to `Simulated.%s`." % [c.name, bkind])
 			continue
 		var fn_name: String = fn_expr.id
 		attempted_bound[fn_name] = true
 		var found := _find_func_any(c.name, fn_name)
 		if found.is_empty():
-			_error(fn_expr.line, fn_expr.col, "PGD0097", "%s has no `static func %s` to connect with `Simulated.on`." % [c.name, fn_name])
+			_error(fn_expr.line, fn_expr.col, "PGD0097", "Declare `static func %s` on %s or choose an existing handler." % [fn_name, c.name])
 			continue
 		if not found.get("static", false) or found.get("rpc", false):
 			continue
-		var resolved := _resolve_system_binding_signal(sys, b.args[0])
-		if resolved.is_empty():
+		if bkind in ["changed", "changed_local", "changed_verified"]:
+			_system_change(sys, b, found)
+			continue
+		var resolved := _resolve_system_binding_signal(bkind, b.args[0])
+		if resolved.is_empty() or not _system_signal_params(found, resolved):
+			continue
+		if bkind != "on":
+			if resolved.kind in ["tick", "chunk_event"] or resolved.purr_event == "EarlySpawned":
+				_error(b.line, b.col, "PGD0097", "Use `Simulated.on` for this signal or `static func _process(...)` for a frame view.")
+			else:
+				_system_view(sys, found, resolved, bkind == "verified")
 			continue
 		var orders := _parse_order_chain(sys, resolved, fn_name, b.chain)
 		sys.bound_sim[fn_name] = true
@@ -1212,12 +1218,166 @@ func _validate_system_bindings(c: Dictionary) -> void:
 		if f.name == "_ready" or f.name == "_order" or f.get("rpc", false) or not f.get("static", false) or sys.bound_sim.has(f.name) or attempted_bound.has(f.name):
 			continue
 		if f.name.begins_with("_on_") or f.name in ["_tick", "_spawned", "_player_joined", "_player_left"]:
-			_error(f.line, 1, "PGD0097", "`%s` on %s isn't connected automatically: connect handlers in `static func _ready()` with `Simulated.on(...)` (for example `Simulated.on(Simulated.tick, step)` or `Simulated.on(Crate.body_entered, _hit)`)." % [f.name, c.name])
+			_error(f.line, 1, "PGD0097", "Connect `%s` with `Simulated.on(...)` in `static func _ready()` on %s." % [f.name, c.name])
 
 
-func _resolve_system_binding_signal(sys: Dictionary, sig_expr: Dictionary) -> Dictionary:
+# Catch a component in the signal payload before a local call or a generated query can use it.
+func _system_signal_params(f: Dictionary, info: Dictionary) -> bool:
+	var expected := []
+	match info.kind:
+		"global_event":
+			expected = ["int"]
+		"signal", "world_signal":
+			for arg in _signals[info.sig_name].params:
+				expected.append(arg.type)
+		"body_event", "joint_broke":
+			expected = ["Node2D" if _classes[info.filter_cls].base in FLAT_BASES else "Node3D"]
+			if info.kind == "joint_broke":
+				expected.append_array(["Vector3", "Vector3"])
+	info.count = expected.size()
+	for i in expected.size():
+		var want: String = expected[i]
+		if i >= f.params.size():
+			_error(f.line, 1, "PGD0053", "Add a `%s` argument for `%s` before the components in `%s`." % [want, info.sig_name, f.name])
+			return false
+		var p: Dictionary = f.params[i]
+		if p.type in ["", "Variant", want] or want == "":
+			continue
+		if want in ["Node2D", "Node3D"] and p.type in ["Node", "Object"]:
+			continue
+		if _classes.has(want) and p.type in NODE_TYPES:
+			continue
+		_error(p.line, p.col, "PGD0053", "`%s` expects `%s` at argument %d. Put components after the signal arguments." % [info.sig_name, want, i + 1])
+		return false
+	return true
+
+
+# The component parameters identify which field a static changed handler observes.
+func _system_change(sys: Dictionary, b: Dictionary, f: Dictionary) -> void:
+	var field: Dictionary = b.args[0]
+	if field.k != "str":
+		_error(field.line, field.col, "PGD0097", "Quote the field name, e.g. `Simulated.changed(\"hp\", hit)`.")
+		return
+	var sources := {}
+	var count := 0
+	var components := false
+	for p in f.params:
+		if _classes.has(p.type):
+			components = true
+			for table in ["fields", "statics"]:
+				var owner := declaring(p.type, table, field.text)
+				if owner != "":
+					var key := owner + ("Statics" if table == "statics" else "")
+					sources[key] = {"type": _classes[owner][table][field.text].type, "owner": owner, "global": table == "statics"}
+		elif SYSTEM_BODY_BASES.has(p.type) or p.type == "PurrAnimator":
+			components = true
+		elif components or count == 2:
+			_error(p.line, p.col, "PGD0097", "Put at most two changed values before the component parameters.")
+			return
+		else:
+			count += 1
+	if sources.size() != 1:
+		_error(field.line, field.col, "PGD0097", "Pass exactly one component that declares `%s` to `%s`." % [field.text, f.name])
+		return
+	var source: Dictionary = sources.values()[0]
+	var t := _ctx_type(source.type, source.owner)
+	if not _watchable(source.type):
+		_error(field.line, field.col, "PGD0097", "Cannot watch `%s` (%s). Watch a scalar, vector, rotation or entity reference." % [field.text, source.type])
+		return
+	for p in f.params.slice(0, count):
+		if p.type != "" and p.type != source.type and _ctx_type(p.type, source.owner) != t:
+			_error(p.line, p.col, "PGD0097", "Use `%s` for `%s` to match `%s`." % [source.type, p.name, field.text])
+			return
+	var event := "Changed<%s.%s>" % [sources.keys()[0], field.text]
+	var resolved := {"kind": "changed", "purr_event": event, "sig_name": event, "count": count,
+		"field_type": t, "world": source.global, "fn": f.name, "line": b.line, "col": b.col}
+	if b.kind == "changed":
+		resolved.order = _parse_order_chain(sys, resolved, f.name, b.chain)
+		sys.bound_sim[f.name] = true
+		sys.bindings.append(resolved)
+	else:
+		var verified: bool = b.kind == "changed_verified"
+		_system_view(sys, f, resolved, verified)
+		var tap := "PurrEmbed_Changed_%s_%s_%s%s" % [sources.keys()[0], field.text, sys.name, "_Verified" if verified else ""]
+		_changed_taps[tap] = "[Embed] local event(%s%s heard) %s(%s) { }" % [
+			"verified " if verified else "", event, tap, "" if source.global else "with " + source.owner]
+
+
+# Static local methods are Godot code. Bind the signal payload first, then the matching nodes.
+func _system_view(sys: Dictionary, f: Dictionary, signal_info: Dictionary, verified: bool) -> void:
+	var kind: String = signal_info.get("kind", "frame")
+	var start: int = signal_info.get("count", 0)
+	var delta: bool = kind == "frame" and not f.params.is_empty() and f.params[0].type == "float"
+	if delta:
+		start = 1
+	var types := []
+	var names := {}
+	for p in f.params.slice(start):
+		if not _classes.has(p.type) and not SYSTEM_BODY_BASES.has(p.type) and p.type != "PurrAnimator":
+			_error(p.line, p.col, "PGD0098", "Use a simulated node, body or PurrAnimator for `%s`." % p.name)
+			return
+		var type: String = SYSTEM_BODY_BASES.get(p.type, p.type)
+		if type in types:
+			_error(p.line, p.col, "PGD0098", "Remove the second `%s` parameter from `%s`." % [type, f.name])
+			return
+		types.append(type)
+		names[p.name] = type
+	if types.is_empty() and kind == "frame":
+		_error(f.line, 1, "PGD0098", "Add a simulated component parameter to select entities for `_process`.")
+		return
+	var tokens: Array = f.get("view_tokens", [])
+	for i in range(tokens.size() - 3):
+		var tok: Dictionary = tokens[i]
+		if not names.has(tok.text) or tokens[i + 1].text != ".":
+			continue
+		var field: String = tokens[i + 2].text
+		var op: String = tokens[i + 3].text
+		if field.begins_with("_"):
+			continue
+		var state := field in ["position", "global_position", "rotation", "global_rotation", "linear_velocity", "angular_velocity", "velocity", "quaternion", "scale", "owner_id"]
+		if _classes.has(names[tok.text]):
+			state = state or declaring(names[tok.text], "fields", field) != ""
+		if (state and op in PurrLowerCtx._VIEW_ASSIGN_OPS) or (op == "(" and (field.begins_with("apply_") or field in ["move_and_slide", "give_ownership", "remove_ownership"])):
+			_error(tok.line, tok.col, "PGD0099", "Change `%s.%s` in a simulated handler. Views can only read match state." % [tok.text, field])
+			return
+	system_views.append({"path": sys.file, "fn": f.name, "types": types, "delta": delta,
+		"signal": signal_info.get("sig_name", ""), "filter": signal_info.get("filter_cls", ""),
+		"world": signal_info.get("world", kind in ["world_signal", "global_event"]), "verified": verified, "count": start})
+
+
+# A selector describes the signal on one script. Never run it or construct a node.
+func _system_selector(bkind: String, expr: Dictionary) -> Dictionary:
+	if expr.params.size() != 1:
+		_error(expr.line, expr.col, "PGD0097", "Use one typed parameter, e.g. `func(p: Probe): return p.poked`.")
+		return {}
+	var p: Dictionary = expr.params[0]
+	if not _classes.has(p.type):
+		_error(p.line, p.col, "PGD0097", "Give `%s` a simulated script type, e.g. `%s: Probe`." % [p.name, p.name])
+		return {}
+	var body: Array = expr.toks
+	if (expr.ret not in ["", "Signal"] or body.size() != 4 or body[0].text != "return"
+			or body[1].k != "ident" or body[1].text != p.name or body[2].text != "." or body[3].k != "ident"):
+		_error(expr.line, expr.col, "PGD0097", "Return a signal directly from `%s`, e.g. `return %s.spawned`." % [p.name, p.name])
+		return {}
+	var member: Dictionary = body[3]
+	if member.text == "tick":
+		_error(member.line, member.col, "PGD0097", "Use `Simulated.on(Simulated.tick, step)` for a static tick handler.")
+		return {}
+	if _classes[p.type].base == "SimulatedComponent" and declaring(p.type, "signals", member.text) == "":
+		_error(member.line, member.col, "PGD0097", "Select a signal declared on `%s` or use the parent node's type." % p.type)
+		return {}
+	var signal_ref := {"k": "name", "id": member.text, "line": member.line, "col": member.col}
+	var resolved := _resolve_binding_signal(_classes[p.type], bkind, signal_ref, true)
+	if not resolved.is_empty():
+		resolved.filter_cls = p.type
+	return resolved
+
+
+func _resolve_system_binding_signal(bkind: String, sig_expr: Dictionary) -> Dictionary:
+	if sig_expr.k == "lambda":
+		return _system_selector(bkind, sig_expr)
 	if sig_expr.k == "name" and sig_expr.id == "tick":
-		_error(sig_expr.line, sig_expr.col, "PGD0097", "in `SimulatedSystem` %s, name the tick signal as `Simulated.tick`: `Simulated.on(Simulated.tick, fn)`." % sys.name)
+		_error(sig_expr.line, sig_expr.col, "PGD0097", "Use `Simulated.on(Simulated.tick, step)` for a static tick handler.")
 		return {}
 	if sig_expr.k == "attr" and sig_expr.obj.k == "name":
 		var obj_id: String = sig_expr.obj.id
@@ -1227,7 +1387,7 @@ func _resolve_system_binding_signal(sys: Dictionary, sig_expr: Dictionary) -> Di
 				return {"kind": "tick", "purr_event": "", "sig_name": "tick", "filter_cls": ""}
 			if sig_name in ["player_joined", "player_left"]:
 				return {"kind": "global_event", "purr_event": "PlayerJoined" if sig_name == "player_joined" else "PlayerLeft", "sig_name": sig_name, "filter_cls": ""}
-			_error(sig_expr.line, sig_expr.col, "PGD0097", "`Simulated.%s` isn't a match signal: use `Simulated.tick`, `Simulated.player_joined`, `Simulated.player_left`, `<Class>.<signal>`, or an events autoload's signal." % sig_name)
+			_error(sig_expr.line, sig_expr.col, "PGD0097", "Unknown signal `Simulated.%s`. Use tick, player_joined or player_left." % sig_name)
 			return {}
 		if obj_id == "Chunks" and sig_name in ["loading", "unloading"]:
 			uses_chunks = true
@@ -1238,32 +1398,13 @@ func _resolve_system_binding_signal(sys: Dictionary, sig_expr: Dictionary) -> Di
 			_error(sig_expr.line, sig_expr.col, "PGD0083", "`%s.%s` isn't a signal %s declares: declare `signal %s(...)` on %s." % [obj_id, sig_name, obj_id, sig_name, obj_id])
 			return {}
 		if _classes.has(obj_id):
-			match sig_name:
-				"early_spawned":
-					return {"kind": "entity_event", "purr_event": "EarlySpawned", "sig_name": sig_name, "filter_cls": obj_id}
-				"spawned":
-					return {"kind": "entity_event", "purr_event": "Spawned", "sig_name": sig_name, "filter_cls": obj_id}
-				"destroyed":
-					return {"kind": "entity_event", "purr_event": "Destroyed", "sig_name": sig_name, "filter_cls": obj_id}
-				"body_entered", "body_exited":
-					if BASES[_classes[obj_id].base] == "":
-						_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s.%s` is a physics body's signal, and %s extends %s: extend a simulated physics body base to be touched." % [obj_id, sig_name, obj_id, _classes[obj_id].base])
-						return {}
-					return {"kind": "body_event", "purr_event": box() + (".Touched" if sig_name == "body_entered" else ".Parted"), "sig_name": sig_name, "filter_cls": obj_id}
-				"joint_broke":
-					if BASES[_classes[obj_id].base] == "" or _classes[obj_id].base in FLAT_BASES:
-						_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s.joint_broke` is a 3D physics body's signal: extend SimulatedRigidBody3D or SimulatedAnimatableBody3D." % obj_id)
-						return {}
-					return {"kind": "joint_broke", "purr_event": "Box3D.JointBroke", "sig_name": sig_name, "filter_cls": obj_id}
-			if declaring(obj_id, "signals", sig_name) != "" or (_signals.has(sig_name) and not _signals[sig_name].has("world")):
-				return {"kind": "signal", "purr_event": "Godot.Signals." + sig_name, "sig_name": sig_name, "filter_cls": obj_id}
-			_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s.%s` isn't a signal of %s: declare `signal %s(...)` on %s, or use `body_entered`, `body_exited`, `early_spawned`, `spawned`, `destroyed`." % [obj_id, sig_name, obj_id, sig_name, obj_id])
+			_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s` belongs to an instance. Use `func(p: %s): return p.%s`." % [sig_name, obj_id, sig_name])
 			return {}
-	_error(sig_expr.line, sig_expr.col, "PGD0097", "`Simulated.on` in `SimulatedSystem` %s connects `Simulated.tick`, `<Class>.<signal>` (like `Crate.body_entered`), `Simulated.player_joined`/`player_left`, or an events autoload's signal." % sys.name)
+	_error(sig_expr.line, sig_expr.col, "PGD0097", "Pass a match signal or a typed selector, e.g. `func(p: Probe): return p.poked`.")
 	return {}
 
 
-func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictionary) -> Dictionary:
+func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictionary, selector := false) -> Dictionary:
 	# Bare signal name or `self.<signal>`
 	var sig_name := ""
 	if sig_expr.k == "name":
@@ -1279,7 +1420,7 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 				return {"kind": "tick", "purr_event": "", "sig_name": "tick"}
 			"early_spawned":
 				if bkind != "on":
-					_error(sig_expr.line, sig_expr.col, "PGD0097", "`Simulated.%s(early_spawned, ...)` isn't valid: `early_spawned` runs inside the match before the first tick; use `Simulated.local(spawned, ...)` or `Simulated.verified(spawned, ...)` on this machine." % bkind)
+					_error(sig_expr.line, sig_expr.col, "PGD0097", "`early_spawned` runs only in the match. Use `spawned` with `Simulated.%s`." % bkind)
 					return {}
 				return {"kind": "entity_event", "purr_event": "EarlySpawned", "sig_name": "early_spawned"}
 			"spawned":
@@ -1288,22 +1429,22 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 				return {"kind": "entity_event", "purr_event": "Destroyed", "sig_name": "destroyed"}
 			"shown", "hidden":
 				if bkind == "on":
-					_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s` is this machine's visibility signal, not the match's: use `Simulated.local(%s, ...)` or `Simulated.verified(%s, ...)`." % [sig_name, sig_name, sig_name])
+					_error(sig_expr.line, sig_expr.col, "PGD0097", "Use `Simulated.local` or `Simulated.verified` for `%s`." % sig_name)
 					return {}
 				return {"kind": "local_only", "purr_event": "", "sig_name": sig_name}
 			"body_entered", "body_exited":
-				if bkind == "on" and BASES[info.base] == "":
-					_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D (SimulatedArea2D, SimulatedRigidBody2D, SimulatedAnimatableBody2D or SimulatedCharacterBody2D in 2D) to be touched." % [sig_name, info.name])
+				if (selector or bkind == "on") and BASES[info.base] == "":
+					_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s` needs a physics body. Make %s extend a simulated body or area." % [sig_name, info.name])
 					return {}
 				return {"kind": "body_event", "purr_event": box() + (".Touched" if sig_name == "body_entered" else ".Parted"), "sig_name": sig_name}
 			"joint_broke":
-				if bkind == "on" and (BASES[info.base] == "" or info.base in FLAT_BASES):
+				if (selector or bkind == "on") and (BASES[info.base] == "" or info.base in FLAT_BASES):
 					_error(sig_expr.line, sig_expr.col, "PGD0052", "`joint_broke` is a 3D physics body's signal: extend SimulatedRigidBody3D or SimulatedAnimatableBody3D.")
 					return {}
 				return {"kind": "joint_broke", "purr_event": "Box3D.JointBroke", "sig_name": sig_name}
-		if declaring(info.name, "signals", sig_name) != "" or (_signals.has(sig_name) and not _signals[sig_name].has("world")):
+		if declaring(info.name, "signals", sig_name) != "" or (not selector and _signals.has(sig_name) and not _signals[sig_name].has("world")):
 			return {"kind": "signal", "purr_event": "Godot.Signals." + sig_name, "sig_name": sig_name}
-		_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s` isn't a signal of %s: declare `signal %s(...)` on this script, or use a built-in signal (`tick`, `early_spawned`, `spawned`, `destroyed`, `body_entered`, `Simulated.player_joined`, `Simulated.player_left`)." % [sig_name, info.name, sig_name])
+		_error(sig_expr.line, sig_expr.col, "PGD0097", "Unknown signal `%s` on %s. Declare `signal %s(...)` or choose an existing signal." % [sig_name, info.name, sig_name])
 		return {}
 	# `Simulated.tick` / `Simulated.player_joined` / `Simulated.player_left`
 	if sig_expr.k == "attr" and sig_expr.obj.k == "name" and sig_expr.obj.id == "Simulated":
@@ -1325,7 +1466,7 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 			return {"kind": "world_signal", "purr_event": "Godot.Signals." + wsig, "sig_name": wsig}
 		_error(sig_expr.line, sig_expr.col, "PGD0083", "`%s.%s` isn't a signal %s declares: declare `signal %s(...)` on %s." % [sig_expr.obj.id, wsig, sig_expr.obj.id, wsig, sig_expr.obj.id])
 		return {}
-	_error(sig_expr.line, sig_expr.col, "PGD0097", "`Simulated.%s` connects a signal of this node (`tick`, `spawned`, `damaged`, ...), `Simulated.player_joined`/`player_left`, or an events autoload's signal." % bkind)
+	_error(sig_expr.line, sig_expr.col, "PGD0097", "Give `Simulated.%s` a node signal, player signal or events autoload signal." % bkind)
 	return {}
 
 
@@ -1357,7 +1498,7 @@ func _parse_order_chain(info: Dictionary, resolved: Dictionary, fn_name: String,
 		elif arg.k == "name":
 			var target: String = arg.id
 			if target == info.name:
-				_error(arg.line, arg.col, "PGD0098", "`.%s(%s)` on `%s` orders %s against itself: name another function of this script instead (`.%s(_other)`)." % [ch.name, target, fn_name, info.name, ch.name])
+				_error(arg.line, arg.col, "PGD0098", "`.%s(%s)` orders `%s` against itself. Choose a different handler." % [ch.name, target, fn_name])
 				continue
 			if target == fn_name:
 				_error(arg.line, arg.col, "PGD0098", "`%s` can't run %s itself." % [fn_name, ch.name])
@@ -1534,7 +1675,7 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 			elif f.value != null and f.value.k == "dictionary":
 				_type_error(f.line, f.col, "PGD0005", "`%s`" % f.name, "Dictionary", "var %s: Dictionary[int, int] = {}" % f.name)
 			else:
-				_error(f.line, f.col, "PGD0003", "`%s` has no type, and the match's state is typed: write `%svar %s: float = ...` (or int, bool, String, Vector3, Quaternion, Array[T], Dictionary[K, V]), or `%svar %s := <value>`." % [f.name, "static " if is_static else "", f.name, "static " if is_static else "", f.name])
+				_error(f.line, f.col, "PGD0003", "Give `%s` a type or infer it with `%svar %s := value`." % [f.name, "static " if is_static else "", f.name])
 		else:
 			_type_error(f.line, f.col, "PGD0005", "`%s`" % f.name, f.type, "%svar %s: int = 0" % ["static " if is_static else "", f.name])
 		return ""
@@ -1694,7 +1835,7 @@ func _consts(c: Dictionary) -> void:
 	for k in c.consts:
 		var t: String = k.type   # inferred in _declare where it wasn't written
 		if not TYPES.has(t):
-			_error(k.line, k.col, "PGD0031", "`%s` needs a type the match has: `const %s: float = ...` (int, float, bool, String, Vector2, Vector3, Vector2i, Vector3i, Quaternion, Color)." % [k.name, k.name])
+			_error(k.line, k.col, "PGD0031", "Give `%s` a constant type, e.g. `const %s: float = 1.0`." % [k.name,k.name])
 			continue
 		var v := _expr_const(k.value, t, c.name)
 		if v == "":
@@ -2061,10 +2202,10 @@ func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> v
 		ctx_s.run(f.body)
 		var n: PurrLowerCtx.Needs = ctx_s.needs
 		if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
-			_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a handler of a static field change isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % f.name)
+			_error(f.line, 1, "PGD0054", "`%s` needs node state. Send the node a signal and make this change in its handler." % f.name)
 			return
 		if not n.parents.is_empty():
-			_error(f.line, 1, "PGD0054", "`%s` reads a field %s declares, which a handler of a static field change isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % [f.name, n.parents.keys()[0]])
+			_error(f.line, 1, "PGD0054", "`%s` reads an inherited field. Send the node a signal and read the field in %s." % [f.name, n.parents.keys()[0]])
 			return
 		var each := "%s_Each" % binding.sys_name
 		var params := []
@@ -2133,10 +2274,10 @@ func _global(info: Dictionary, f: Dictionary, event: String, params_of: Array, b
 	ctx.run(f.body)
 	var n: PurrLowerCtx.Needs = ctx.needs
 	if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
-		_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a handler of the whole match's event isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % f.name)
+		_error(f.line, 1, "PGD0054", "`%s` needs node state. Send the node a signal and make this change in its handler." % f.name)
 		return
 	if not n.parents.is_empty():
-		_error(f.line, 1, "PGD0054", "`%s` reads a field %s declares, which a handler of the whole match's event isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % [f.name, n.parents.keys()[0]])
+		_error(f.line, 1, "PGD0054", "`%s` reads an inherited field. Send the node a signal and read the field in %s." % [f.name, n.parents.keys()[0]])
 		return
 	var each := "%s_Each" % binding.sys_name
 	var params := ["%s e" % event]
@@ -2182,9 +2323,9 @@ func _command(info: Dictionary, f: Dictionary, cmd: Dictionary) -> void:
 			if p.type == "Array" or p.type == "Dictionary":
 				_type_error(p.get("line", f.line), p.get("col", 1), "PGD0055", "command `%s`'s parameter `%s`" % [f.name, p.name], p.type, "%s: Array[int]" % p.name)
 			elif p.type.begins_with("Dictionary[") or p.type.begins_with("Array[") or p.type == "PackedStringArray":
-				_error(p.get("line", f.line), p.get("col", 1), "PGD0055", "command `%s`'s parameter `%s` is `%s`, which a command can't carry: commands carry plain values, String, simulated nodes, or Array[T] / Packed*Array of plain values (int, float, bool, vectors, Color, nodes)." % [f.name, p.name, p.type])
+				_error(p.get("line", f.line), p.get("col", 1), "PGD0055", "Command `%s` cannot send `%s: %s`. Use a value, string, simulated node or array of values." % [f.name, p.name, p.type])
 			else:
-				_error(p.get("line", f.line), p.get("col", 1), "PGD0055", "command `%s`'s parameter `%s` needs a type the match has: `%s: float` (int, float, bool, String, Vector2, Vector3, Vector2i, Vector3i, Quaternion, Color, Array[T], Packed*Array, a simulated class)." % [f.name, p.name, p.name])
+				_error(p.get("line", f.line), p.get("col", 1), "PGD0055", "Give `%s` parameter `%s` a supported type, for example `%s: float`." % [f.name, p.name, p.name])
 			return
 		values.append("%s %s" % [t, p.name])
 	var ctx := _new_ctx(info, f, "command")
@@ -2429,7 +2570,7 @@ func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad
 		_file = ""
 		return
 	if d.kind == "Slider" and d.turn_lower < d.turn_upper:
-		_error(0, 0, "PGD0075", "%s lets its bodies turn about its axis (Angular Limit Lower %s, Upper %s), which the match's slider doesn't (Box3D's holds the turn): set both to 0." % [j.path, rad_to_deg(d.turn_lower), rad_to_deg(d.turn_upper)])
+		_error(0, 0, "PGD0075", "Set both angular limits on slider %s to 0. Found lower %s and upper %s." % [j.path, rad_to_deg(d.turn_lower), rad_to_deg(d.turn_upper)])
 		_file = ""
 		return
 	var ends := []
@@ -2439,7 +2580,7 @@ func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad
 		elif bodies.has(end):
 			ends.append(bodies[end])
 		else:
-			_error(0, 0, "PGD0076", "%s joins %s, which isn't a physics body of the scene: set the joint's Node A and Node B to RigidBody3D, StaticBody3D or AnimatableBody3D nodes (or leave one empty for the world)." % [j.path, end.trim_prefix("?")])
+			_error(0, 0, "PGD0076", "%s cannot join %s. Set Node A and Node B to physics bodies in this scene." % [j.path, end.trim_prefix("?")])
 			_file = ""
 			return
 	_file = ""
@@ -2524,7 +2665,7 @@ func _joint_2d(j: Dictionary, bodies: Dictionary) -> void:
 		elif bodies.has(end):
 			ends.append(bodies[end])
 		else:
-			_error(0, 0, "PGD0076", "%s joins %s, which isn't a physics body of the scene: set the joint's Node A and Node B to RigidBody2D, StaticBody2D, AnimatableBody2D or CharacterBody2D nodes (or leave one empty for the world)." % [j.path, end.trim_prefix("?")])
+			_error(0, 0, "PGD0076", "%s cannot join %s. Set Node A and Node B to physics bodies in this scene." % [j.path, end.trim_prefix("?")])
 			_file = ""
 			return
 	if ends[0].is_empty() and ends[1].is_empty():
@@ -2562,7 +2703,7 @@ func _joint_2d(j: Dictionary, bodies: Dictionary) -> void:
 			elif each.size() == 2:
 				mass = each[0] * each[1] / (each[0] + each[1])
 			if mass <= 0.0 or d.stiffness <= 0.0:
-				_error(0, 0, "PGD0075", "%s is a spring%s: a DampedSpringJoint2D the match has joins a RigidBody2D, with a Stiffness above 0." % [j.path, " with a Stiffness of 0" if d.stiffness <= 0.0 else " between bodies that don't move"])
+				_error(0, 0, "PGD0075", "%s needs a RigidBody2D and spring stiffness above zero." % j.path)
 				_file = ""
 				return
 			settings.append("length = %s, enableSpring = true, hertz = %s, dampingRatio = %s" % [_float(rest),
@@ -2628,12 +2769,12 @@ func _six_dof(j: Dictionary, ends: Array, at: Vector3) -> Array:
 		for axis in 3:
 			var a: Dictionary = d.angular[axis]
 			if a.limit or a.spring or a.motor:
-				_error(0, 0, "PGD0075", "%s turns freely on all three axes with a limit, spring or motor on its %s: the match's ball joint takes none of them, so join the bodies with a ConeTwistJoint3D for a cone and twist limit, or free one axis alone for a hinge." % [j.path, "xyz"[axis]])
+				_error(0, 0, "PGD0075", "Remove the limit, spring or motor on %s axis %s. Use a ConeTwistJoint3D for angular limits." % [j.path, "xyz"[axis]])
 				return []
 		return ["SphericalJoint", Quaternion.IDENTITY, settings]
 	var lin := turning.is_empty() and moving.size() == 1
 	if not (lin or (moving.is_empty() and turning.size() == 1)):
-		_error(0, 0, "PGD0075", "%s moves along %s and turns about %s: the match joins two bodies with all axes held (a weld), one turning (a hinge), one moving (a slider) or all three turning (a ball): hold the others (their limits on, lower and upper 0)." % [j.path, _axes(moving), _axes(turning)])
+		_error(0, 0, "PGD0075", "%s moves on %s and turns on %s. Lock extra axes to make a weld, hinge, slider or ball joint." % [j.path, _axes(moving), _axes(turning)])
 		return []
 	var axis: int = moving[0] if lin else turning[0]
 	var a: Dictionary = d.linear[axis] if lin else d.angular[axis]
@@ -3069,7 +3210,7 @@ func _resolve_filters(s: String) -> String:
 	for k in keys:
 		active = active or not k.begins_with("1:1:")
 	if keys.size() > RAY_BIT:
-		_error(0, 0, "PGD0084", "the game's bodies have %d different collision layers and masks (with an Area's apart%s), and the match tells %d apart: give bodies that meet the same things the same layer and mask." % [keys.size(), ", and those code sets them to" if not _layer_ops.is_empty() else "", RAY_BIT])
+		_error(0, 0, "PGD0084", "Found %d layer and mask combinations. Reuse combinations to stay within the limit of %d." % [keys.size(), RAY_BIT])
 		return s
 	var lookup := PackedStringArray()
 	var layers := []
@@ -3214,7 +3355,7 @@ func _scenes_code() -> void:
 				continue
 			if info.get("flat", false) and not info.get("nested", []).is_empty():
 				_file = scenes[i].path
-				_error(0, 0, "PGD0095", "%s has nodes under its root (%s), and a 2D scene code instantiates is its root alone in the match yet: make the root the scene's one physics body, its CollisionShape2D children its shapes, and anything else of the scene this machine's (not simulated)." % [scenes[i].path, info.nested[0].path])
+				_error(0, 0, "PGD0095", "%s has a nested simulated node at %s. Keep one simulated body at the 2D scene root." % [scenes[i].path, info.nested[0].path])
 				_file = ""
 				continue
 			var parts := _place(info, "position", "rotation")
@@ -3267,7 +3408,7 @@ func _scenes_code() -> void:
 		if spawns.is_empty():
 			var site: Dictionary = _spawned[cls]
 			_file = site.file
-			_error(site.line, site.col, "PGD0063", "this instantiates a %s, and no scene the build found has a %s at its root: set the PackedScene field in the Inspector of a node of the main scene, or preload(\"res://<scene>.tscn\") the scene here." % [cls, cls])
+			_error(site.line, site.col, "PGD0063", "No scene has a %s root. Assign its PackedScene in the Inspector or preload the scene." % cls)
 			_file = ""
 			continue
 		_emit("    %s %s(int scene)\n    {\n%s\n        return %s { };\n    }" % [cls, cls, "\n".join(values), cls], "", 0)
@@ -3964,10 +4105,10 @@ static func _float_text(v: float) -> String:
 func _declare_system(c: Dictionary) -> void:
 	for f in c.fields:
 		if not f.name.begins_with("_"):
-			_error(f.line, f.col, "PGD0098", "`%s` is a field on %s (extends SimulatedSystem), which holds static systems only: put simulated state in a SimulatedIdentity or SimulatedComponent, or prefix local state with `_`." % [f.name, c.name])
+			_error(f.line, f.col, "PGD0098", "Move `%s` from %s to a simulated node or component. Prefix local fields with `_`." % [f.name, c.name])
 	for sf in c.get("statics", []):
 		if not sf.name.begins_with("_"):
-			_error(sf.line, sf.col, "PGD0098", "`%s` is a `static var` on %s (extends SimulatedSystem), which holds static systems only: put simulated state in a SimulatedIdentity or SimulatedComponent, or prefix local state with `_`." % [sf.name, c.name])
+			_error(sf.line, sf.col, "PGD0098", "Move `%s` from %s to a simulated node or component. Prefix local statics with `_`." % [sf.name, c.name])
 	var signals := {}
 	for s in c.signals:
 		signals[s.name] = s
@@ -3998,6 +4139,9 @@ func _system_class(c: Dictionary) -> void:
 		if f.is_empty() or not f.read or not f.get("static", false) or f.get("rpc", false):
 			continue
 		match b.kind:
+			"changed":
+				var values: Array = ["old", "value"].slice(2 - b.count)
+				_system_handler(sys, f, b.purr_event, "change" if b.count else "", values, [b.field_type, b.field_type], b)
 			"tick":
 				_system_func(sys, f, b)
 			"entity_event":
@@ -4043,15 +4187,16 @@ func _bind_system_params(ctx: PurrLowerCtx, sys: Dictionary, f: Dictionary, star
 	var seen_cls := {}
 	for i in range(start_idx, f.params.size()):
 		var p: Dictionary = f.params[i]
+		var key: String = "physics body" if SYSTEM_BODY_BASES.has(p.type) else p.type
+		if seen_cls.has(key):
+			_error(p.line, p.col, "PGD0098", "Remove the second `%s` parameter from `%s`." % [key, f.name])
+			return false
+		seen_cls[key] = true
 		if p.type == "float":
 			ctx.delta_name = p.name
 			ctx.locals[p.name] = "float"
 			ctx.sys_delta_direct = true
 		elif _classes.has(p.type):
-			if seen_cls.has(p.type):
-				_error(p.line, p.col, "PGD0098", "`%s` takes `%s` twice: an entity holds one `%s` component." % [f.name, p.type, p.type])
-				return false
-			seen_cls[p.type] = true
 			var base: String = _classes[p.type].base
 			ctx.sys_params[p.name] = {"kind": "comp", "cls": p.type, "base": base, "mode": 0}
 			ctx.sys_param_order.append(p.name)
@@ -4072,13 +4217,13 @@ func _bind_system_params(ctx: PurrLowerCtx, sys: Dictionary, f: Dictionary, star
 			ctx.sys_param_order.append(p.name)
 			ctx.locals[p.name] = "PurrAnimator"
 		else:
-			_error(p.line, p.col, "PGD0098", "`%s`'s parameter `%s` on SimulatedSystem `%s` must be a simulated class, a SimulatedComponent, a simulated physics body base, `PurrAnimator`, or `delta: float`." % [f.name, p.name, sys.name])
+			_error(p.line, p.col, "PGD0098", "`%s` cannot take `%s`. Use a simulated component, body, `PurrAnimator` or `delta: float`." % [f.name, p.name + (": " + p.type if p.type != "" else "")])
 			return false
 	ctx.is_global_sys = ctx.sys_param_order.is_empty()
 	return true
 
 
-func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
+func _system_params(ctx: PurrLowerCtx, filter_cls := "", rows = null) -> Array:
 	var out := []
 	var included_cls := {}
 	for pid in ctx.sys_param_order:
@@ -4126,16 +4271,20 @@ func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
 	for p in n.parents:
 		if not included_cls.has(p):
 			out.append("%s%s %s" % ["mut " if n.parents[p] == 2 else "", p, _comp_name(p)])
+	if rows != null:
+		rows.append_array(out)
+		out.clear()
 	for st in n.statics:
 		out.append("%s%sStatics %sStatics" % ["mut " if n.statics[st] == 2 else "", st, _comp_name(st)])
+	var parts: Array = out if rows == null else rows
 	if n.xf > 0 and ctx.sys_body_param == "":
 		var is_body: bool = ctx.sys_body_base != "" and BASES.get(ctx.sys_body_base, "") != ""
 		var xf := "%s.Body body" % box() if is_body else "Transform transform"
-		out.append(("mut " if n.xf == 2 else "") + xf)
+		parts.append(("mut " if n.xf == 2 else "") + xf)
 	if n.character > 0:
-		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
+		parts.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
 	if n.character3d > 0:
-		out.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
+		parts.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
 	if n.time:
 		out.append("Time time")
 	if n.match_time > 0:
@@ -4149,10 +4298,10 @@ func _system_params(ctx: PurrLowerCtx, filter_cls := "") -> Array:
 	if n.view_time:
 		out.append("ViewTime viewTime")
 	if n.layers == 2:
-		out.append("mut GodotLayers layers")
-		out.append("mut %s.CollisionFilter filter" % box())
+		parts.append("mut GodotLayers layers")
+		parts.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
-		out.append("GodotLayers layers")
+		parts.append("GodotLayers layers")
 	if n.chunks_streaming > 0:
 		out.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
 	for q in n.queries:
@@ -4205,6 +4354,12 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 		return
 	if filter_cls != "":
 		ctx.is_global_sys = false
+	var per_row: bool = (binding.kind in ["global_event", "world_signal"] or binding.get("world", false)) and not ctx.is_global_sys
+	if per_row and binding.kind == "changed":
+		for p in f.params.slice(0, fields.size()):
+			ctx.renamed.erase(p.name)
+	if per_row:
+		ctx.kind = "helper"
 	ctx.run(f.body)
 	var sys_anim_mode := ctx.needs.animator
 	for pid in ctx.sys_param_order:
@@ -4212,7 +4367,65 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
 	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
 	var head := "event(%s%s)" % [event, (" " + var_name) if var_name != "" else ""]
+	if per_row:
+		_system_global(ctx, sys, f, binding, attrs, head, event, var_name)
+		return
 	_emit_body(ctx, f, sys.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_system_params(ctx, filter_cls))], [])
+
+
+# Match signals have no target. Select the same rows as a tick and edit only written components.
+func _system_global(ctx: PurrLowerCtx, sys: Dictionary, f: Dictionary, binding: Dictionary, attrs: String, head: String, event: String, var_name: String) -> void:
+	var parts := []
+	var shared := _system_params(ctx, "", parts)
+	var taken := []
+	var args := []
+	if binding.kind == "changed":
+		for i in binding.count:
+			taken.append(purr_of_ctx(binding.field_type) + " " + f.params[i].name)
+			args.append("change.old" if i == 0 and binding.count == 2 else "change.value")
+	else:
+		taken.append(event + " " + var_name)
+		args.append(var_name)
+	var rows := []
+	var edits := []
+	for part: String in parts:
+		if part.begins_with("with "):
+			rows.append(part)
+			continue
+		var words := part.split(" ")
+		var id := words[-1]
+		taken.append(part)
+		if words[0] == "mut":
+			rows.append("with " + words[1])
+			edits.append("world.Edit<%s>(each.entity, %s)" % [words[1], id])
+			args.append(id)
+		else:
+			rows.append(part)
+			args.append("each." + id)
+	for param: String in shared:
+		taken.append(param)
+		args.append(param.get_slice(" ", param.get_slice_count(" ") - 1))
+	if ctx.needs.me:
+		taken.append("Entity me")
+		args.append("each.entity")
+	if not edits.is_empty():
+		if ctx.needs.world == 0:
+			shared.append("mut World world")
+		elif ctx.needs.world == 1:
+			shared[shared.find("World world")] = "mut World world"
+	var helper: String = binding.sys_name + "_Each"
+	_emit_body(ctx, f, sys.file, "\nvoid %s(%s)" % [helper, ", ".join(taken)], [])
+	shared.push_front("query (%s) matches" % ", ".join(rows))
+	_emit("\n%s%s %s(%s)\n{\n    foreach (var each in matches)" % [attrs, head, binding.sys_name, ", ".join(shared)], sys.file, f.line)
+	var indent := "        "
+	for edit: String in edits:
+		_emit(indent + edit + "\n" + indent + "{", sys.file, f.line)
+		indent += "    "
+	_emit(indent + "%s(%s);" % [helper, ", ".join(args)], sys.file, f.line)
+	for _edit in edits:
+		indent = indent.substr(4)
+		_emit(indent + "}", sys.file, f.line)
+	_emit("}", sys.file, f.line)
 
 
 func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
@@ -4257,7 +4470,7 @@ func _chunk_handler(info: Dictionary, f: Dictionary, event: String, binding: Dic
 	var attrs := _order_attrs(info, binding, false)
 	if n.comp > 0 or n.me:
 		if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
-			_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a `Chunks.%s` handler isn't lowered for yet: keep chunk state on a static var or send a signal." % [f.name, event])
+			_error(f.line, 1, "PGD0054", "`%s` needs node state. Send a signal from Chunks.%s and change the node in its handler." % [f.name, event])
 			return
 		var each := "%s_Each" % binding.sys_name
 		var hparams := ["Chunks.Chunk " + pname]
@@ -4415,7 +4628,7 @@ func _parse_bt_node(e: Dictionary, bti: Dictionary) -> bool:
 					_error(e.line, e.col, "PGD0101", "`BehaviorTree.leaf` takes a leaf lambda (`func(g): return g.see()`).")
 					return false
 				return _parse_bt_node(e.args[0], bti)
-	_error(e.line, e.col, "PGD0101", "not a compile-time BehaviorTree node: use `BehaviorTree.selector`, `sequence`, `inverter`, `succeeder`, `repeat`, `cooldown`, `wait`, or `func(g): return g.method()`.")
+	_error(e.line, e.col, "PGD0101", "Use a BehaviorTree builder or a leaf like `func(g): return g.method()`.")
 	return false
 
 

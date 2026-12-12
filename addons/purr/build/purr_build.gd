@@ -255,7 +255,7 @@ func lower_project() -> PurrLower:
 	elif FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
-		"nodes": lower.nodes, "scenes": lower.scenes, "components": lower.components, "views": lower.views}, "  "))
+		"nodes": lower.nodes, "scenes": lower.scenes, "components": lower.components, "views": lower.views, "system_views": lower.system_views}, "  "))
 	return lower
 
 

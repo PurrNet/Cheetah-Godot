@@ -122,6 +122,32 @@ func _hurt(amount: int) -> void:
 	                                                               # a function given to Simulated.local(...), or _process
 ```
 
+## Static views
+
+A static view runs once per matching entity each frame. All its component parameters come from the same
+entity. If one is missing, the view skips that entity. The class containing the method adds no filter.
+Keep simulation changes in ticks, commands or simulated events.
+
+On a `SimulatedSystem`, use `static func _process(delta: float, knight: Knight, hp: Health) -> void:`
+to read each knight with a `Health` component. You can omit the frame delta.
+
+To hear a knight's signal from a static system, select it with a typed parameter. The handler
+receives the signal arguments first, then components from the knight that sent it.
+
+```gdscript
+class_name KnightEffects
+extends SimulatedSystem
+
+static func _ready() -> void:
+	Simulated.local(func(k: Knight): return k.damaged, show_damage)
+
+static func show_damage(amount: int, knight: Knight) -> void:
+	print(knight.name, " took ", amount, " damage")
+```
+
+Use the same selector with `Simulated.on` for match logic or `Simulated.verified` for confirmed events.
+The compiler reads the selector without calling it or creating a knight.
+
 ## What a view doesn't do
 
 A view shows; it doesn't move, switch off or make what the match holds.

@@ -665,7 +665,8 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 		_skip_func(false)   # `_ready` was already scanned in Pass 1; `_order` is refused by lowering
 		return f
 	var is_sim: bool = _bound_sim.has(name.text) or (not name.text.begins_with("_") and not _bound_local.has(name.text))
-	if not is_sim or has_rpc:
+	var static_view: bool = is_static and (name.text == "_process" or _bound_local.has(name.text))
+	if (not is_sim and not static_view) or has_rpc:
 		# Skip view functions (`_` not bound as simulated, or bound as local/verified) and `@rpc` (refused by lowering)
 		_skip_func(true)
 		return f
@@ -685,7 +686,13 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 	if _accept("->"):
 		f.ret = _type()
 	_expect(":")
-	f.body = _suite()
+	if static_view:
+		# Local code can use arbitrary Godot syntax. Keep its tokens for the read-only check.
+		var start := _i
+		_skip_func(true)
+		f.view_tokens = _toks.slice(start, _i)
+	else:
+		f.body = _suite()
 	return f
 
 

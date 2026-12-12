@@ -104,12 +104,19 @@ static func _register_changed(field_name: String, fn: Callable, want_verified: b
 
 ## Declares a simulated handler for a match signal (written at the top of `_ready`).
 ## No-op at runtime: the compiled match runs the handler deterministically on every machine.
-static func on(_sig: Signal, _fn: Callable) -> _Order:
+## Static systems can select an instance signal with `func(p: Probe): return p.poked`.
+static func on(_sig: Variant, _fn: Callable) -> _Order:
 	return _order
 
 
 ## Connects a function on this machine to a match signal as this machine predicts the tick.
-static func local(sig: Signal, fn: Callable) -> void:
+static func local(source: Variant, fn: Callable) -> void:
+	if source is Callable:
+		return # Static selectors are bound by the runner.
+	if not source is Signal:
+		push_error("Purr: Pass a signal to Simulated.local, e.g. `Simulated.local(damaged, _flash)`.")
+		return
+	var sig: Signal = source
 	if sig.get_object() == null or sig.get_name() == &"":
 		push_error("Purr: Simulated.local takes a signal and a function: `Simulated.local(damaged, _flash)`.")
 		return
@@ -118,7 +125,13 @@ static func local(sig: Signal, fn: Callable) -> void:
 
 
 ## Connects a function on this machine to a match signal once the server has confirmed its tick.
-static func verified(sig: Signal, fn: Callable) -> void:
+static func verified(source: Variant, fn: Callable) -> void:
+	if source is Callable:
+		return # Static selectors are bound by the runner.
+	if not source is Signal:
+		push_error("Purr: Pass a signal to Simulated.verified, e.g. `Simulated.verified(damaged, _flash)`.")
+		return
+	var sig: Signal = source
 	var owner := sig.get_object()
 	if owner == null or sig.get_name() == &"":
 		push_error("Purr: Simulated.verified takes a signal and a function: `Simulated.verified(damaged, _score)`.")

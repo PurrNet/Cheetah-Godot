@@ -125,6 +125,15 @@ The error (PCS0548) says where it goes, with the wrap first among its fixes:
 }                           // or write it in an [On<Damage>, Local] method, or in a [View] / _Process
 ```
 
+## Static views
+
+A static view runs once per matching entity each frame. All its component parameters come from the same
+entity. If one is missing, the view skips that entity. The class containing the method adds no filter.
+Keep simulation changes in ticks, commands or simulated events.
+
+`[View] static void Show(Crate crate)` receives each shown crate. Use the script class that extends
+`SimulatedRigidBody3D` to read the body.
+
 ## What a View is handed
 
 What the lambda reads of the match is handed to it: numbers, bools, enums, vectors, rotations and colors, and an

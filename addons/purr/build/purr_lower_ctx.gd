@@ -151,7 +151,7 @@ func run(stmts: Array) -> void:
 	for name in _spawns:
 		var s: Dictionary = _spawns[name]
 		if not s.done:
-			err(s, "PGD0061", "`%s` is instantiated and never added to the scene: add it with `add_child(%s)` (or `add_sibling`, `get_parent().add_child`) after setting its fields, as Godot does." % [name, name])
+			err(s, "PGD0061", "`%s` was never added. Use `add_child(%s)` or `add_sibling`." % [name, name])
 
 
 func me() -> String:
@@ -190,7 +190,7 @@ func block(stmts: Array, depth: int) -> Array:
 					err(s, "PGD0008", "`%s` is an untyped Array: write a typed array so the match knows its elements, like `var %s: Array[int] = []`." % [s.name, s.name])
 					continue
 				if type == "Dictionary" or (type == "" and r[1] == "EmptyDictionary"):
-					err(s, "PGD0008", "`%s` is an untyped Dictionary: write a typed dictionary so the match knows its keys and values, like `var %s: Dictionary[int, int] = {}` (or `Dictionary[int, bool]` for a set)." % [s.name, s.name])
+					err(s, "PGD0008", "Type `%s` explicitly, e.g. `var %s: Dictionary[int, int]`." % [s.name, s.name])
 					continue
 				var t: String = lower._ctx_type(type, _ctx_cls()) if type != "" else r[1]
 				var purr := lower.purr_of_ctx(t)
@@ -198,7 +198,7 @@ func block(stmts: Array, depth: int) -> Array:
 					if type.begins_with("Dictionary["):
 						lower._type_error(s.line, s.col, "PGD0008", "`%s`" % s.name, type, "var %s: Dictionary[int, int] = {}" % s.name)
 					else:
-						err(s, "PGD0008", "`%s` needs a type the match has: `var %s: float = ...` (int, float, bool, String, Vector2, Vector3, Quaternion, Array[T], Dictionary[K, V], an enum, a simulated class)." % [s.name, s.name])
+						err(s, "PGD0008", "Give `%s` a supported type, e.g. `var %s: float = 0.0`." % [s.name, s.name])
 					continue
 				locals[s.name] = t
 				if type != "":
@@ -257,7 +257,7 @@ func block(stmts: Array, depth: int) -> Array:
 						awaits = true
 						out.append({"text": "%sawait %s;" % [pad, awaited_call], "line": s.line})
 						continue
-					err(s, "PGD0062", "simulated code awaits a timer (`await get_tree().create_timer(seconds).timeout`), one tick (`await get_tree().physics_frame`), or an async helper function of this script.")
+					err(s, "PGD0062", "Await a timer, `get_tree().physics_frame` or an async helper on this script.")
 					continue
 				awaits = true
 				if lower._time_scaled:
@@ -418,7 +418,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	var space: Dictionary = v.callee.obj
 	var rewound: bool = space.k == "name" and locals.get(space.id, "") == "RewindSpace"
 	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space") or rewound):
-		err(v, "PGD0077", "a simulated ray is cast on the world's space state: `%s().direct_space_state.intersect_ray(query)`, or a `var space := %s().direct_space_state` (or `Simulated.%s()`) first." % [_world_fn(), _world_fn(), "rewind_2d" if lower.flat else "rewind_3d"])
+		err(v, "PGD0077", "Use `%s().direct_space_state.intersect_ray(query)` or cast on `Simulated.%s()`." % [_world_fn(), "rewind_2d" if lower.flat else "rewind_3d"])
 		return true
 	if v.args.size() != 1:
 		err(v, "PGD0077", "`intersect_ray` takes its query: `intersect_ray(%s.create(from, to))`." % _ray_params())
@@ -893,7 +893,7 @@ func _layer_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		return false
 	var v := _const_int(s.value)
 	if v < 0 or not s.op in ["=", "|="]:
-		err(s, "PGD0090", "a simulated body's `collision_%s` is set to a number written there, `= 4` or `|= 0b10`, or one layer at a time with `set_collision_%s_value(3, true)`: the build works out from them every layer it can be on." % [field, field])
+		err(s, "PGD0090", "Set `collision_%s` with a literal or call `set_collision_%s_value(3, true)`." % [field, field])
 		return true
 	_layer_set(s, field, "set" if s.op == "=" else "on", v, pad, out)
 	return true
@@ -1116,7 +1116,7 @@ func _await_helper_call(e: Dictionary) -> String:
 
 func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: String, out: Array) -> void:
 	if not lower._classes.has(cls):
-		err(s, "PGD0064", "`%s` is instantiated from a scene: say which simulated class its root is, `var %s := scene.instantiate() as Bullet` (or `var %s: Bullet = ...`), so its fields can be set." % [s.name, s.name, s.name])
+		err(s, "PGD0064", "Type the scene root, e.g. `var %s := scene.instantiate() as Enemy`." % s.name)
 		return
 	if _emitting() and not lower._spawned.has(cls):
 		lower._spawned[cls] = {"file": lower._file, "line": s.line, "col": s.col}
@@ -1169,10 +1169,10 @@ func _spawn_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	elif lower._classes[sp.cls].fields.has(name):
 		target = "%s.%s" % [t.obj.id, name]
 	elif lower.declaring(sp.cls, "fields", name) != "":
-		err(t, "PGD0066", "`%s` is %s's field, which %s inherits, and a field an ancestor declares isn't set before the node is spawned yet: set it in the scene's Inspector, or in `early_spawned`." % [name, lower.declaring(sp.cls, "fields", name), sp.cls])
+		err(t, "PGD0066", "Set inherited field `%s` in the Inspector or in `early_spawned`." % name)
 		return true
 	else:
-		err(t, "PGD0066", "`%s` of a %s isn't set before it's spawned: its fields, `position`, `global_position`, `%s` and `give_ownership(player)` are." % [name, sp.cls, "rotation" if sp.flat else "quaternion"])
+		err(t, "PGD0066", "Cannot set `%s` before spawning %s. Set a script field, position or `%s`." % [name, sp.cls, "rotation" if sp.flat else "quaternion"])
 		return true
 	out.append({"text": "%s%s %s %s;" % [pad, target, s.op, v[0]], "line": s.line})
 	return true
@@ -1363,7 +1363,7 @@ func expr(e: Dictionary, target := false) -> Array:
 				return ["[]", "EmptyDictionary"]
 			err(e, "PGD0029", "a non-empty Dictionary literal goes in a typed local (`var d: Dictionary[int, int] = { ... }`), or assign entries with `d[k] = v`.")
 			return ["", ""]
-	err(e, "PGD0013", "this expression isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`.")
+	err(e, "PGD0013", "Unsupported simulated expression. Move local work to `Simulated.view(func(): ...)` or `_process`.")
 	return ["", ""]
 
 
@@ -1440,7 +1440,7 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	var place: String = {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}.get(t.name, "")
 	if (place != "" or t.name in ["rotation", "scale"]) and o[1].begins_with("Entity") and not lower.declaring(o[1].substr(7), "fields", t.name) and o[0] != me():
 		if t.name in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has(o[0]):
-			err(t, "PGD0105", "`%s.%s` is local to its parent, and `%s` was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `%s.reparent(parent, false)` when setting local coordinates right away." % [id, t.name, id, id])
+			err(t, "PGD0105", "Reparenting overwrites `%s.%s`. Use `%s.reparent(parent, false)` to keep local coordinates." % [id, t.name, id])
 			return true
 		if place == "":
 			return false
@@ -1526,7 +1526,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 			err(e, "PGD0077", "`%s` is used to cast a ray, `intersect_ray`, and nothing else in simulated code." % id)
 			return ["", ""]
 		if t == "ShapeQuery" or t.begins_with("Shape:") or t == "Motion":
-			err(e, "PGD0089", "`%s` is used in a shape query, set and passed to `intersect_shape` or `cast_motion`%s, and nothing else in simulated code." % [id, ", its fraction read as `%s[0]`" % id if t == "Motion" else ""])
+			err(e, "PGD0089", "Use `%s` only with `intersect_shape` or `cast_motion`%s." % [id, ", its fraction read as `%s[0]`" % id if t == "Motion" else ""])
 			return ["", ""]
 		if t == "ShapeHits":
 			return ["(%s.count > 0)" % id, "bool"]   # `if hits:`, as an Array that isn't empty
@@ -1562,10 +1562,10 @@ func _name(e: Dictionary, target: bool) -> Array:
 		needs.statics[st_owner] = 2 if target else maxi(needs.statics.get(st_owner, 0), 1)
 		return ["%sStatics.%s" % [PurrLower._comp_name(st_owner), id], lower._ctx_type(lower._classes[st_owner].statics[id].type, st_owner)]
 	if not info.is_empty() and info.local_fields.has(id):
-		err(e, "PGD0074", "`%s` is this machine's field (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it the match's state." % id)
+		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id)
 		return ["", ""]
 	if not info.is_empty() and info.local_statics.has(id):
-		err(e, "PGD0074", "`%s` is this machine's static variable (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it simulated." % id)
+		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id)
 		return ["", ""]
 	if not info.is_empty() and lower.declaring(info.name, "signals", id) != "":
 		return [me(), "Signal:" + id]
@@ -1577,7 +1577,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 		lower._helpers_used["OwnerOf"] = true
 		return ["Godot.OwnerOf(world, %s)" % me(), "PlayerID"]
 	if id == "is_owner" and not info.is_empty():
-		err(e, "PGD0100", "`is_owner` asks whether THIS machine owns the node, which differs per player: read `is_owner` in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or compare `owner_id` in simulated code.")
+		err(e, "PGD0100", "Read `is_owner` in a view. Compare `owner_id` in simulated code.")
 		return ["", ""]
 	if id == "mine" and not info.is_empty():
 		err(e, "PGD0100", "`mine` was renamed to `is_owner` (and belongs to this machine alone, in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`).")
@@ -1605,7 +1605,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 	if kind == "const":
 		err(e, "PGD0017", "a field's first value is a literal (`= 2.0`, `= Vector3(0, 1, 0)`): `%s` can't be worked out before the match." % id)
 		return ["", ""]
-	err(e, "PGD0018", "`%s` isn't a field of this script, a local or anything simulated code reads: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % id)
+	err(e, "PGD0018", "Unknown simulation value `%s`. Declare a field or read local values in a view." % id)
 	return ["", ""]
 
 
@@ -1635,12 +1635,12 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 		if info.is_empty():
 			return []
 		if target and not body_class and id in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has(me()):
-			err(e, "PGD0105", "`%s` is local to the parent, and this node was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `reparent(parent, false)` when setting local coordinates right away." % id)
+			err(e, "PGD0105", "Reparenting overwrites `%s`. Use `reparent(parent, false)` to keep local coordinates." % id)
 			return ["", ""]
 		needs.xf = 2 if target else maxi(needs.xf, 1)
 		return map[id]
 	if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis", "scale"]:
-		err(e, "PGD0015", "`%s` isn't lowered yet: a simulated node's rotation is `quaternion` (a Quaternion), its place `position` or `global_position`%s." % [id, ", and a physics body's size is its shapes'" if body_class and id == "scale" else ""])
+		err(e, "PGD0015", "Use position or quaternion instead of `%s`.%s" % [id, " Resize the collision shapes to scale a body." if body_class and id == "scale" else ""])
 		return ["", ""]
 	return []
 
@@ -1664,7 +1664,7 @@ func _transform_2d(id: String, e: Dictionary, target: bool) -> Array:
 		needs.xf = 2 if target else maxi(needs.xf, 1)
 		return map[id]
 	if id in ["rotation_degrees", "global_rotation_degrees", "transform", "global_transform", "scale", "global_scale", "skew"]:
-		err(e, "PGD0015", "`%s` isn't lowered yet: a simulated 2D body's turn is `rotation` (radians), its place `position` or `global_position`%s." % [id, ", and its size is its shapes'" if "scale" in id else ""])
+		err(e, "PGD0015", "Use position or rotation (radians) instead of `%s`.%s" % [id, " Resize the collision shapes to scale a body." if "scale" in id else ""])
 		return ["", ""]
 	return []
 
@@ -1758,7 +1758,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 					err(e, "PGD0100", "`Match.unscaled_delta_time` is read-only: only `Match.time_scale` can be set.")
 					return ["", ""]
 				if not lower._time_scaled:
-					err(e, "PGD0100", "`Match.unscaled_delta_time` only differs from `Match.delta_time` in a match that sets `Match.time_scale`: write `Match.delta_time` (the same every tick, on every machine).")
+					err(e, "PGD0100", "Use `Match.delta_time`. Unscaled time requires setting `Match.time_scale`.")
 					return ["", ""]
 				needs.time = true
 				return ["time.dt", "float"]
@@ -1778,10 +1778,10 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				needs.time = true
 				return ["time.tick", "int"]
 			_:
-				err(e, "PGD0100", "`Match` has `delta_time`, `fixed_delta_time`, `time`, `fixed_time`, `unscaled_delta_time`, `unscaled_time`, `time_scale`, `tick`, `dt` and `t`: `%s` isn't a member of `Match`." % name)
+				err(e, "PGD0100", "Unknown member `Match.%s`. Check the spelling or use `Match.time`, `delta_time` or `tick`." % name)
 				return ["", ""]
 	if obj.k == "name" and obj.id == "Session" and not locals.has("Session"):
-		err(e, "PGD0100", "`Session` manages this machine's connection and isn't reached from simulated code: use `Session.%s` in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % name)
+		err(e, "PGD0100", "Read `Session.%s` in a view or `_process`. Connections are local." % name)
 		return ["", ""]
 	if obj.k == "name" and obj.id == "Audience" and not locals.has("Audience"):
 		if name == "all":
@@ -1883,7 +1883,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				needs.statics[st_cls] = 2 if target else maxi(needs.statics.get(st_cls, 0), 1)
 				return ["%sStatics.%s" % [PurrLower._comp_name(st_cls), name], lower._ctx_type(lower._classes[st_cls].statics[name].type, st_cls)]
 			if lower._classes[obj.id].local_statics.has(name):
-				err(e, "PGD0074", "`%s.%s` is this machine's static variable (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it simulated." % [obj.id, name])
+				err(e, "PGD0074", "`%s.%s` is local. Use it in a view or remove the leading underscore." % [obj.id, name])
 				return ["", ""]
 	if obj.k == "name" and locals.get(obj.id, "") == "Ray":
 		if target:
@@ -1908,7 +1908,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			lower._helpers_used["OwnerOf"] = true
 			return ["Godot.OwnerOf(world, %s.entity)" % obj.id, "PlayerID"]
 		if name == "is_owner" or name == "mine":
-			err(e, "PGD0100", "`%s` is this machine's only and can't be read in simulated code: compare `owner_id`, or read `is_owner` in `Simulated.view(func(): ...)`, `Simulated.local(...)`, or `_process`." % name)
+			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
 			return ["", ""]
 		var row_place := _other_place(e, obj.id + ".entity", name, target)
 		if not row_place.is_empty():
@@ -1993,7 +1993,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			lower._helpers_used["OwnerOf"] = true
 			return ["Godot.OwnerOf(world, %s)" % o[0], "PlayerID"]
 		if name == "is_owner" or name == "mine":
-			err(e, "PGD0100", "`%s` is this machine's only and can't be read in simulated code: compare `owner_id`, or read `is_owner` in `Simulated.view(func(): ...)`, `Simulated.local(...)`, or `_process`." % name)
+			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
 			return ["", ""]
 		if lower._signals.get(name, {}).has("world"):
 			err(e, "PGD0083", "`%s` is %s's signal, the whole match's, not a node's: emit it as `%s.%s.emit(...)`." % [name, lower._signals[name].world, lower._signals[name].world, name])
@@ -2111,7 +2111,7 @@ func _call(e: Dictionary) -> Array:
 			err(e, "PGD0097", "`Simulated.%s(...)` goes at the top of `_ready()`, outside any `if`, loop, or other function." % callee.name)
 			return ["", ""]
 		if callee.name == "send_command":
-			err(e, "PGD0097", "`Simulated.send_command(...)` sends a command from this machine (`_process`, `Simulated.local(...)`, or `Simulated.view(func(): ...)`): simulated code emits a signal or calls a helper.")
+			err(e, "PGD0097", "Call `Simulated.send_command` from local code. Send a signal inside the match.")
 			return ["", ""]
 		if callee.name == "find_all":
 			if e.args.size() != 1 or e.args[0].k != "name" or not lower._classes.has(e.args[0].id):
@@ -2121,7 +2121,7 @@ func _call(e: Dictionary) -> Array:
 			needs.queries[cls] = needs.queries.get(cls, false)
 			return ["every" + cls, "Query:" + cls]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Session" and not locals.has("Session"):
-		err(e, "PGD0100", "`Session.%s(...)` manages this machine's connection and isn't called from simulated code: call it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % callee.name)
+		err(e, "PGD0100", "Call `Session.%s` in a view or `_process`. Connections are local." % callee.name)
 		return ["", ""]
 	if callee.k == "attr" and callee.obj.k == "name" and not locals.has(callee.obj.id):
 		var key: String = callee.obj.id + "." + callee.name
@@ -2204,7 +2204,7 @@ func _call(e: Dictionary) -> Array:
 				return ["", ""]
 			return ["quaternion.Euler(%s)" % ev[0], "Quaternion"]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "multiplayer" and callee.name == "get_remote_sender_id":
-		err(e, "PGD0069", "`multiplayer.get_remote_sender_id()` isn't used in simulated code: declare a command with `Simulated.command(fn).with_sender()` in `_ready()` and read its `sender: int` first parameter.")
+		err(e, "PGD0069", "Register the command with `.with_sender()` and take its sender as an `int` parameter.")
 		return ["", ""]
 	if callee.k == "name" and callee.id == "str":
 		return _str_call(e)
@@ -2322,7 +2322,7 @@ func _call(e: Dictionary) -> Array:
 			extra_hint = " In simulated code, reach other nodes through `@export` fields, `Simulated.find_all(Class)`, or a `SimulatedSystem` multi-component query (for `SimulatedComponent` children); use `get_node(...)` in `_ready()`, `_process()`, or `Simulated.view(...)`."
 		elif name.begins_with("_") and not name in ["_ready", "_process", "_physics_process", "_input", "_unhandled_input", "_enter_tree", "_exit_tree"]:
 			extra_hint = " Functions starting with `_` (not bound with `Simulated.on`/`command`) are local-only; remove the leading `_` to make it a simulated helper."
-		err(e, "PGD0021", "`%s(...)` isn't a function simulated code can call: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`.%s" % [name, extra_hint])
+		err(e, "PGD0021", "Cannot call `%s` in simulation. Move local work to a view or `_process`.%s" % [name, extra_hint])
 		return ["", ""]
 	var mutating_recv: bool = name in PurrLower.MUTATING_METHODS
 	var o := expr(callee.obj, mutating_recv)
@@ -2426,7 +2426,7 @@ func _call(e: Dictionary) -> Array:
 					return ["", ""]
 				lower._extra_helpers["QuatToEuler"] = "    float3 QuatToEuler(quaternion q)\n    {\n        float4 v = Math.Normalize(q).value;\n        float sinx = Math.Clamp(2.0 * (v.w * v.x - v.y * v.z), -1.0, 1.0);\n        float ex = Math.Asin(sinx);\n        if (Math.Abs(sinx) >= 0.99999)\n        {\n            float m00 = 1.0 - 2.0 * (v.y * v.y + v.z * v.z);\n            float m20 = 2.0 * (v.x * v.z - v.w * v.y);\n            return float3(ex, Math.Atan2(-m20, m00), 0.0);\n        }\n        float m02 = 2.0 * (v.x * v.z + v.w * v.y);\n        float m22 = 1.0 - 2.0 * (v.x * v.x + v.y * v.y);\n        float m10 = 2.0 * (v.x * v.y + v.w * v.z);\n        float m11 = 1.0 - 2.0 * (v.x * v.x + v.z * v.z);\n        return float3(ex, Math.Atan2(m02, m22), Math.Atan2(m10, m11));\n    }"
 				return ["Godot.QuatToEuler(%s)" % o[0], "Vector3"]
-	err(e, "PGD0022", "`%s.%s(...)` isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % [o[1], name])
+	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [o[1], name])
 	return ["", ""]
 
 
@@ -2567,7 +2567,7 @@ func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_
 		return ["", ""]
 	var self_body := _physics_body_of(target_node, target_type, is_self)
 	if self_body != "":
-		err(e, "PGD0104", "`reparent()` isn't supported on physics bodies (%s moves in physics space without a `Transform`): reparent a `SimulatedIdentity` or `SimulatedIdentity2D` node instead." % self_body)
+		err(e, "PGD0104", "Cannot reparent physics body %s. Reparent a visual child in a view." % self_body)
 		return ["", ""]
 	var p: Array = pre_args[0] if pre_args != null else expr(e.args[0])
 	if p[0] == "":
@@ -2578,7 +2578,7 @@ func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_
 	if p[1] != "Null":
 		var parent_body := _physics_body_of(e.args[0], p[1], false)
 		if parent_body != "":
-			err(e.args[0], "PGD0104", "`reparent()` can't target a physics body (%s doesn't carry a `Transform`): reparent under a `SimulatedIdentity` or `SimulatedIdentity2D` node instead." % parent_body)
+			err(e.args[0], "PGD0104", "A physics body (%s) cannot be a simulated parent. Use a SimulatedIdentity." % parent_body)
 			return ["", ""]
 	var keep_arg := ""
 	var keep_is_true := true
@@ -2946,7 +2946,7 @@ func _super_call(e: Dictionary, name: String) -> Array:
 				if not planning:
 					lower._want_super(cls, f)
 				return _helper_call(e, f, cls, "%s_%s_Super" % [cls, f.name])
-	err(e, "PGD0081", "`super` here calls `%s` of an ancestor of %s, and none of its ancestors has one: call a helper by its own name, or drop the `super` line." % [name, info.get("name", "this script")])
+	err(e, "PGD0081", "No ancestor defines `%s` for %s. Remove `super` or call a helper directly." % [name, info.get("name", "this script")])
 	return ["", ""]
 
 
@@ -3047,7 +3047,7 @@ func _input(e: Dictionary, name: String) -> Array:
 					deadzone += lower.action_deadzone(e.args[i].text) * 0.25
 			lower._vector_used = true
 			return ["Godot.Vector(float2(%s.Raw(devices) - %s.Raw(devices), %s.Raw(devices) - %s.Raw(devices)), %s)" % [a[1], a[0], a[3], a[2], PurrLower._float_text(minf(deadzone, 0.99))], "Vector2"]
-	err(e, "PGD0025", "`Input.%s` isn't read in simulated code yet: is_action_pressed, is_action_just_pressed, is_action_just_released, get_action_strength, get_axis, get_vector and is_physical_key_pressed are." % name)
+	err(e, "PGD0025", "Unsupported `Input.%s`. Read an action, axis, vector or physical key instead." % name)
 	return ["", ""]
 
 
@@ -3207,7 +3207,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 					or mname in ["owner_id", "position", "global_position", "quaternion", "linear_velocity", "angular_velocity", "rotation", "global_rotation", "velocity", "scale"])
 				if is_sim_m:
 					if i + 3 < n and toks[i + 3].k == "op" and toks[i + 3].text in _VIEW_ASSIGN_OPS:
-						err(t, "PGD0099", "`Simulated.%s` runs on this machine alone and can't change simulated state `%s.%s`." % [fn_label, t.text, mname])
+						err(t, "PGD0099", "`Simulated.%s` cannot change `%s.%s`. Make the change before the view." % [fn_label, t.text, mname])
 						return ["", ""]
 					var r := _sys_param_attr({"line": t.line, "col": t.col}, t.text, mname, false)
 					if r[0] == "":
@@ -3379,7 +3379,7 @@ func _string_method(e: Dictionary, recv: String, name: String, args: Array, text
 		"to_float":
 			lower._extra_helpers["ToFloat"] = "    float ToFloat(string s)\n    {\n        if (float.TryParse(s.Trim(), out var f)) return f;\n        return 0.0;\n    }"
 			return ["Godot.ToFloat(%s)" % recv, "float"]
-	err(e, "PGD0022", "`String.%s(...)` isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % name)
+	err(e, "PGD0022", "Cannot call `String.%s` in simulation. Move local work to a view or `_process`." % name)
 	return ["", ""]
 
 
@@ -3431,7 +3431,7 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 			var hname := "Reverse_" + _mangle_type(elem_purr)
 			lower._extra_helpers[hname] = "    void %s(mut List<%s> list)\n    {\n        mut int lo = 0;\n        mut int hi = list.count - 1;\n        while (lo < hi)\n        {\n            %s tmp = list[lo];\n            list[lo] = list[hi];\n            list[hi] = tmp;\n            lo += 1;\n            hi -= 1;\n        }\n    }" % [hname, elem_purr, elem_purr]
 			return ["Godot.%s(%s)" % [hname, recv], "void"]
-	err(e, "PGD0022", "`%s.%s(...)` isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % [arr_type, name])
+	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [arr_type, name])
 	return ["", ""]
 
 
@@ -3468,7 +3468,7 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 			var hname := "MapValues_%s_%s" % [_mangle_type(k_purr), _mangle_type(v_purr)]
 			lower._extra_helpers[hname] = "    List<%s> %s(Map<%s, %s> map)\n    {\n        mut List<%s> out = [];\n        foreach (var entry in map) out.Add(entry.value);\n        return out;\n    }" % [v_purr, hname, k_purr, v_purr, v_purr]
 			return ["Godot.%s(%s)" % [hname, recv], "Array[%s]" % v_ctx]
-	err(e, "PGD0022", "`%s.%s(...)` isn't lowered in simulated code: if it belongs to this machine, put it in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % [dict_type, name])
+	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [dict_type, name])
 	return ["", ""]
 
 
@@ -3504,7 +3504,7 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 		lower._helpers_used["OwnerOf"] = true
 		return ["Godot.OwnerOf(world, this)", "PlayerID"]
 	if name == "is_owner" or name == "mine":
-		err(e, "PGD0100", "`%s` is this machine's only and can't be read in simulated code: compare `owner_id`, or read `is_owner` in `Simulated.view(func(): ...)`, `Simulated.local(...)`, or `_process`." % name)
+		err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
 		return ["", ""]
 	if sp.kind == "comp":
 		var cls: String = sp.cls
@@ -3521,7 +3521,7 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 			needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
 			return ["%s.%s" % [PurrLower._comp_name(owner), name], lower._ctx_type(lower._classes[owner].fields[name].type, owner)]
 		if ci.local_fields.has(name):
-			err(e, "PGD0074", "`%s` is this machine's field (its name starts with `_`), and the match doesn't have it: read it from `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`, or drop the `_` to make it the match's state." % name)
+			err(e, "PGD0074", "`%s` is local. Use it in a view or remove the leading underscore." % name)
 			return ["", ""]
 		if lower.declaring(cls, "signals", name) != "":
 			return ["this", "Signal:" + name]
@@ -3588,7 +3588,7 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 			"quaternion": ["transform.localRotation", "Quaternion"], "scale": ["transform.localScale", "Vector3"]}
 		if map.has(id):
 			if target and id in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has("this"):
-				err(e, "PGD0105", "`%s` is local to the parent, and this node was reparented with `keep_global_transform = true` earlier in this function: end-of-tick reparenting will overwrite it. Pass `reparent(parent, false)` when setting local coordinates right away." % id)
+				err(e, "PGD0105", "Reparenting overwrites `%s`. Use `reparent(parent, false)` to keep local coordinates." % id)
 				return ["", ""]
 			needs.xf = 2 if target else maxi(needs.xf, 1)
 			return map[id]

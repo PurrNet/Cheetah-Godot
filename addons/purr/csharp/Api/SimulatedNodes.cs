@@ -48,7 +48,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -97,7 +97,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -135,7 +135,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -203,7 +203,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -253,7 +253,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -305,7 +305,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -354,7 +354,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -414,7 +414,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -464,7 +464,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -514,7 +514,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -563,7 +563,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -615,7 +615,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -667,7 +667,7 @@ namespace PurrNet.Simulation
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
-        public void _PurrDispatchViews() => PurrGodotBridge.DispatchNodeViews(this);
+        public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
         public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
