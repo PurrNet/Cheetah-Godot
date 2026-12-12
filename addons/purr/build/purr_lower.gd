@@ -45,8 +45,12 @@ var scenes: Array[Dictionary] = []
 var physics := false
 ## Whether the game uses packages/geometry (`Geometry.Mesh`, `Geometry.Bounds`)
 var uses_geometry := false
+## Whether the game uses packages/navigation (`Navigation.NavMesh`, `Navigation.PathStatus`)
+var uses_navigation := false
 ## Whether the game uses packages/chunks (`Chunks.*`)
 var uses_chunks := false
+## Whether the game uses direct Visibility state hiding (`Visibility.*`)
+var uses_visibility := false
 ## Whether the game uses packages/behaviortrees (`BehaviorTree`, `BehaviorStatus`)
 var uses_behaviortrees := false
 ## Whether the game uses packages/animator (`PurrAnimator`)
@@ -71,6 +75,8 @@ var views := {}
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
 var events_scripts: Array = []
+
+var _changed_taps: Dictionary = {} # key -> "[Embed] local event(...) ... { }"
 
 var _out: PackedStringArray = []
 var _from: Array = []
@@ -106,6 +112,8 @@ var _event_entries := {}      # purr_event: [{cls, fn, sys_name}] for event hand
 var _behavior_trees := {}     # "<Class>.<field>": {cls, field, holder, param, run, build_ops, leaves, used, file, line}
 var _behavior_agent_classes := {} # cls: true (classes that have a BehaviorTree and need BehaviorTrees.Agent)
 var _animator_classes := {}       # cls: true (classes that declare a PurrAnimator field and need Animator.Animated)
+var _animator_triggers := {}      # param name passed to set_trigger("...")
+var _baked_animators := {}        # ctrl.purr_name -> controller desc from PurrBuildAnimator.describe
 
 
 ## The physics package's namespace: Box2D for a 2D game, Box3D for a 3D one
@@ -119,6 +127,7 @@ func box() -> String:
 ## `scripts`: [{path, text}]; `scene`: the main scene's nodes the match has (PurrBuild's descriptions: simulated
 ## nodes with their class, static bodies with none); `actions`: Godot's InputMap, {name: {deadzone, events}}
 func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> bool:
+	_changed_taps.clear()
 	_action_map = actions
 	var parsed := []
 	# Pre-scan class names, extends and `_ready` simulated bindings so child scripts parse overridden simulated funcs
@@ -203,7 +212,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		var bound_fns := {}
 		for b in c.get("bindings", []):
 			if b.kind == "on" and b.args.size() >= 2:
-				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited"]:
+				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited", "joint_broke"]:
 					physics = true
 				if b.args[1].k == "name":
 					bound_fns[b.args[1].id] = true
@@ -262,6 +271,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	_emit_behavior_trees()
 	_scene(scene)
 	_scenes_code()
+	_emit_baked_animators()
 	if _carries:
 		_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n[After(Box3D.PhysicsStages.Step)]\nsystem Godot_FollowBody(Box3D.Body body, mut Transform transform)\n{\n    transform.localPosition = body.position;\n    transform.localRotation = body.rotation;\n}", "", 0)
 	if _parted:
@@ -319,7 +329,7 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 		for b in c.get("bindings", []):
 			if b.kind == "on" and b.args.size() >= 2 and b.args[1].k == "name":
 				bound_fns[b.args[1].id] = true
-				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited"]:
+				if b.args[0].k == "attr" and b.args[0].name in ["body_entered", "body_exited", "joint_broke"]:
 					body_ev_fns[b.args[1].id] = true
 		for f in c.funcs:
 			if not f.read or not bound_fns.has(f.name):
@@ -561,8 +571,10 @@ func _declare_signals(c: Dictionary) -> void:
 	if not _classes.has(c.name) and not _systems.has(c.name):
 		return
 	for s in c.signals:
+		check_name(s)
 		var params := []
 		for p in s.params:
+			check_name(p)
 			var t := _purr_type(p.type)
 			if t == "":
 				_type_error(p.line, p.col, "PGD0050", "signal `%s`'s `%s`" % [s.name, p.name], p.type, "%s: int" % p.name)
@@ -588,11 +600,13 @@ func _declare_world_signals() -> void:
 		_autoloads[s.autoload] = true
 		var c := PurrGDParser.new().parse(s.text, s.path)
 		for sig in c.signals:
+			check_name(sig)
 			if _signals.has(sig.name):
 				_error(sig.line, sig.col, "PGD0082", "signal `%s` is declared in %s too: an events autoload's signal is the whole match's and a node's is its entity's, so one of them takes another name." % [sig.name, _signals[sig.name].file])
 				continue
 			var params := []
 			for p in sig.params:
+				check_name(p)
 				var t := _purr_type(p.type)
 				if t == "":
 					_type_error(p.line, p.col, "PGD0050", "signal `%s`'s `%s`" % [sig.name, p.name], p.type, "%s: int" % p.name)
@@ -635,6 +649,18 @@ func _purr_type(t: String) -> String:
 	if t == "Geometry.Bounds":
 		uses_geometry = true
 		return "Geometry.Bounds"
+	if t == "Navigation.NavMesh":
+		uses_navigation = true
+		return "Navigation.NavMesh"
+	if t == "Navigation.PathStatus":
+		uses_navigation = true
+		return "Navigation.PathStatus"
+	if t == "Navigation.Hit":
+		uses_navigation = true
+		return "Godot.NavHit"
+	if t == "Navigation.NearestPoint":
+		uses_navigation = true
+		return "Godot.NavNearest"
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return "Chunks.Chunk"
@@ -653,6 +679,10 @@ func _purr_type(t: String) -> String:
 		return "int"
 	if t == "PlayerID":
 		return "PlayerID"
+	if t == "Audience":
+		return "Audience"
+	if t == "VisibilityGroup":
+		return "VisibilityGroup"
 	if t in NODE_TYPES or _classes.has(t):
 		return "Entity"
 	var g := parse_generic(t)
@@ -671,11 +701,14 @@ func _purr_type(t: String) -> String:
 ## The lowering's own type of a GDScript type: TYPES' names, "Entity:<Class>" or "Entity", "PackedScene",
 ## "Array[<ctx>]", "Dictionary[<ctx>, <ctx>]"
 func _ctx_type(t: String) -> String:
-	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID":
+	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID" or t == "Audience" or t == "VisibilityGroup":
 		return t
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
 		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
+	if t == "Navigation.NavMesh" or t == "Navigation.PathStatus" or t == "Navigation.Hit" or t == "Navigation.NearestPoint":
+		uses_navigation = true
+		return t
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return t
@@ -711,6 +744,15 @@ func purr_of_ctx(t: String) -> String:
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
 		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
+	if t == "Navigation.NavMesh" or t == "Navigation.PathStatus":
+		uses_navigation = true
+		return t
+	if t == "Navigation.Hit":
+		uses_navigation = true
+		return "Godot.NavHit"
+	if t == "Navigation.NearestPoint":
+		uses_navigation = true
+		return "Godot.NavNearest"
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return t
@@ -729,6 +771,10 @@ func purr_of_ctx(t: String) -> String:
 		return "int"
 	if t == "PlayerID":
 		return "PlayerID"
+	if t == "Audience":
+		return "Audience"
+	if t == "VisibilityGroup":
+		return "VisibilityGroup"
 	if t == "Entity" or t.begins_with("Entity:"):
 		return "Entity"
 	var g := parse_generic(t)
@@ -783,6 +829,26 @@ func _is_inherited_bound(info: Dictionary, fn_name: String) -> bool:
 	return false
 
 
+func _mark_correction(info: Dictionary, b: Dictionary) -> void:
+	var mark := "Simulated.%s" % b.kind
+	if b.args.size() != 1 or b.args[0].k != "name" or not b.chain.is_empty():
+		_error(b.line, b.col, "PGD0097", "Pass one field name to `%s`, for example `%s(tip)`." % [mark, mark])
+		return
+	var id: String = b.args[0].id
+	var field: Dictionary = info.fields.get(id, info.statics.get(id, {}))
+	if field.is_empty():
+		_error(b.line, b.col, "PGD0097", "Use `%s` on a match field declared in this script. Check `%s` and mark inherited fields in their declaring script." % [mark, id])
+		return
+	if field.has("correction"):
+		_error(b.line, b.col, "PGD0097", "Keep only one `Simulated.position` or `Simulated.rotation` for `%s`." % id)
+		return
+	var types := ["float", "Vector2", "Vector3", "Vector4"] if b.kind == "position" else ["float", "Quaternion"]
+	if field.type not in types:
+		_error(b.line, b.col, "PGD0097", "Change `%s` to one of %s or remove `%s`." % [id, ", ".join(types), mark])
+		return
+	field.correction = b.kind.capitalize()
+
+
 func _validate_bindings(c: Dictionary) -> void:
 	if not _classes.has(c.name):
 		return
@@ -796,7 +862,13 @@ func _validate_bindings(c: Dictionary) -> void:
 			_error(f.get("rpc_line", f.line), f.get("rpc_col", 1), "PGD0096", "`@rpc` isn't used on a simulated script: declare commands at the top of `_ready()` with `Simulated.command(%s).with_sender()` or `Simulated.command(%s).with_ownership()`, and send them with `Simulated.send_command(node.%s, [...])`." % [f.name, f.name, f.name])
 	var attempted_bound := {}
 	for b in c.get("bindings", []):
-		var bkind: String = b.kind   # "on", "local", "verified"
+		var bkind: String = b.kind
+		if bkind in ["position", "rotation"]:
+			_mark_correction(info, b)
+			continue
+		if bkind in ["changed", "changed_local", "changed_verified"]:
+			_validate_changed_binding(info, c, b, attempted_bound)
+			continue
 		if b.args.size() != 2:
 			_error(b.line, b.col, "PGD0097", "`Simulated.%s` takes a signal and a function: `Simulated.%s(signal, _handler)`." % [bkind, bkind])
 			continue
@@ -877,9 +949,99 @@ func _validate_bindings(c: Dictionary) -> void:
 			_error(f.line, 1, "PGD0097", "`%s` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(Simulated.%s, %s)`." % [f.name, f.name.substr(1), f.name])
 		elif f.name.begins_with("_on_"):
 			var sig: String = f.name.substr(4)
-			if sig in ["body_entered", "body_exited"] or _signals.has(sig):
+			if sig in ["body_entered", "body_exited", "joint_broke"] or _signals.has(sig):
 				var sig_ref: String = ("%s.%s" % [_signals[sig].world, sig]) if _signals.get(sig, {}).has("world") else sig
 				_error(f.line, 1, "PGD0097", "`%s` isn't connected automatically: connect it at the top of `_ready()` with `Simulated.on(%s, %s)` (or `Simulated.local` / `Simulated.verified` for this machine)." % [f.name, sig_ref, f.name])
+
+
+func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, attempted_bound: Dictionary) -> void:
+	var bkind: String = b.kind
+	var mark := "Simulated.%s" % bkind
+	if b.args.size() != 2:
+		_error(b.line, b.col, "PGD0097", "`%s` takes a field and a handler function: `%s(\"heat\", _on_heat_changed)`." % [mark, mark])
+		return
+	var field_expr: Dictionary = b.args[0]
+	var fn_expr: Dictionary = b.args[1]
+	if fn_expr.k != "name":
+		_error(fn_expr.line, fn_expr.col, "PGD0097", "`%s`'s second argument is a function of this script: `%s(\"heat\", _on_heat_changed)`." % [mark, mark])
+		return
+	var fn_name: String = fn_expr.id
+	attempted_bound[fn_name] = true
+	var field_name := ""
+	if field_expr.k == "str":
+		field_name = field_expr.text
+	elif field_expr.k == "name":
+		if bkind != "changed":
+			_error(field_expr.line, field_expr.col, "PGD0097", "`%s` takes the field name as a String so Godot knows which field to watch at runtime: `%s(\"%s\", %s)`." % [mark, mark, field_expr.id, fn_name])
+			return
+		field_name = field_expr.id
+	else:
+		_error(field_expr.line, field_expr.col, "PGD0097", "`%s`'s first argument is a simulated field name: `%s(\"heat\", %s)`." % [mark, mark, fn_name])
+		return
+	var found := _find_func_any(c.name, fn_name)
+	if found.is_empty():
+		_error(fn_expr.line, fn_expr.col, "PGD0097", "%s has no function `%s` to connect with `%s`." % [c.name, fn_name, mark])
+		return
+	var field_info := {}
+	var owner_cls := ""
+	var is_static := false
+	if info.fields.has(field_name):
+		field_info = info.fields[field_name]
+		owner_cls = info.name
+	else:
+		var anc := declaring(info.name, "fields", field_name)
+		if anc != "":
+			field_info = _classes[anc].fields[field_name]
+			owner_cls = anc
+		else:
+			var st_anc := declaring(info.name, "statics", field_name)
+			if st_anc != "":
+				field_info = _classes[st_anc].statics[field_name]
+				owner_cls = st_anc
+				is_static = true
+	if field_info.is_empty():
+		if info.local_fields.has(field_name) or info.local_statics.has(field_name):
+			_error(field_expr.line, field_expr.col, "PGD0097", "`%s` can't watch local field `%s` (names starting with `_` aren't match state)." % [mark, field_name])
+		else:
+			_error(field_expr.line, field_expr.col, "PGD0097", "`%s` names unknown simulated field `%s` on %s." % [mark, field_name, info.name])
+		return
+	var ftype: String = field_info.type
+	if ftype == "String" or ftype.begins_with("Array") or ftype.begins_with("Dictionary") or ftype.begins_with("Packed") \
+			or ftype in ["Geometry.Mesh", "Navigation.NavMesh", "Navigation.Path", "BehaviorTree", "PurrAnimator"]:
+		_error(field_expr.line, field_expr.col, "PGD0097", "`%s` can't watch `%s` (%s): Changed watches int, float, bool, Vector2/3/4, Vector2i/3i, Quaternion, Color, enums, and node references." % [mark, field_name, ftype])
+		return
+	if found.params.size() > 2:
+		_error(found.line, 1, "PGD0097", "`%s` takes 0, 1 `(new_value)`, or 2 `(old_value, new_value)` parameters for `%s`." % [fn_name, mark])
+		return
+	for p in found.params:
+		if p.type != "" and p.type != ftype:
+			_error(found.line, 1, "PGD0097", "`%s` watches `%s` (`%s`), so parameter `%s` must be `%s` (got `%s`)." % [fn_name, field_name, ftype, p.name, ftype, p.type])
+			return
+	if bkind != "changed" and not b.chain.is_empty():
+		_error(b.chain[0].line, b.chain[0].col, "PGD0098", "`.%s(...)` orders simulated handlers (`Simulated.changed`), not `%s`." % [b.chain[0].name, mark])
+		return
+	var purr_owner := "%sStatics" % owner_cls if is_static else owner_cls
+	var purr_event := "Changed<%s.%s>" % [purr_owner, field_name]
+	if bkind == "changed":
+		if info.bound_local.has(fn_name):
+			_error(b.line, b.col, "PGD0097", "`%s` is connected both to the match (`Simulated.changed`) and to this machine (`Simulated.local`/`verified`/`changed_local`): give each its own function." % fn_name)
+			return
+		var resolved := {"kind": "changed", "purr_event": purr_event, "sig_name": field_name}
+		var orders := _parse_order_chain(info, resolved, fn_name, b.chain)
+		info.bound_sim[fn_name] = true
+		info.bindings.append({"kind": "changed", "purr_event": purr_event, "sig_name": field_name,
+			"field_type": ftype, "is_static": is_static, "fn": fn_name, "order": orders, "line": b.line, "col": b.col})
+	else:
+		if info.bound_sim.has(fn_name) or info.cmd_names.has(fn_name):
+			_error(b.line, b.col, "PGD0097", "`%s` is connected both to the match and to this machine (`%s`): give each its own function." % [fn_name, mark])
+			return
+		info.bound_local[fn_name] = true
+		var is_ver := bkind == "changed_verified"
+		var safe := "%s_%s" % [purr_owner, field_name]
+		var tap_name := "PurrEmbed_Changed_%s_%s%s" % [safe, info.name, "_Verified" if is_ver else ""]
+		var filter := "" if is_static else "with %s" % info.name
+		_changed_taps[tap_name] = "[Embed] local event(%s%s heard) %s(%s) { }" % [
+			"verified " if is_ver else "", purr_event, tap_name, filter]
 
 
 func _validate_system_bindings(c: Dictionary) -> void:
@@ -906,6 +1068,9 @@ func _validate_system_bindings(c: Dictionary) -> void:
 	var attempted_bound := {}
 	for b in c.get("bindings", []):
 		var bkind: String = b.kind
+		if bkind in ["position", "rotation", "changed", "changed_local", "changed_verified"]:
+			_error(b.line, b.col, "PGD0097", "Put `Simulated.%s(...)` in the node script that declares the match field." % bkind)
+			continue
 		if bkind != "on":
 			_error(b.line, b.col, "PGD0097", "`Simulated.%s(...)` connects a view handler on a node, not in `SimulatedSystem` %s: connect view handlers in a node script's `_ready()`." % [bkind, c.name])
 			continue
@@ -974,6 +1139,11 @@ func _resolve_system_binding_signal(sys: Dictionary, sig_expr: Dictionary) -> Di
 						_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s.%s` is a physics body's signal, and %s extends %s: extend a simulated physics body base to be touched." % [obj_id, sig_name, obj_id, _classes[obj_id].base])
 						return {}
 					return {"kind": "body_event", "purr_event": box() + (".Touched" if sig_name == "body_entered" else ".Parted"), "sig_name": sig_name, "filter_cls": obj_id}
+				"joint_broke":
+					if BASES[_classes[obj_id].base] == "" or _classes[obj_id].base in FLAT_BASES:
+						_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s.joint_broke` is a 3D physics body's signal: extend SimulatedRigidBody3D or SimulatedAnimatableBody3D." % obj_id)
+						return {}
+					return {"kind": "joint_broke", "purr_event": "Box3D.JointBroke", "sig_name": sig_name, "filter_cls": obj_id}
 			if declaring(obj_id, "signals", sig_name) != "" or (_signals.has(sig_name) and not _signals[sig_name].has("world")):
 				return {"kind": "signal", "purr_event": "Godot.Signals." + sig_name, "sig_name": sig_name, "filter_cls": obj_id}
 			_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s.%s` isn't a signal of %s: declare `signal %s(...)` on %s, or use `body_entered`, `body_exited`, `early_spawned`, `spawned`, `destroyed`." % [obj_id, sig_name, obj_id, sig_name, obj_id])
@@ -1015,6 +1185,11 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 					_error(sig_expr.line, sig_expr.col, "PGD0052", "`%s` is a physics body's signal, and %s extends SimulatedIdentity: extend SimulatedArea3D, SimulatedRigidBody3D or SimulatedAnimatableBody3D (SimulatedArea2D, SimulatedRigidBody2D, SimulatedAnimatableBody2D or SimulatedCharacterBody2D in 2D) to be touched." % [sig_name, info.name])
 					return {}
 				return {"kind": "body_event", "purr_event": box() + (".Touched" if sig_name == "body_entered" else ".Parted"), "sig_name": sig_name}
+			"joint_broke":
+				if bkind == "on" and (BASES[info.base] == "" or info.base in FLAT_BASES):
+					_error(sig_expr.line, sig_expr.col, "PGD0052", "`joint_broke` is a 3D physics body's signal: extend SimulatedRigidBody3D or SimulatedAnimatableBody3D.")
+					return {}
+				return {"kind": "joint_broke", "purr_event": "Box3D.JointBroke", "sig_name": sig_name}
 		if declaring(info.name, "signals", sig_name) != "" or (_signals.has(sig_name) and not _signals[sig_name].has("world")):
 			return {"kind": "signal", "purr_event": "Godot.Signals." + sig_name, "sig_name": sig_name}
 		_error(sig_expr.line, sig_expr.col, "PGD0097", "`%s` isn't a signal of %s: declare `signal %s(...)` on this script, or use a built-in signal (`tick`, `early_spawned`, `spawned`, `destroyed`, `body_entered`, `Simulated.player_joined`, `Simulated.player_left`)." % [sig_name, info.name, sig_name])
@@ -1227,7 +1402,19 @@ func _signal_events() -> void:
 	_emit("}", "", 0)
 
 
+# These names cross the scene and event boundary unchanged. Diagnose them at the declaration.
+const RESERVED_WORDS := ["component", "singleton", "system", "mut", "var", "with", "without", "if", "else",
+	"return", "true", "false", "switch", "case", "default", "break", "while", "for", "foreach", "parallel",
+	"indexed", "continue", "this", "fail", "try", "await", "is", "null"]
+
+
+func check_name(at: Dictionary) -> void:
+	if at.name in RESERVED_WORDS or at.name.begins_with("purr_"):
+		_error(at.line, at.col, "PGD0102", "`%s` is reserved in simulated code. Rename it, for example to `my_%s`." % [at.name, at.name])
+
+
 func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
+	check_name(f)
 	var t := _purr_type(f.type)
 	if t == "":
 		if f.type == "":
@@ -1240,7 +1427,8 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 		else:
 			_type_error(f.line, f.col, "PGD0005", "`%s`" % f.name, f.type, "%svar %s: int = 0" % ["static " if is_static else "", f.name])
 		return ""
-	var line := "    %s %s" % [t, f.name]
+	var mark := "[%s] " % f.correction if f.has("correction") else ""
+	var line := "    %s%s %s" % [mark, t, f.name]
 	if f.value != null:
 		if f.value.k == "array" and f.value.items.is_empty():
 			pass   # Purr List<T> defaults to empty
@@ -1257,7 +1445,24 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 	return line + ";"
 
 
+# Component names are also the class names the runner binds to the scene.
+const RESERVED_TYPES := [
+	"bool", "byte", "char", "int", "long", "float", "double", "string",
+	"int2", "int3", "int4", "float2", "float3", "float4", "double2", "double3",
+	"double4", "double2x2", "double3x3", "double4x4", "quaternion", "float2x2", "float3x3", "float4x4",
+	"Entity", "LocalEntity", "PlayerID", "Color", "Rect", "Resident", "Task", "LocalTask",
+	"Math", "Devices", "Spawn", "Send", "Scene", "Frame", "File", "Directory",
+	"Path", "Application", "Storage", "Web", "Json", "Action", "Debug", "Transform",
+	"Visibility", "VisibilityGroup", "Audience", "Shards", "defined", "define", "World", "Time",
+	"ViewTime", "Random", "Owner", "Prediction", "IOError", "Vertex", "Vertex3", "WorkerPriority",
+	"SessionState", "DisconnectReason", "Session", "EarlySpawned", "Destroyed", "Shown", "Hidden", "PlayerJoined",
+	"PlayerLeft", "Connected", "Disconnected", "Forgotten", "Main", "GodotSource", "GodotScene",
+]
+
+
 func _class(c: Dictionary) -> void:
+	if c.name in RESERVED_TYPES or c.name in RESERVED_WORDS or c.name.begins_with("purr_"):
+		_error(c.line, 1, "PGD0102", "`%s` is reserved for a simulation type. Rename the class, for example to `Game%s`." % [c.name, c.name])
 	var info: Dictionary = _classes[c.name]
 	var body := PackedStringArray()
 	var from := []
@@ -1303,11 +1508,21 @@ func _class(c: Dictionary) -> void:
 				_handler(info, f, b.purr_event, "", [], b)
 			"body_event":
 				_handler(info, f, b.purr_event, "t", ["other"], b)
+			"joint_broke":
+				var jfields := ["other", "force", "torque"]
+				if f.params.size() == 0:
+					_handler(info, f, b.purr_event, "", [], b)
+				elif f.params.size() == 1:
+					_handler(info, f, b.purr_event, "jb", ["other"], b)
+				else:
+					_handler(info, f, b.purr_event, "jb", jfields, b)
 			"signal":
 				var names := []
 				for p in _signals[b.sig_name].params:
 					names.append(p.name)
 				_handler(info, f, b.purr_event, "e", names, b)
+			"changed":
+				_changed_handler(info, f, b)
 			"global_event":
 				_global(info, f, b.purr_event, [{"name": "player", "type": "PlayerID"}], b)
 			"world_signal":
@@ -1426,6 +1641,14 @@ func _params(info: Dictionary, n: PurrLowerCtx.Needs, ctx_kind: String) -> Array
 		out.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
 	if ctx_kind == "helper" and n.me:
 		out.append("Entity me")
+	if not n.local_sites.is_empty():
+		for param in out:
+			if param.begins_with("with ") or param.begins_with("query "):
+				continue
+			var key: String = param.get_slice(" ", param.get_slice_count(" ") - 1)
+			if n.local_sites.has(key):
+				var at: Dictionary = n.local_sites[key]
+				_error(at.line, at.col, "PGD0102", "`%s` is already used by this simulated function. Rename it, for example to `my_%s`." % [key, key])
 	return out
 
 
@@ -1485,7 +1708,8 @@ static func animator_hash(s: String) -> int:
 
 
 static func _comp_name(cls: String) -> String:
-	return cls.substr(0, 1).to_lower() + cls.substr(1)
+	var name := cls.substr(0, 1).to_lower() + cls.substr(1)
+	return "sim_" + name if name in RESERVED_WORDS or name.begins_with("purr_") else name
 
 
 func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> PurrLowerCtx:
@@ -1494,13 +1718,14 @@ func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> PurrLowerCtx:
 	ctx.fclass = f.get("cls", info.get("name", ""))
 	ctx.assigned = _assigned(f.body)
 	for p in f.params:
+		check_name(p)
 		var t := _ctx_type(p.type)
 		ctx.locals[p.name] = t if t != "" else p.type
 	return ctx
 
 
 const MUTATING_METHODS := ["append", "push_back", "push_front", "insert", "remove_at", "erase", "pop_back",
-	"clear", "sort", "reverse", "resize",
+	"clear", "sort", "reverse", "resize", "add", "remove", "build",
 	"add_box", "add_grid", "add_sphere", "add_cylinder", "weld", "recalculate_normals", "recalculate_tangents",
 	"transform", "flip_winding"]
 
@@ -1541,6 +1766,12 @@ static func _assigned_expr(e: Dictionary, out: Dictionary) -> void:
 			t = t.obj
 		if t.k == "name":
 			out[t.id] = true
+	if e.k == "call" and e.callee.k == "attr" and e.callee.name == "find_path" and e.args.size() >= 3:
+		var c: Dictionary = e.args[2]
+		while c.k == "attr" or c.k == "index":
+			c = c.obj
+		if c.k == "name":
+			out[c.id] = true
 
 
 func _emit_body(ctx: PurrLowerCtx, f: Dictionary, file: String, head: String, pre: Array) -> void:
@@ -1666,14 +1897,17 @@ static func _withouts(info: Dictionary, name: String) -> Array:
 # A handler of an event sent to the entity: `early_spawned`, `spawned`, `destroyed`, a script's signal, `body_entered`
 func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, fields: Array, binding: Dictionary) -> void:
 	var ctx := _new_ctx(info, f, "event")
-	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box2D.Touched", "Box2D.Parted"]
+	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 	if f.params.size() != fields.size():
 		_error(f.line, 1, "PGD0053", "`%s` takes %d parameter%s, as its signal has: %s." % [f.name, fields.size(), "" if fields.size() == 1 else "s", ", ".join(fields) if not fields.is_empty() else "none"])
 		return
 	for i in fields.size():
 		var p: Dictionary = f.params[i]
 		var t := ctx.locals.get(p.name, "")
-		if event.begins_with("Box3D.") or event.begins_with("Box2D."):
+		if event == "Box3D.JointBroke":
+			var jtypes := {"other": "Entity", "force": "Vector3", "torque": "Vector3", "joint": "Entity"}
+			t = jtypes.get(fields[i], "Entity")
+		elif event.begins_with("Box3D.") or event.begins_with("Box2D."):
 			t = "Entity"
 		elif t == "" or t == p.type:
 			var sp: Dictionary = _signals[binding.sig_name].params[i]
@@ -1684,6 +1918,82 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 	var attrs := _order_attrs(info, binding, false)
 	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", event, (" " + var_name) if var_name != "" else ""]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], [])
+
+
+func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> void:
+	var ctx_t := _ctx_type(binding.field_type)
+	var purr_t := _purr_type(binding.field_type)
+	if binding.get("is_static", false):
+		var ctx_s := _new_ctx(info, f, "helper")
+		var val_params := []
+		var val_args := []
+		if f.params.size() == 1:
+			ctx_s.locals[f.params[0].name] = ctx_t
+			val_params.append("%s %s" % [purr_t, f.params[0].name])
+			val_args.append("purrChange.value")
+		elif f.params.size() == 2:
+			ctx_s.locals[f.params[0].name] = ctx_t
+			ctx_s.locals[f.params[1].name] = ctx_t
+			val_params.append("%s %s" % [purr_t, f.params[0].name])
+			val_params.append("%s %s" % [purr_t, f.params[1].name])
+			val_args.append("purrChange.old")
+			val_args.append("purrChange.value")
+		ctx_s.run(f.body)
+		var n: PurrLowerCtx.Needs = ctx_s.needs
+		if n.xf > 0 or n.character > 0 or (n.comp == 2 and n.world > 0):
+			_error(f.line, 1, "PGD0054", "`%s` reads this node's place, or changes its fields while it reaches other nodes, which a handler of a static field change isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % f.name)
+			return
+		if not n.parents.is_empty():
+			_error(f.line, 1, "PGD0054", "`%s` reads a field %s declares, which a handler of a static field change isn't lowered for yet: send the node a signal from here, and do it in that signal's handler." % [f.name, n.parents.keys()[0]])
+			return
+		var each := "%s_Each" % binding.sys_name
+		var params := []
+		params.append_array(val_params)
+		params.append_array(_params(info, n, "helper"))
+		_emit_body(ctx_s, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx_s.awaits else "", each, ", ".join(params)], [])
+		var outer := PurrLowerCtx.Needs.new()
+		outer.merge(n)
+		outer.comp = 0
+		outer.me = false
+		var args := []
+		args.append_array(val_args)
+		var attrs_s := _order_attrs(info, binding, false)
+		var ev_param := " purrChange" if f.params.size() > 0 else ""
+		if n.comp == 2:
+			args.append(_comp_name(info.name))
+			args.append_array(_args(info, outer, ""))
+			if n.me:
+				args.append("each.entity")
+			outer.world = 2
+			var p := ["query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
+			p.append_array(_params(info, outer, "helper"))
+			_emit("%sevent(%s%s) %s(%s)\n{\n    foreach (var each in every)\n        world.Edit<%s>(each.entity, %s) { %s(%s); }\n}" % [
+				attrs_s, binding.purr_event, ev_param, binding.sys_name, ", ".join(p), info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
+			return
+		if n.comp == 1:
+			args.append("each.%s" % _comp_name(info.name))
+		args.append_array(_args(info, outer, ""))
+		if n.me:
+			args.append("each.entity")
+		var p := ["query (%s) every" % ", ".join([("%s %s" % [info.name, _comp_name(info.name)]) if n.comp == 1 else "with " + info.name] + _withouts(info, f.name))]
+		p.append_array(_params(info, outer, "helper"))
+		_emit("%sevent(%s%s) %s(%s)\n{\n    foreach (var each in every) %s(%s);\n}" % [
+			attrs_s, binding.purr_event, ev_param, binding.sys_name, ", ".join(p), each, ", ".join(args)], info.file, f.line)
+		return
+	var ctx := _new_ctx(info, f, "event")
+	var pre := []
+	if f.params.size() == 1:
+		ctx.locals[f.params[0].name] = ctx_t
+		pre.append("%s %s = purrChange.value;" % [purr_t, f.params[0].name])
+	elif f.params.size() == 2:
+		ctx.locals[f.params[0].name] = ctx_t
+		ctx.locals[f.params[1].name] = ctx_t
+		pre.append("%s %s = purrChange.old;" % [purr_t, f.params[0].name])
+		pre.append("%s %s = purrChange.value;" % [purr_t, f.params[1].name])
+	ctx.run(f.body)
+	var attrs := _order_attrs(info, binding, false)
+	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", binding.purr_event, " purrChange" if f.params.size() > 0 else ""]
+	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], pre)
 
 
 # A handler of an event the whole match hears (PlayerJoined, PlayerLeft, an events autoload's signal): once for each
@@ -1890,7 +2200,7 @@ func _scene(scene: Array) -> void:
 		if cls != "":
 			if not _classes.has(cls):
 				continue
-			parts.append_array(_chain_values(cls, n.fields))
+			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
 		var up: Dictionary = spawned.get(n.get("parent", ""), {})
 		var id := _node_id(n.path)
 		var node_comps: Array = n.get("components", [])
@@ -1992,7 +2302,7 @@ func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad
 		_joint_2d(j, bodies)
 		return
 	var kinds := {"Pin": "SphericalJoint", "Hinge": "RevoluteJoint", "Slider": "PrismaticJoint", "ConeTwist": "SphericalJoint",
-		"Generic6DOF": ""}
+		"Generic6DOF": "", "Weld": "WeldJoint"}
 	_file = scene if scene != "" else ProjectSettings.get_setting("application/run/main_scene", "")
 	if not kinds.has(d.kind):
 		_error(0, 0, "PGD0075", "%s is a %s, which the match doesn't join yet: use a PinJoint3D, HingeJoint3D, SliderJoint3D, ConeTwistJoint3D or Generic6DOFJoint3D." % [j.path, d.kind])
@@ -2061,10 +2371,16 @@ func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad
 		names.append(e.name)
 		frames.append("anchor%s = %s, rotation%s = %s" % ["AB"[k], _float3(rot.inverse() * (at - (e.node.position as Vector3))), "AB"[k], _quat(rot.inverse() * turn)])
 	var joint := "Box3D.Joint { a = %s, b = %s, %s, %s%s }" % [names[0], names[1], frames[0], frames[1], ", collideConnected = true" if d.collide else ""]
+	var mparts := PackedStringArray()
+	if float(d.get("break_force", 0.0)) > 0.0:
+		mparts.append("breakForce = %s" % _float(float(d.break_force)))
+	if float(d.get("break_torque", 0.0)) > 0.0:
+		mparts.append("breakTorque = %s" % _float(float(d.break_torque)))
+	var measured := (", Box3D.Measured { %s }" % ", ".join(mparts)) if not mparts.is_empty() else ""
 	if scene == "":
-		_emit("    Spawn(%s, Box3D.%s { %s }); // %s" % [joint, kind, ", ".join(settings), j.path], "", 0)
+		_emit("    Spawn(%s, Box3D.%s { %s }%s); // %s" % [joint, kind, ", ".join(settings), measured, j.path], "", 0)
 		return
-	out.append("%sSpawn(%s, Box3D.%s { %s }, GodotPart { root = root, node = -1 }); // %s" % [pad, joint, kind, ", ".join(settings), j.path])
+	out.append("%sSpawn(%s, Box3D.%s { %s }%s, GodotPart { root = root, node = -1 }); // %s" % [pad, joint, kind, ", ".join(settings), measured, j.path])
 
 
 # A Joint2D of the main scene, as Box2D's (PurrBuild2D._joint): a PinJoint2D a revolute joint where the pin is, a
@@ -2687,15 +3003,37 @@ func _resolve_filters(s: String) -> String:
 
 ## The components of a node of `cls`, each of its chain's with the node's values of that class's fields: `Enemy { hp
 ## = 3 }, Boss { rage = 1.0 }`
-func _chain_values(cls: String, values: Dictionary) -> Array:
+func _chain_values(cls: String, values: Dictionary, anim_desc := {}) -> Array:
 	var out := []
 	for c in _classes[cls].chain:
 		out.append("%s { %s }" % [c, ", ".join(_field_values(c, values))])
 	if _behavior_agent_classes.has(cls):
 		out.append("BehaviorTrees.Agent { }")
-	if _animator_classes.has(cls):
-		out.append("Animator.Animated { }")
+	if _animator_classes.has(cls) or not anim_desc.is_empty():
+		uses_animator = true
+		if not anim_desc.is_empty():
+			_baked_animators[str(anim_desc.purr_name)] = anim_desc
+		out.append(PurrBuildAnimator.component_expr(anim_desc))
 	return out
+
+
+func _emit_baked_animators() -> void:
+	if _baked_animators.is_empty():
+		return
+	uses_animator = true
+	var ev_types := {}
+	for sig_name in _signals:
+		var s: Dictionary = _signals[sig_name]
+		var flist := []
+		for p in s.params:
+			var pt := str(p.get("type", ""))
+			var mapped := "float" if pt == "float" else ("int" if pt == "int" else ("string" if pt == "String" else ""))
+			if mapped != "":
+				flist.append({"name": str(p.name), "type": mapped})
+		ev_types[sig_name] = {"purr_type": "Godot.Signals." + sig_name, "fields": flist}
+	var text := PurrBuildAnimator.emit_purr(_baked_animators.values(), ev_types, _animator_triggers)
+	if text != "":
+		_emit("\n// Baked AnimationTree controllers (PurrBuildAnimator)\n" + text, "", 0)
 
 
 func _field_values(cls: String, values: Dictionary) -> Array:
@@ -2756,12 +3094,17 @@ func _scenes_code() -> void:
 				_file = ""
 				continue
 			var parts := _place(info, "position", "rotation")
-			parts.append_array(_chain_values(cls, info.get("fields", {})).slice(0, -1))   # its ancestors', as the scene has them
+			for anc in _classes[cls].chain.slice(0, -1):   # its ancestors', as the scene has them
+				parts.append("%s { %s }" % [anc, ", ".join(_field_values(anc, info.get("fields", {})))])
 			parts.append("value")
 			if _behavior_agent_classes.has(cls):
 				parts.append("BehaviorTrees.Agent { }")
-			if _animator_classes.has(cls):
-				parts.append("Animator.Animated { }")
+			var anim_desc: Dictionary = info.get("animator", {})
+			if _animator_classes.has(cls) or not anim_desc.is_empty():
+				uses_animator = true
+				if not anim_desc.is_empty():
+					_baked_animators[str(anim_desc.purr_name)] = anim_desc
+				parts.append(PurrBuildAnimator.component_expr(anim_desc))
 			var scene_comps := []
 			for comp in info.get("components", []):
 				var ccls: String = comp.get("class", "")
@@ -2854,7 +3197,7 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 		if cls != "":
 			if not _classes.has(cls):
 				continue
-			parts.append_array(_chain_values(cls, n.fields))
+			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
 		var up: String = n.get("parent", "")
 		var part_idx := shown.size()
 		var n_comps: Array = n.get("components", [])
@@ -2993,7 +3336,7 @@ namespace Godot
 func _heard_taps() -> void:
 	_emit("\n// What this machine's code hears of Purr's own events (the runner's signals)", "", 0)
 	for e in ["PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden"]:
-		if e == "Spawned" and uses_chunks:
+		if e == "Spawned" and (uses_chunks or uses_visibility):
 			continue
 		if e in ["Spawned", "Destroyed", "Shown", "Hidden"]:
 			if not nodes.is_empty():
@@ -3005,6 +3348,10 @@ func _heard_taps() -> void:
 		else:
 			_emit("[Embed] local event(%s heard) PurrEmbed_%s() { }" % [e, e], "", 0)
 		_emit("[Embed] local event(verified %s heard) PurrEmbed_%s_Verified() { }" % [e, e], "", 0)
+	var tap_keys := _changed_taps.keys()
+	tap_keys.sort()
+	for tk in tap_keys:
+		_emit(_changed_taps[tk], "", 0)
 
 
 # A CharacterBody2D's state and Godot's move_and_slide, as the match has them (notes/godot/physics2d.md, Characters):
@@ -3497,6 +3844,8 @@ func _system_class(c: Dictionary) -> void:
 				_system_handler(sys, f, b.purr_event, "", [], [], b)
 			"body_event":
 				_system_handler(sys, f, b.purr_event, "t", ["other"], ["Entity"], b)
+			"joint_broke":
+				_system_handler(sys, f, b.purr_event, "jb", ["other", "force", "torque"], ["Entity", "Vector3", "Vector3"], b)
 			"signal":
 				var fields := []
 				var types := []
@@ -3674,7 +4023,7 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 		_error(f.line, 1, "PGD0053", "`%s` takes at least %d parameter%s for its event (%s), followed by any component parameters." % [f.name, fields.size(), "" if fields.size() == 1 else "s", ", ".join(fields)])
 		return
 	var ctx := PurrLowerCtx.new(self, {}, "event")
-	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box2D.Touched", "Box2D.Parted"]
+	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 	ctx.fname = f.name
 	ctx.fclass = sys.name
 	ctx.const_class = sys.name

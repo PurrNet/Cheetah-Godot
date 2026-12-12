@@ -75,6 +75,17 @@ namespace PurrNet.Simulation
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class OnAttribute<T> : Attribute where T : struct, IEvent { }
 
+    /// <summary>
+    /// Runs when the named simulated field changes value: takes (), (T newValue), or (T oldValue, T newValue).
+    /// Combine with <see cref="LocalAttribute"/> (and optionally <see cref="VerifiedAttribute"/>) to run on this machine.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class OnChangedAttribute : Attribute
+    {
+        public string Field { get; }
+        public OnChangedAttribute(string field) => Field = field;
+    }
+
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
     public sealed class BeforeAttribute<T> : Attribute where T : class { }
 
@@ -232,6 +243,14 @@ namespace PurrNet.Simulation
             public Node2D Other;
             public bool Trigger;
         }
+
+        public struct JointBroke : IEvent
+        {
+            public Joint3D Joint;
+            public Node3D Other;
+            public Vector3 Force;
+            public Vector3 Torque;
+        }
     }
 
     namespace Builtins
@@ -334,6 +353,9 @@ namespace PurrNet.Simulation
         public static bool Ban(PlayerID player, string message = "") => PurrGodotBridge.SessionRequest(13, message, (int)player.Id);
         public static bool Unban(PlayerID player) => PurrGodotBridge.SessionRequest(14, "", (int)player.Id);
 
+        public static void SetDesyncCheck(bool on) => PurrGodotBridge.SetDesyncCheck(on);
+        public static byte[] SaveCheckpoint() => PurrGodotBridge.SaveCheckpoint();
+        public static bool LoadCheckpoint(byte[] bytes) => PurrGodotBridge.LoadCheckpoint(bytes);
         public static void SetTimeTravel(float seconds) => PurrGodotBridge.SetTimeTravel(seconds);
         public static bool Pause() => PurrGodotBridge.Pause();
         public static bool Resume() => PurrGodotBridge.Resume();
@@ -518,15 +540,18 @@ namespace PurrNet.Simulation
         public static LocalEntity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => default;
     }
 
+    public delegate void RefAction<T>(ref T value);
+
     public static class Parallel
     {
         public static void ForEach<TRow>(Query<TRow> rows, Action<TRow> step) where TRow : struct, IRow { }
+        public static void ForEach<TRow>(Query<TRow> rows, RefAction<TRow> step) where TRow : struct, IRow { }
         public static void For<T>(List<T> items, Action<int> step, int by = 1, int offset = 0) { }
     }
 
     public static class ParallelLoops
     {
-        public static IEnumerable<TRow> Parallel<TRow>(this Query<TRow> rows) where TRow : struct, IRow => rows;
+        public static Query<TRow> Parallel<TRow>(this Query<TRow> rows) where TRow : struct, IRow => rows;
         public static IEnumerable<int> Parallel<T>(this List<T> items, int by = 1, int offset = 0) => Array.Empty<int>();
         public static List<T> Indexed<T>(this List<T> items) => items;
     }

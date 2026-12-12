@@ -87,6 +87,13 @@ namespace PurrNet.Simulation
             return runner.Call("request", kind, text ?? "", number).AsBool();
         }
 
+        internal static void SetDesyncCheck(bool on) => Runner()?.Call("set_desync_check", on);
+        internal static byte[] SaveCheckpoint()
+        {
+            var bytes = Runner()?.Call("save_checkpoint").AsByteArray();
+            return bytes != null && bytes.Length > 0 ? bytes : null;
+        }
+        internal static bool LoadCheckpoint(byte[] bytes) => bytes != null && bytes.Length > 0 && (Runner()?.Call("load_checkpoint", bytes).AsBool() ?? false);
         internal static void SetTimeTravel(float seconds) => Runner()?.Call("set_time_travel", seconds);
         internal static bool Pause() => Runner()?.Call("pause").AsBool() ?? false;
         internal static bool Resume() => Runner()?.Call("resume").AsBool() ?? false;
@@ -182,6 +189,8 @@ namespace PurrNet.Simulation
             public readonly List<MethodInfo> Views = new List<MethodInfo>();
             public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified)>> LocalHandlers
                 = new Dictionary<string, List<(MethodInfo, Type, bool)>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, List<(MethodInfo Method, Type FieldType, int ParamCount, bool Verified)>> LocalChangedHandlers
+                = new Dictionary<string, List<(MethodInfo, Type, int, bool)>>(StringComparer.Ordinal);
             public readonly Dictionary<string, FieldInfo> Fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
             public readonly Dictionary<string, PropertyInfo> Props = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
         }
@@ -199,12 +208,33 @@ namespace PurrNet.Simulation
                     info.Views.Add(m);
                 if (m.GetCustomAttribute<LocalAttribute>() != null)
                 {
+                    bool verified = m.GetCustomAttribute<VerifiedAttribute>() != null;
+                    var onChanged = m.GetCustomAttribute<OnChangedAttribute>();
+                    if (onChanged != null && !string.IsNullOrEmpty(onChanged.Field))
+                    {
+                        Type ownerType = null;
+                        Type fieldType = null;
+                        for (var cur = type; cur != null && cur != typeof(Node) && cur != typeof(object); cur = cur.BaseType)
+                        {
+                            const BindingFlags ff = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                            var fi = cur.GetField(onChanged.Field, ff);
+                            if (fi != null) { ownerType = cur; fieldType = fi.FieldType; break; }
+                            var pi = cur.GetProperty(onChanged.Field, ff);
+                            if (pi != null) { ownerType = cur; fieldType = pi.PropertyType; break; }
+                        }
+                        if (ownerType != null && fieldType != null)
+                        {
+                            string shortKey = ownerType.Name + "." + onChanged.Field;
+                            if (!info.LocalChangedHandlers.TryGetValue(shortKey, out var clist))
+                                info.LocalChangedHandlers[shortKey] = clist = new List<(MethodInfo, Type, int, bool)>();
+                            clist.Add((m, fieldType, m.GetParameters().Length, verified));
+                        }
+                    }
                     foreach (var attr in m.GetCustomAttributes(false))
                     {
                         var at = attr.GetType();
                         if (!at.IsGenericType || at.GetGenericTypeDefinition() != typeof(OnAttribute<>)) continue;
                         var et = at.GetGenericArguments()[0];
-                        bool verified = m.GetCustomAttribute<VerifiedAttribute>() != null;
                         string key = et.Name;
                         if (!info.LocalHandlers.TryGetValue(key, out var list))
                             info.LocalHandlers[key] = list = new List<(MethodInfo, Type, bool)>();
@@ -276,6 +306,36 @@ namespace PurrNet.Simulation
         internal static void DispatchNodeEvent(Node node, string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
         {
             var info = InfoFor(node.GetType());
+            if (eventName.StartsWith("Changed<", StringComparison.Ordinal) && eventName.EndsWith(">", StringComparison.Ordinal))
+            {
+                string inner = eventName.Substring(8, eventName.Length - 9);
+                int lastDot = inner.LastIndexOf('.');
+                int prevDot = lastDot > 0 ? inner.LastIndexOf('.', lastDot - 1) : -1;
+                string shortKey = prevDot >= 0 ? inner.Substring(prevDot + 1) : inner;
+                if (info.LocalChangedHandlers.TryGetValue(shortKey, out var clist))
+                {
+                    for (int i = 0; i < clist.Count; i++)
+                    {
+                        var (method, fieldType, paramCount, wantVerified) = clist[i];
+                        if (wantVerified && !verified) continue;
+                        if (!wantVerified && !predicted) continue;
+                        if (paramCount == 0)
+                            method.Invoke(node, null);
+                        else if (paramCount == 1)
+                        {
+                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType) : null;
+                            method.Invoke(node, new[] { nv });
+                        }
+                        else if (paramCount == 2)
+                        {
+                            object ov = fields != null && fields.TryGetValue("old", out var o) ? FromVariant(o, fieldType) : null;
+                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType) : null;
+                            method.Invoke(node, new[] { ov, nv });
+                        }
+                    }
+                }
+                return;
+            }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
             if (info.LocalHandlers.TryGetValue(shortName, out var list))

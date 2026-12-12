@@ -63,6 +63,7 @@ const _JS_BRIDGE := """
 		started: false,
 		start: function (argsJson, projectKey) {
 			var p = window.Purr;
+			if (this.started) return 'Purr: close the running Web simulation before opening another.';
 			if (!p || !p.start || !p.exports) {
 				return 'Purr: window.Purr is not loaded on this page: export the project with the Purr plugin enabled so purr-game.js is included before </head>.';
 			}
@@ -71,12 +72,15 @@ const _JS_BRIDGE := """
 			} catch (e) {
 				p.arguments = [];
 			}
-			if (projectKey) p.projectKey = projectKey;
-			if (!window.__purrGodot.started) {
-				window.__purrGodot.started = true;
-				p.start();
-			}
+			if (p.reopen) p.reopen();
+			p.projectKey = projectKey;
+			this.started = true;
+			p.start().catch(function () {});
 			return '';
+		},
+		close: function () {
+			if (this.started && window.Purr.dispose) window.Purr.dispose();
+			this.started = false;
 		},
 		ready: function () {
 			return prog() !== null;
@@ -208,6 +212,20 @@ const _JS_BRIDGE := """
 			var x = prog();
 			if (x && x.purr_page_replay_end) x.purr_page_replay_end();
 		},
+		checkpointSaveB64: function () {
+			var x = prog();
+			if (!x || !x.purr_page_checkpoint_save) return '';
+			var ptr = x.purr_page_checkpoint_save();
+			var len = ptr && x.purr_page_checkpoint_size ? x.purr_page_checkpoint_size() : 0;
+			return toB64(ptr, len);
+		},
+		checkpointLoad: function (b64) {
+			var x = prog();
+			if (!x || !x.purr_page_checkpoint_load) return false;
+			var bytes = fromB64(b64);
+			var ptr = bytes.length ? copyIn(x, bytes) : 0;
+			return !!(ptr && x.purr_page_checkpoint_load(ptr, bytes.length));
+		},
 		inspectB64: function () {
 			var x = prog();
 			if (!x || !x.purr_page_inspect) return '';
@@ -290,7 +308,11 @@ func start(build_folder := "res://.purr-export", arguments := PackedStringArray(
 
 
 func close() -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.close()", true)
 	_running = false
+	_schema = null
+	_schema_text = ""
 	_reset_diff()
 
 
@@ -424,7 +446,7 @@ func _push_view_want() -> void:
 
 func view_step() -> Array:
 	var out: Array = []
-	out.resize(21)
+	out.resize(22)
 	if not _running:
 		out[0] = false
 		return out
@@ -521,6 +543,7 @@ func view_step() -> Array:
 	var tr_v := PackedFloat32Array()
 	var own_changes := PackedInt32Array()
 	var field_changes: Array = []
+	var poses: Array = []
 
 	var watched_map := {}
 	for w in _watched_names:
@@ -532,6 +555,20 @@ func view_step() -> Array:
 		if slot < 0:
 			continue
 		var comps: Dictionary = ent.components
+		if comps.has("Animator.Animated"):
+			var animated: Dictionary = comps["Animator.Animated"]
+			var pose: PackedByteArray = animated.get("pose", PackedByteArray())
+			var names: PackedByteArray = animated.get("boneNames", PackedByteArray())
+			if pose.size() >= 4 and names.size() >= 4:
+				var tracks := pkt._entry(raw, pose.decode_u32(0))
+				var handles := pkt._entry(raw, names.decode_u32(0))
+				if not tracks.is_empty() and tracks.size() % 40 == 0 and handles.size() * 5 == tracks.size():
+					var bones := []
+					for offset in range(0, handles.size(), 8):
+						bones.append(pkt._entry(raw, handles.decode_u32(offset)).get_string_from_utf8())
+					poses.append(slot)
+					poses.append(bones)
+					poses.append(tracks.to_float32_array())
 		if comps.has("Box3D.Body"):
 			var b3: Dictionary = comps["Box3D.Body"]
 			var p: Vector3 = b3.get("position", Vector3.ZERO)
@@ -634,6 +671,8 @@ func view_step() -> Array:
 		out[18] = events_out
 	if not singleton_changes.is_empty():
 		out[20] = singleton_changes
+	if not poses.is_empty():
+		out[21] = poses
 	return out
 
 
@@ -742,6 +781,20 @@ func replay(bytes: PackedByteArray) -> bool:
 func replay_end() -> void:
 	if _running and _bridge_ready:
 		JavaScriptBridge.eval("window.__purrGodot.replayEnd()", true)
+
+
+func save_checkpoint() -> PackedByteArray:
+	if not _running or not _bridge_ready:
+		return PackedByteArray()
+	var b64 := str(JavaScriptBridge.eval("window.__purrGodot.checkpointSaveB64()", true))
+	return Marshalls.base64_to_raw(b64) if b64 != "" else PackedByteArray()
+
+
+func load_checkpoint(bytes: PackedByteArray) -> bool:
+	if not _running or not _bridge_ready or bytes.is_empty():
+		return false
+	var b64 := Marshalls.raw_to_base64(bytes)
+	return bool(JavaScriptBridge.eval("window.__purrGodot.checkpointLoad(%s)" % JSON.stringify(b64), true))
 
 
 func travel_status() -> Dictionary:

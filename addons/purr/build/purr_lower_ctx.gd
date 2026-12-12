@@ -10,6 +10,7 @@ extends RefCounted
 ## What code needs of the entity and the match: each becomes a parameter
 class Needs:
 	extends RefCounted
+	var local_sites := {}   # declaration locations, checked once generated parameters are known
 	var comp := 0        # the class's component: 0 none, 1 read, 2 written
 	var parents := {}    # an ancestor's component (`extends Enemy`): class: 1 read, 2 written
 	var statics := {}    # a class's simulated static singleton (<Class>Statics): class: 1 read, 2 written
@@ -166,6 +167,9 @@ func block(stmts: Array, depth: int) -> Array:
 			"pass":
 				pass
 			"var":
+				lower.check_name(s)
+				if _emitting():
+					needs.local_sites[s.name] = s
 				if _ray_var(s, pad, out) or _shape_var(s, pad, out, stmts.slice(i + 1)):
 					continue
 				if _container_var(s, pad, out):
@@ -233,7 +237,12 @@ func block(stmts: Array, depth: int) -> Array:
 					continue
 				var t := _timer(s.e)
 				if t == "":
-					err(s, "PGD0062", "simulated code awaits a timer (`await get_tree().create_timer(seconds).timeout`) or one tick (`await get_tree().physics_frame`), both of which wait in the match on every machine.")
+					var awaited_call := _await_helper_call(s.e)
+					if awaited_call != "":
+						awaits = true
+						out.append({"text": "%sawait %s;" % [pad, awaited_call], "line": s.line})
+						continue
+					err(s, "PGD0062", "simulated code awaits a timer (`await get_tree().create_timer(seconds).timeout`), one tick (`await get_tree().physics_frame`), or an async helper function of this script.")
 					continue
 				awaits = true
 				if lower._time_scaled:
@@ -265,6 +274,9 @@ func block(stmts: Array, depth: int) -> Array:
 				out.append_array(block(s.body, depth + 1))
 				out.append({"text": pad + "}", "line": s.line})
 			"for":
+				lower.check_name(s)
+				if _emitting():
+					needs.local_sites[s.name] = s
 				var it: Dictionary = s.iter
 				if it.k == "call" and it.callee.k == "name" and it.callee.id == "range" and it.args.size() >= 1 and it.args.size() <= 2:
 					var from := "0"
@@ -1026,6 +1038,55 @@ func _timer(e: Dictionary) -> String:
 	return expr(c.args[0])[0]
 
 
+static func _stmts_have_await(stmts: Array) -> bool:
+	for st in stmts:
+		if typeof(st) != TYPE_DICTIONARY:
+			continue
+		var k: String = st.get("k", "")
+		if k == "await":
+			return true
+		if k == "if":
+			for br in st.get("branches", []):
+				if _stmts_have_await(br[1]):
+					return true
+		elif k in ["while", "for"]:
+			if _stmts_have_await(st.get("body", [])):
+				return true
+		elif k == "match":
+			for arm in st.get("arms", []):
+				if _stmts_have_await(arm.get("body", [])):
+					return true
+	return false
+
+
+func _await_helper_call(e: Dictionary) -> String:
+	if e.k != "call" or info.is_empty():
+		return ""
+	var callee: Dictionary = e.callee
+	var on_self: bool = callee.k == "name" or (callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "self")
+	if not on_self:
+		return ""
+	var name: String = callee.id if callee.k == "name" else callee.name
+	var chain: Array = info.get("chain", [info.name])
+	var found := {}
+	var cls := ""
+	for i in range(chain.size() - 1, -1, -1):
+		var c: String = chain[i]
+		if not lower._classes.has(c):
+			continue
+		for f in lower._classes[c].funcs:
+			if f.name == name and f.read and PurrLower._is_plain_helper(lower._classes[c], f) and _stmts_have_await(f.get("body", [])):
+				found = f
+				cls = c
+				break
+		if not found.is_empty():
+			break
+	if found.is_empty():
+		return ""
+	var called := _helper_call(e, found, cls)
+	return called[0] if not called.is_empty() else ""
+
+
 # ---------------------------------------------------------------------------
 # A scene instantiated: `var b := scene.instantiate() as Bullet`, its fields set, then add_child(b): one Spawn
 
@@ -1114,6 +1175,18 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 			if sp.owner != "":
 				out.append({"text": "%s%s = default;" % [pad, sp.owner], "line": s.line})
 			return true
+	if e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "Visibility" and name == "set_group" \
+			and e.args.size() == 2 and e.args[0].k == "name" and _spawns.has(e.args[0].id):
+		var sx: String = e.args[0].id
+		var spc: Dictionary = _spawns[sx]
+		lower.uses_visibility = true
+		var gv := expr(e.args[1])
+		if spc.done:
+			out.append({"text": "%s%s.Add(Visibility { group = %s });" % [pad, spc.ent, gv[0]], "line": s.line})
+		else:
+			spc.vis_group = gv[0]
+			spc.needs_ent = true
+		return true
 	if e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "Chunks" and name == "attach" \
 			and e.args.size() == 2 and e.args[0].k == "name" and _spawns.has(e.args[0].id):
 		var sx: String = e.args[0].id
@@ -1156,6 +1229,8 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 			out.append({"text": "%svar %s = %s;" % [pad, sp.ent, spawn_call], "line": s.line})
 			if sp.chunk != "":
 				out.append({"text": "%s%s.Add(Visibility { group = %s.group });" % [pad, sp.ent, sp.chunk], "line": s.line})
+			if sp.get("vis_group", "") != "":
+				out.append({"text": "%s%s.Add(Visibility { group = %s });" % [pad, sp.ent, sp.vis_group], "line": s.line})
 			if sp.viewer != "":
 				out.append({"text": "%s%s.Add(%s);" % [pad, sp.ent, sp.viewer], "line": s.line})
 		else:
@@ -1164,11 +1239,18 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 	return false
 
 
-static func _as_player_id(r: Array) -> String:
+func _as_player_id(r: Array) -> String:
 	if r[1] == "PlayerID" or r[0] == "default" or r[0] == "":
 		return r[0]
 	if r[1] == "int":
-		return "PlayerID(%s)" % r[0]
+		# Godot exposes 1-based player IDs (0 = none, 1 = P1, 2 = P2), whereas Purr's PlayerID(index) takes a 0-based index.
+		if r[0] == "0":
+			return "default"
+		if r[0].is_valid_int():
+			var idx := int(r[0])
+			return "default" if idx <= 0 else "PlayerID(%d)" % (idx - 1)
+		lower._extra_helpers["PlayerOfInt"] = "    PlayerID PlayerOfInt(int id)\n    {\n        return id <= 0 ? default : PlayerID(id - 1);\n    }"
+		return "Godot.PlayerOfInt(%s)" % r[0]
 	return r[0]
 
 
@@ -1178,6 +1260,11 @@ static func _as_player_id(r: Array) -> String:
 func expr(e: Dictionary, target := false) -> Array:
 	match e.k:
 		"num":
+			if not e.is_float and e.text.length() >= 10 and e.text.is_valid_int():
+				if e.text == "-2147483648":
+					return ["(-2147483647 - 1)", "int"]
+				if e.text.to_int() < -2147483648 or e.text.to_int() > 2147483647:
+					err(e, "PGD0103", "A simulated int is between -2147483648 and 2147483647. Use a smaller value or a float for a larger magnitude.")
 			return [e.text, "float" if e.is_float else "int"]
 		"bool":
 			return ["true" if e.value else "false", "bool"]
@@ -1191,6 +1278,10 @@ func expr(e: Dictionary, target := false) -> Array:
 		"unary":
 			var r := expr(e.e)
 			var op: String = {"not": "!", "!": "!", "-": "-", "+": "+"}.get(e.op, e.op)
+			if op == "+":
+				return r
+			if op == "-" and r[0].begins_with("-"):
+				return ["-(" + r[0] + ")", r[1]]
 			if op == "!" and r[0].begins_with("!") and r[0].substr(1).is_valid_identifier():
 				return [r[0].substr(1), "bool"]   # `not hit.is_empty()`
 			return [op + r[0], "bool" if op == "!" else r[1]]
@@ -1287,9 +1378,9 @@ func _binary(e: Dictionary) -> Array:
 		return ["(%s.CompareTo(%s) %s 0)" % [l[0], r[0], op], "bool"]
 	if op in ["==", "!="]:
 		if l[1] == "PlayerID" and r[1] == "int":
-			return ["%s %s %s" % [l[0], op, "default" if r[0] == "0" else "PlayerID(%s)" % r[0]], "bool"]
+			return ["%s %s %s" % [l[0], op, _as_player_id(r)], "bool"]
 		if r[1] == "PlayerID" and l[1] == "int":
-			return ["%s %s %s" % ["default" if l[0] == "0" else "PlayerID(%s)" % l[0], op, r[0]], "bool"]
+			return ["%s %s %s" % [_as_player_id(l), op, r[0]], "bool"]
 	var type: String = l[1]
 	if op in ["==", "!=", "<", ">", "<=", ">=", "&&", "||"]:
 		type = "bool"
@@ -1656,6 +1747,13 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	if obj.k == "name" and obj.id == "Session" and not locals.has("Session"):
 		err(e, "PGD0100", "`Session` manages this machine's connection and isn't reached from simulated code: use `Session.%s` in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`." % name)
 		return ["", ""]
+	if obj.k == "name" and obj.id == "Audience" and not locals.has("Audience"):
+		if name == "all":
+			return ["Audience.All", "Audience"]
+		if name == "none":
+			return ["Audience.None", "Audience"]
+		err(e, "PGD0022", "`Audience` has `all` and `none` constants (and `only(player)` / `from(players)` methods).")
+		return ["", ""]
 	if obj.k == "name" and obj.id == "Chunks" and not locals.has("Chunks"):
 		if name == "size" or name == "linger":
 			lower.uses_chunks = true
@@ -1671,6 +1769,11 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		if bmap.has(name):
 			lower.uses_behaviortrees = true
 			return ["BehaviorTrees.Status." + bmap[name], "BehaviorStatus"]
+	if obj.k == "attr" and obj.obj.k == "name" and obj.obj.id == "Navigation" and obj.name == "PathStatus":
+		var nmap := {"COMPLETE": "Complete", "PARTIAL": "Partial", "INVALID": "Invalid"}
+		if nmap.has(name):
+			lower.uses_navigation = true
+			return ["Navigation.PathStatus." + nmap[name], "Navigation.PathStatus"]
 	# An events autoload's signal (`Events.round_over`, the script extends SimulatedEvents): the whole match's
 	if obj.k == "name" and not locals.has(obj.id) and lower._autoloads.has(obj.id):
 		if lower._signals.get(name, {}).get("world", "") == obj.id:
@@ -1776,6 +1879,25 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var gb := {"min": "Vector3", "max": "Vector3", "empty": "bool"}
 		if gb.has(name):
 			return ["%s.%s" % [o[0], name], gb[name]]
+	if o[1] == "Navigation.NavMesh":
+		lower.uses_navigation = true
+		var nm := {"vertices": "Array[Vector3]", "indices": "Array[int]", "areas": "Array[int]", "costs": "Array[float]", "built": "bool"}
+		if nm.has(name):
+			return ["%s.%s" % [o[0], name], nm[name]]
+	if o[1] == "Navigation.Hit":
+		lower.uses_navigation = true
+		if name == "hit":
+			return ["%s.hit" % o[0], "bool"]
+		if name == "point":
+			return ["%s.point" % o[0], "Vector3"]
+	if o[1] == "Navigation.NearestPoint":
+		lower.uses_navigation = true
+		if name == "found":
+			return ["%s.found" % o[0], "bool"]
+		if name == "triangle":
+			return ["%s.triangle" % o[0], "int"]
+		if name == "point":
+			return ["%s.point" % o[0], "Vector3"]
 	if o[1] == "PurrAnimator":
 		return _animator_attr(e, o[0], name, target)
 	if o[1] == "PurrAnimatorStateInfo":
@@ -1787,6 +1909,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		match name:
 			"at": return ["%s.at" % o[0], "Vector3i"]
 			"dimension": return ["%s.dimension" % o[0], "int"]
+			"group": return ["%s.group" % o[0], "VisibilityGroup"]
+			"audience": return ["%s.audience" % o[0], "Audience"]
 			"seen": return ["%s.seen" % o[0], "int"]
 			"unloading": return ["%s.unloading" % o[0], "bool"]
 			"center":
@@ -1879,7 +2003,46 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Simulated":
 		if callee.name == "view" or callee.name == "view_verified":
 			return _view_call(e, callee.name == "view_verified")
-		if callee.name in ["on", "local", "verified", "command"]:
+		if callee.name == "snap":
+			if e.args.size() != 1:
+				err(e, "PGD0100", "`Simulated.snap` takes one target: `Simulated.snap(self)`, `Simulated.snap(other)`, or `Simulated.snap(field)`.")
+				return ["", ""]
+			var targ: Dictionary = e.args[0]
+			if targ.k == "name" and targ.id == "self":
+				return ["%s.Snap()" % me(), "void"]
+			var field_id := ""
+			if targ.k == "name" and not locals.has(targ.id):
+				field_id = targ.id
+			elif targ.k == "attr" and targ.obj.k == "name" and targ.obj.id == "self":
+				field_id = targ.name
+			if field_id != "":
+				if not info.is_empty() and info.fields.has(field_id):
+					var ftype: String = info.fields[field_id].type
+					if ftype == "Entity" or lower._classes.has(ftype):
+						needs.comp = maxi(needs.comp, 1)
+						return ["%s.%s.Snap()" % [comp, field_id], "void"]
+					needs.comp = 2
+					return ["%s.%s.Snap()" % [comp, field_id], "void"]
+				var owner_cls := lower.declaring(info.get("name", ""), "fields", field_id)
+				if owner_cls != "":
+					var ftype2: String = lower._classes[owner_cls].fields[field_id].type
+					if ftype2 == "Entity" or lower._classes.has(ftype2):
+						needs.parents[owner_cls] = maxi(needs.parents.get(owner_cls, 0), 1)
+						return ["%s.%s.Snap()" % [PurrLower._comp_name(owner_cls), field_id], "void"]
+					needs.parents[owner_cls] = 2
+					return ["%s.%s.Snap()" % [PurrLower._comp_name(owner_cls), field_id], "void"]
+				var st_owner := lower.declaring(info.get("name", ""), "statics", field_id)
+				if st_owner != "":
+					needs.statics[st_owner] = 2
+					return ["%sStatics.%s.Snap()" % [PurrLower._comp_name(st_owner), field_id], "void"]
+			var v := expr(targ)
+			if v[0] == "":
+				return ["", ""]
+			if v[1] == "Entity" or lower._classes.has(v[1]):
+				return ["%s.Snap()" % v[0], "void"]
+			err(e, "PGD0100", "`Simulated.snap(...)` snaps `self`, another simulated node, or a simulated field (got `%s`)." % v[1])
+			return ["", ""]
+		if callee.name in PurrGDParser.REG_KINDS:
 			err(e, "PGD0097", "`Simulated.%s(...)` goes at the top of `_ready()`, outside any `if`, loop, or other function." % callee.name)
 			return ["", ""]
 		if callee.name == "send_command":
@@ -1904,6 +2067,22 @@ func _call(e: Dictionary) -> Array:
 		if callee.obj.name == "Bounds":
 			lower.uses_geometry = true
 			return ["Geometry.Bounds { }", "Geometry.Bounds"]
+	# Navigation.NavMesh.new() / Navigation.NavMesh.from_mesh(mesh)
+	if callee.k == "attr" and callee.obj.k == "attr" \
+			and callee.obj.obj.k == "name" and callee.obj.obj.id == "Navigation" and callee.obj.name == "NavMesh":
+		if callee.name == "new":
+			lower.uses_navigation = true
+			return ["Navigation.NavMesh { }", "Navigation.NavMesh"]
+		if callee.name == "from_mesh":
+			if e.args.size() != 1:
+				return _bad_arity(e, "Navigation.NavMesh.from_mesh", 1)
+			var m := expr(e.args[0])
+			if m[0] == "":
+				return ["", ""]
+			lower.uses_navigation = true
+			lower.uses_geometry = true
+			lower._extra_helpers["NavFromMesh"] = "    Navigation.NavMesh NavFromMesh(Geometry.Mesh mesh)\n    {\n        mut Navigation.NavMesh nav = default;\n        nav.vertices = mesh.vertices;\n        nav.indices = mesh.indices;\n        nav.Build();\n        return nav;\n    }"
+			return ["Godot.NavFromMesh(%s)" % m[0], "Navigation.NavMesh"]
 	# PurrAnimator.string_to_hash("...")
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PurrAnimator" and not locals.has("PurrAnimator"):
 		if callee.name == "string_to_hash":
@@ -1920,6 +2099,12 @@ func _call(e: Dictionary) -> Array:
 	# Chunks.chunk_at / set_viewer / remove_viewer / attach
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Chunks" and not locals.has("Chunks"):
 		return _chunks_call(e, callee.name)
+	# Audience.only / from
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Audience" and not locals.has("Audience"):
+		return _audience_static_call(e, callee.name)
+	# Visibility.create_group / update_group / destroy_group / set_group / set_component / reset_component
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Visibility" and not locals.has("Visibility"):
+		return _visibility_call(e, callee.name)
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Basis" and callee.name == "looking_at":
 		if e.args.is_empty():
 			return ["", ""]
@@ -1986,8 +2171,22 @@ func _call(e: Dictionary) -> Array:
 			return ["int(Math.%s(%s))" % [fn, joined], "int"]
 		if MATH.has(name):
 			var type: String = args[0][1] if not args.is_empty() else "float"
-			if name.ends_with("f"):
+			# Math functions such as sqrt always return a float, even for an integer argument.
+			if type == "int" and (name.ends_with("f") or MATH[name] not in ["Abs", "Sign", "Min", "Max", "Clamp"]):
 				type = "float"
+			if type == "int" and MATH[name] in ["Min", "Max", "Clamp"]:
+				for arg in args:
+					if arg[1] == "float":
+						type = "float"
+						break
+			if name in ["min", "max"] and args.size() != 2:
+				if args.is_empty():
+					err(e, "PGD0021", "`%s` needs at least one value, for example `%s(a, b)`." % [name, name])
+					return ["", ""]
+				var result: String = texts[0]
+				for i in range(1, args.size()):
+					result = "Math.%s(%s, %s)" % [MATH[name], result, texts[i]]
+				return [result, type]
 			return ["Math.%s(%s)" % [MATH[name], joined], type]
 		if name in ["randf", "randi", "randf_range", "randi_range"]:
 			if kind == "const":
@@ -2040,6 +2239,10 @@ func _call(e: Dictionary) -> Array:
 		return _geometry_mesh_method(e, o[0], name, args, texts)
 	if o[1] == "Geometry.Bounds":
 		return _geometry_bounds_method(e, o[0], name, args)
+	if o[1] == "Navigation.NavMesh":
+		return _nav_mesh_method(e, o[0], name, args)
+	if o[1] == "Audience":
+		return _audience_method(e, o[0], name, args)
 	if o[1] == "PurrAnimator":
 		return _animator_method(e, o[0], name, "")
 	if o[1] == "PurrAnimatorStateInfo":
@@ -3347,16 +3550,16 @@ func _geometry_mesh_method(e: Dictionary, recv: String, name: String, args: Arra
 		"add_cylinder":
 			return ["%s.AddCylinder(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 4 else _bad_arity(e, "Geometry.Mesh.add_cylinder", 4)
 		"append":
-			return ["%s.Append(%s)" % [recv, texts[0]], "void"] if args.size() == 1 else _bad_arity(e, "Geometry.Mesh.append", 1)
+			return ["%s.Append(%s)" % [recv, texts[0]], "void"] if args.size() == 1 else _bad_arity(e, "Geometry.MeshData.append", 1)
 		"weld":
 			var tol := texts[0] if args.size() == 1 else "0.0"
-			return ["%s.Weld(%s)" % [recv, tol], "void"] if args.size() <= 1 else _bad_arity(e, "Geometry.Mesh.weld", 1)
+			return ["%s.Weld(%s)" % [recv, tol], "void"] if args.size() <= 1 else _bad_arity(e, "Geometry.MeshData.weld", 1)
 		"recalculate_normals":
 			return ["%s.RecalculateNormals()" % recv, "void"]
 		"recalculate_tangents":
 			return ["%s.RecalculateTangents()" % recv, "void"]
 		"transform":
-			return ["%s.Transform(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 3 else _bad_arity(e, "Geometry.Mesh.transform", 3)
+			return ["%s.Transform(%s)" % [recv, ", ".join(texts)], "void"] if args.size() == 3 else _bad_arity(e, "Geometry.MeshData.transform", 3)
 		"flip_winding":
 			return ["%s.FlipWinding()" % recv, "void"]
 		"triangle_count":
@@ -3365,7 +3568,7 @@ func _geometry_mesh_method(e: Dictionary, recv: String, name: String, args: Arra
 			return ["%s.GetBounds()" % recv, "Geometry.Bounds"]
 		"valid":
 			return ["%s.Valid()" % recv, "bool"]
-	err(e, "PGD0022", "`Geometry.Mesh.%s(...)` isn't a method of Geometry.Mesh." % name)
+	err(e, "PGD0022", "`Geometry.MeshData.%s(...)` isn't a method of Geometry.MeshData." % name)
 	return ["", ""]
 
 
@@ -3376,6 +3579,47 @@ func _geometry_bounds_method(e: Dictionary, recv: String, name: String, args: Ar
 	if name == "extents" and args.is_empty():
 		return ["%s.Extents()" % recv, "Vector3"]
 	err(e, "PGD0022", "`Geometry.Bounds.%s(...)` isn't a method of Geometry.Bounds (use `center()` or `extents()`)." % name)
+	return ["", ""]
+
+
+func _nav_mesh_method(e: Dictionary, recv: String, name: String, args: Array) -> Array:
+	lower.uses_navigation = true
+	match name:
+		"triangle_count":
+			if args.size() != 0:
+				return _bad_arity(e, "Navigation.NavMesh.triangle_count", 0)
+			return ["%s.TriangleCount()" % recv, "int"]
+		"build":
+			if args.size() != 0:
+				return _bad_arity(e, "Navigation.NavMesh.build", 0)
+			return ["%s.Build()" % recv, "bool"]
+		"nearest":
+			if args.size() < 1 or args.size() > 2:
+				err(e, "PGD0022", "`Navigation.NavMesh.nearest(point[, mask])` takes 1 or 2 arguments.")
+				return ["", ""]
+			var mask: String = args[1][0] if args.size() == 2 else "-1"
+			lower._extra_helpers["NavNearest_struct"] = "    struct NavNearest { bool found; int triangle; float3 point; }"
+			lower._extra_helpers["NavNearest_fn"] = "    NavNearest NavNearestPoint(Navigation.NavMesh nav, float3 p, int mask)\n    {\n        int tri = nav.Nearest(p, mask, out var pt);\n        return NavNearest { found = tri >= 0, triangle = tri, point = pt };\n    }"
+			return ["Godot.NavNearestPoint(%s, %s, %s)" % [recv, args[0][0], mask], "Navigation.NearestPoint"]
+		"find_path":
+			if args.size() < 3 or args.size() > 4:
+				err(e, "PGD0022", "`Navigation.NavMesh.find_path(from, to, corners[, mask])` takes 3 or 4 arguments.")
+				return ["", ""]
+			# Mark corners argument as mutated so component/class fields gain `mut`
+			var corners := expr(e.args[2], true)
+			if corners[0] == "":
+				return ["", ""]
+			var mask: String = args[3][0] if args.size() == 4 else "-1"
+			return ["%s.FindPath(%s, %s, %s, %s)" % [recv, args[0][0], args[1][0], mask, corners[0]], "Navigation.PathStatus"]
+		"raycast":
+			if args.size() < 2 or args.size() > 3:
+				err(e, "PGD0022", "`Navigation.NavMesh.raycast(from, to[, mask])` takes 2 or 3 arguments.")
+				return ["", ""]
+			var mask: String = args[2][0] if args.size() == 3 else "-1"
+			lower._extra_helpers["NavHit_struct"] = "    struct NavHit { bool hit; float3 point; }"
+			lower._extra_helpers["NavHit_fn"] = "    NavHit NavRaycast(Navigation.NavMesh nav, float3 from, float3 to, int mask)\n    {\n        bool blocked = nav.Raycast(from, to, mask, out var pt);\n        return NavHit { hit = blocked, point = pt };\n    }"
+			return ["Godot.NavRaycast(%s, %s, %s, %s)" % [recv, args[0][0], args[1][0], mask], "Navigation.Hit"]
+	err(e, "PGD0022", "`Navigation.NavMesh.%s(...)` isn't a method of Navigation.NavMesh (use `triangle_count`, `build`, `nearest`, `find_path`, or `raycast`)." % name)
 	return ["", ""]
 
 
@@ -3431,6 +3675,116 @@ func _chunks_call(e: Dictionary, name: String) -> Array:
 				return _bad_arity(e, "Chunks.attach", 2)
 			return ["%s.Add(Visibility { group = %s.group })" % [args[0][0], args[1][0]], "void"]
 	err(e, "PGD0022", "`Chunks.%s(...)` isn't a method of Chunks (use `chunk_at`, `set_viewer`, `remove_viewer`, or `attach`)." % name)
+	return ["", ""]
+
+
+func _audience_static_call(e: Dictionary, name: String) -> Array:
+	var args := []
+	for a in e.args:
+		args.append(expr(a))
+	match name:
+		"only":
+			if args.size() != 1:
+				return _bad_arity(e, "Audience.only", 1)
+			return ["Audience.Only(%s)" % _as_player_id(args[0]), "Audience"]
+		"from":
+			if args.size() != 1:
+				return _bad_arity(e, "Audience.from", 1)
+			if args[0][1] == "Array[int]":
+				lower._extra_helpers["AudienceFromInts"] = "    Audience AudienceFromInts(List<int> ids)\n    {\n        mut Audience a = Audience.None;\n        for (var i = 0; i < ids.count; i++)\n            if (ids[i] > 0) a.Add(PlayerID(ids[i] - 1));\n        return a;\n    }"
+				return ["Godot.AudienceFromInts(%s)" % args[0][0], "Audience"]
+			return ["Audience.From(%s)" % args[0][0], "Audience"]
+	err(e, "PGD0022", "`Audience.%s(...)` isn't a static method of Audience (use `Audience.only(player)` or `Audience.from(players)`)." % name)
+	return ["", ""]
+
+
+func _audience_method(e: Dictionary, recv: String, name: String, args: Array) -> Array:
+	match name:
+		"add":
+			if args.size() != 1:
+				return _bad_arity(e, "Audience.add", 1)
+			return ["%s.Add(%s)" % [recv, _as_player_id(args[0])], "void"]
+		"remove":
+			if args.size() != 1:
+				return _bad_arity(e, "Audience.remove", 1)
+			return ["%s.Remove(%s)" % [recv, _as_player_id(args[0])], "void"]
+		"contains":
+			if args.size() != 1:
+				return _bad_arity(e, "Audience.contains", 1)
+			return ["%s.Contains(%s)" % [recv, _as_player_id(args[0])], "bool"]
+	err(e, "PGD0022", "`Audience.%s(...)` isn't a method of Audience (use `add`, `remove`, or `contains`)." % name)
+	return ["", ""]
+
+
+func _visibility_call(e: Dictionary, name: String) -> Array:
+	lower.uses_visibility = true
+	match name:
+		"create_group":
+			if e.args.size() != 1:
+				return _bad_arity(e, "Visibility.create_group", 1)
+			var a := expr(e.args[0])
+			if a[0] == "":
+				return ["", ""]
+			return ["Visibility.CreateGroup(%s)" % a[0], "VisibilityGroup"]
+		"update_group", "set_group_audience":
+			if e.args.size() != 2:
+				return _bad_arity(e, "Visibility.update_group", 2)
+			var g := expr(e.args[0])
+			var a := expr(e.args[1])
+			if g[0] == "" or a[0] == "":
+				return ["", ""]
+			return ["Visibility.Set(%s, %s)" % [g[0], a[0]], "void"]
+		"destroy_group":
+			if e.args.size() != 1:
+				return _bad_arity(e, "Visibility.destroy_group", 1)
+			var g := expr(e.args[0])
+			if g[0] == "":
+				return ["", ""]
+			return ["Visibility.DestroyGroup(%s)" % g[0], "void"]
+		"set_group":
+			if e.args.size() != 2:
+				return _bad_arity(e, "Visibility.set_group", 2)
+			var target_e := expr(e.args[0])
+			var g := expr(e.args[1])
+			if target_e[0] == "" or g[0] == "":
+				return ["", ""]
+			needs.world = 2
+			lower._extra_helpers["VisSetGroup"] = "    void VisSetGroup(mut World world, Entity e, VisibilityGroup g)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.group = g; }\n        }\n        else\n        {\n            e.Add(Visibility { group = g });\n        }\n    }"
+			return ["Godot.VisSetGroup(world, %s, %s)" % [target_e[0], g[0]], "void"]
+		"set_component":
+			if e.args.size() != 3:
+				return _bad_arity(e, "Visibility.set_component", 3)
+			var target_e := expr(e.args[0])
+			if e.args[1].k != "name" or not lower._classes.has(e.args[1].id):
+				err(e.args[1], "PGD0022", "`Visibility.set_component`'s second argument must be a simulated class name (for example `Visibility.set_component(self, SecretVault, Audience.only(owner_id))`).")
+				return ["", ""]
+			var cls: String = e.args[1].id
+			var val := expr(e.args[2])
+			if target_e[0] == "" or val[0] == "":
+				return ["", ""]
+			if val[1] != "Audience" and val[1] != "VisibilityGroup":
+				err(e.args[2], "PGD0022", "`Visibility.set_component`'s third argument must be an `Audience` or `VisibilityGroup`, not `%s`." % val[1])
+				return ["", ""]
+			needs.world = 2
+			var suffix := "Aud" if val[1] == "Audience" else "Grp"
+			var hname := "VisSetComp_%s_%s" % [cls, suffix]
+			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e, %s val)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Set<%s>(val); }\n        }\n        else\n        {\n            mut Visibility v = default;\n            v.Set<%s>(val);\n            e.Add(v);\n        }\n    }" % [hname, val[1], cls, cls]
+			return ["Godot.%s(world, %s, %s)" % [hname, target_e[0], val[0]], "void"]
+		"reset_component":
+			if e.args.size() != 2:
+				return _bad_arity(e, "Visibility.reset_component", 2)
+			var target_e := expr(e.args[0])
+			if e.args[1].k != "name" or not lower._classes.has(e.args[1].id):
+				err(e.args[1], "PGD0022", "`Visibility.reset_component`'s second argument must be a simulated class name (for example `Visibility.reset_component(self, SecretVault)`).")
+				return ["", ""]
+			var cls: String = e.args[1].id
+			if target_e[0] == "":
+				return ["", ""]
+			needs.world = 2
+			var hname := "VisResetComp_%s" % cls
+			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Reset<%s>(); }\n        }\n    }" % [hname, cls]
+			return ["Godot.%s(world, %s)" % [hname, target_e[0]], "void"]
+	err(e, "PGD0022", "`Visibility.%s(...)` isn't a method of Visibility (use `create_group`, `update_group`, `destroy_group`, `set_group`, `set_component`, or `reset_component`)." % name)
 	return ["", ""]
 
 
@@ -3594,6 +3948,8 @@ func _animator_method(e: Dictionary, a: String, name: String, sys_pid: String) -
 		"set_trigger":
 			if n != 1: return _bad_arity(e, "PurrAnimator.set_trigger", 1)
 			_mark_animator(sys_pid, true)
+			if e.args[0].get("k", "") == "str":
+				lower._animator_triggers[str(e.args[0].text)] = true
 			var p := _anim_param_expr(a, e.args[0])
 			return ["Animator.SetValue(%s, %s, 1.0)" % [a, p], "void"] if p != "" else ["", ""]
 		"reset_trigger":

@@ -42,8 +42,14 @@ namespace PurrNet.Simulation
     /// </summary>
     public partial class PurrAnimator : Node
     {
+        /// <summary>Optional path to the <see cref="Godot.AnimationTree"/> whose <see cref="Godot.AnimationNodeStateMachine"/> is baked into this animator. Leave empty to auto-discover a child or sibling <see cref="Godot.AnimationTree"/>.</summary>
+        [Export] public NodePath AnimationTree { get; set; }
         [Export] public bool applyRootMotion { get; set; }
         [Export] public float speed { get; set; } = 1f;
+        /// <summary>Optional parameter names treated as one-shot triggers (parameters passed to <see cref="SetTrigger(string)"/> are also promoted automatically).</summary>
+        [Export] public string[] Triggers { get; set; }
+        /// <summary>Optional parameter names mapped to BlendSpace1D/BlendSpace2D blend positions (e.g. "State=param" or "State=paramX,paramY").</summary>
+        [Export] public string[] BlendParameters { get; set; }
         public bool isInitialized => true;
         public int layerCount => 0;
         public int parameterCount => 0;

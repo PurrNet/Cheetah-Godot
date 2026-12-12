@@ -45,6 +45,72 @@ func _process(_delta: float) -> void:                  # every frame
   `Simulated.local(signal, fn)` runs on this machine as it predicts the tick, and `Simulated.verified(signal, fn)` runs
   once the server confirmed it.
 
+## Smooth corrections on a model you place yourself
+
+The simulation already smooths prediction errors on the position and rotation of simulated transforms and physics
+bodies. If the engine places the model for you, there's nothing to add. Scale gets ordinary interpolation between ticks.
+
+For a model you place yourself, mark the **match fields** that hold its position and rotation. Suppose your
+simulation tracks the tip of a crane. Here's how to place a visual child called Hook at that tip every frame.
+
+```gdscript
+class_name Crane
+extends SimulatedIdentity
+
+var tip := Vector3.ZERO
+var turn := Quaternion.IDENTITY
+
+func _ready() -> void:
+	Simulated.position(tip)
+	Simulated.rotation(turn)
+
+func _process(_delta: float) -> void:
+	var hook := $Hook as Node3D
+	hook.position = tip
+	hook.quaternion = turn
+```
+
+Use a floating-point number or vector for position, and a quaternion or an angle in radians for rotation.
+Rotations take the shorter arc. A field's name alone has no effect.
+
+When a prediction is wrong, the match corrects immediately. The next frame keeps the hook where you saw it
+and eases out the difference. Every 75 ms the remaining error halves. New motion still shows up as usual.
+Read the marked fields directly each frame. Adding another smoothing step would make the hook lag.
+Unmarked floating-point fields still blend between ticks but can jump on a correction.
+
+If you use sharding or a prediction range, a marked 2D or 3D position can also determine where the entity is.
+The first eligible position takes priority over the transform. Mark the entity's world position first if you
+also track a local offset like the crane tip.
+
+Put the markers at the top of `_ready()` in the script that declares the fields. Pass the field name directly.
+For a teleport, call `Simulated.snap(self)` (or `Simulated.snap(other)` / `Simulated.snap(field)`) in the match to clear the error and show the new pose immediately.
+
+## Reacting when a field changes
+
+To run code automatically whenever a simulated field changes — either in the match or on this machine when it hears the change — bind a field-change handler directly instead of polling the previous value yourself.
+
+```gdscript
+class_name Forge
+extends SimulatedIdentity
+
+var heat := 0.0
+var transitions := 0
+
+func _ready() -> void:
+	Simulated.changed(heat, _on_heat_changed)
+	Simulated.changed_verified("heat", _on_heat_verified)
+
+func _on_heat_changed(old_heat: float, new_heat: float) -> void:
+	if new_heat > old_heat:
+		transitions += 1
+
+func _on_heat_verified(old_heat: float, new_heat: float) -> void:
+	if new_heat >= 100.0 and old_heat < 100.0:
+		(get_node("OverheatSound") as AudioStreamPlayer3D).play()
+```
+
+A field-change handler accepts `()`, `(newValue)`, or `(oldValue, newValue)` matching the watched field's type (numbers, booleans, enums, vectors, rotations, colors, entities, or plain structs).
+
 ## A line left in the match
 
 In the match's code, a line that reaches Godot's nodes (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`) is refused at its line.

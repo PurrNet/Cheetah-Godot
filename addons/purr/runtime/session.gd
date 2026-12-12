@@ -2,7 +2,8 @@
 ##   Session.open()                            # opens this match on Purr's rooms (Session.room holds the code)
 ##   Session.open(7777)                        # also listens on UDP port 7777 (or Godot's UDP when godot_network is on)
 ##   Session.join(code)                        # joins a room by its code (or "<address>:<port>" on Godot's UDP)
-##   Session.connect_to("192.168.1.20", 7777)  # connects directly over UDP to a host or dedicated server
+##   Session.connect_to("192.168.1.20", 7777)   # connects over native UDP to a peer host (godot_network = false)
+##   Session.connect_to("192.168.1.20/0", 7777) # creates a match on a dedicated server (join with Session.room)
 ##   Session.leave()                           # leaves the current match
 class_name Session
 extends Object

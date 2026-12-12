@@ -6,9 +6,6 @@ using Godot;
 
 namespace PurrNet.Simulation
 {
-    public struct Audience { }
-    public struct VisibilityGroup { }
-
     public static class Chunks
     {
         public struct Loading : IEvent { }
@@ -27,6 +24,12 @@ namespace PurrNet.Simulation
         }
 
         public static Vector3I ChunkAt(Vector3 position, float size) => throw new InvalidOperationException("Chunks.ChunkAt is simulated only.");
+
+        /// <summary>Scopes <paramref name="target"/>'s network visibility to <paramref name="chunk"/>'s audience.</summary>
+        public static void Attach(Node target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach is simulated only.");
+
+        /// <summary>Scopes <paramref name="target"/>'s network visibility to <paramref name="chunk"/>'s audience.</summary>
+        public static void Attach(Entity target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach is simulated only.");
     }
 
     public struct Chunk

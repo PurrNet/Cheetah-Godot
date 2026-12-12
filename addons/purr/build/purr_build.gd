@@ -171,6 +171,8 @@ func lower_project() -> PurrLower:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(cs_scene))
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
+	if not lower._baked_animators.is_empty():
+		PurrBuildAnimator.write_clips(lower._baked_animators.values(), SOURCE)
 	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
 	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
 	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines)):
@@ -182,6 +184,8 @@ func lower_project() -> PurrLower:
 		pkg_lines.append("box2d" if lower.flat else "box3d")
 	if lower.uses_geometry:
 		pkg_lines.append("geometry")
+	if lower.uses_navigation:
+		pkg_lines.append("navigation")
 	if lower.uses_chunks:
 		pkg_lines.append("chunks")
 	if lower.uses_behaviortrees:
@@ -442,6 +446,9 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 			var comps2 := _child_components(root, node, simulated)
 			if not comps2.is_empty():
 				d2["components"] = comps2
+			var anim2 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
+			if not anim2.is_empty():
+				d2["animator"] = anim2
 		return d2
 	if not (node is Node3D):
 		return {}
@@ -479,6 +486,9 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body}
 	if not comps.is_empty():
 		d["components"] = comps
+	var anim3 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
+	if not anim3.is_empty():
+		d["animator"] = anim3
 	return d
 
 
@@ -556,6 +566,34 @@ static func _joint(root: Node, j: Joint3D) -> Dictionary:
 			d[way] = axes
 	else:
 		d.kind = j.get_class()
+	var break_force := 0.0
+	var break_torque := 0.0
+	var fixed := false
+	if j.get("break_force") != null:
+		break_force = maxf(break_force, float(j.get("break_force")))
+	if j.get("break_torque") != null:
+		break_torque = maxf(break_torque, float(j.get("break_torque")))
+	if j.get("fixed") != null and bool(j.get("fixed")):
+		fixed = true
+	if j.has_meta("purr_break_force"):
+		break_force = maxf(break_force, float(j.get_meta("purr_break_force")))
+	if j.has_meta("purr_break_torque"):
+		break_torque = maxf(break_torque, float(j.get_meta("purr_break_torque")))
+	if j.has_meta("purr_fixed") and bool(j.get_meta("purr_fixed")):
+		fixed = true
+	for child in j.get_children():
+		if child.get("break_force") != null:
+			break_force = maxf(break_force, float(child.get("break_force")))
+		if child.get("break_torque") != null:
+			break_torque = maxf(break_torque, float(child.get("break_torque")))
+		if child.get("fixed") != null and bool(child.get("fixed")):
+			fixed = true
+	if fixed:
+		d.kind = "Weld"
+	if break_force > 0.0:
+		d["break_force"] = break_force
+	if break_torque > 0.0:
+		d["break_torque"] = break_torque
 	return {"path": str(root.get_path_to(j)), "class": "", "joint": d}
 
 
@@ -689,12 +727,15 @@ static func _load_line_map() -> Dictionary:
 # lowering wrote is said at the script line it came from.
 func _read(text: String, lower: PurrLower) -> void:
 	var re := RegEx.create_from_string("^(.+?):(\\d+):(\\d+): (error|warning|info): (.*)$")
+	var re_msvc := RegEx.create_from_string("^(.+?)\\((\\d+),(\\d+)\\): (error|warning|info): (.*)$")
 	var note := RegEx.create_from_string("^\\s+= note: (.*)$")
 	var file_map := _load_line_map() if lower == null else {}
 	var last := {}
 	for raw in text.split("\n"):
 		var line := raw.strip_edges(false, true)
 		var m := re.search(line)
+		if m == null:
+			m = re_msvc.search(line)
 		if m:
 			var file := m.get_string(1)
 			var at := int(m.get_string(2))
@@ -716,7 +757,10 @@ func _read(text: String, lower: PurrLower) -> void:
 				else:
 					d.file = SOURCE.path_join(GAME)
 					if lower != null:
-						d.notes.append("in what the build wrote for the main scene or the InputMap: build again after a change there, and if it stays, it's the addon's to fix")
+						if at == 2 or "hostMigration" in d.message or "settings" in d.message:
+							d.notes.append("in the project's Purr settings (Project Settings > Purr): update them and build again")
+						else:
+							d.notes.append("in what the build wrote for the main scene or the InputMap: build again after a change there, and if it stays, it's the addon's to fix")
 			diagnostics.append(d)
 			last = d
 			continue

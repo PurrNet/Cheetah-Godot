@@ -54,6 +54,54 @@ static var player_left: Signal:
 		return Signal(_World.hub(), &"player_left")
 
 
+## At the top of _ready(), mark a float or vector field to ease prediction corrections in views.
+static func position(_field: Variant) -> void:
+	pass
+
+
+## At the top of _ready(), mark a Quaternion or float angle in radians to turn along the shortest arc.
+static func rotation(_field: Variant) -> void:
+	pass
+
+
+## Cuts view interpolation and correction smoothing for an entity (or one non-smoothed field) on this tick.
+## Simulated code only: `Simulated.snap(self)`, `Simulated.snap(other)`, or `Simulated.snap(field)`.
+static func snap(_target: Variant) -> void:
+	push_error("Purr: Simulated.snap(...) is for simulated code, not this machine's code.")
+
+
+## Declares a simulated handler that runs whenever a simulated field changes value (written at the top of `_ready`).
+## Takes `()`, `(new_value)`, or `(old_value, new_value)`. No-op at runtime: the match runs it deterministically.
+static func changed(_field: Variant, _fn: Callable) -> _Order:
+	return _order
+
+
+## Connects a function on this machine to a simulated field's change as this machine predicts the tick.
+## Pass the field's name as a String: `Simulated.changed_local("heat", _on_heat_local)`.
+static func changed_local(field_name: String, fn: Callable) -> void:
+	_register_changed(field_name, fn, false)
+
+
+## Connects a function on this machine to a simulated field's change once the server has confirmed its tick.
+## Pass the field's name as a String: `Simulated.changed_verified("heat", _on_heat_verified)`.
+static func changed_verified(field_name: String, fn: Callable) -> void:
+	_register_changed(field_name, fn, true)
+
+
+static func _register_changed(field_name: String, fn: Callable, want_verified: bool) -> void:
+	var owner := fn.get_object()
+	if field_name == "" or owner == null or not fn.is_valid():
+		push_error("Purr: Simulated.changed_%s takes a field name string and a method: `Simulated.changed_%s(\"heat\", _on_heat)`." % [
+			"verified" if want_verified else "local", "verified" if want_verified else "local"])
+		return
+	var handlers: Array = owner.get_meta(&"_purr_changed") if owner.has_meta(&"_purr_changed") else []
+	for h in handlers:
+		if h.field == field_name and h.fn == fn and h.verified == want_verified:
+			return
+	handlers.append({"field": field_name, "fn": fn, "verified": want_verified})
+	owner.set_meta(&"_purr_changed", handlers)
+
+
 ## Declares a simulated handler for a match signal (written at the top of `_ready`).
 ## No-op at runtime: the compiled match runs the handler deterministically on every machine.
 static func on(_sig: Signal, _fn: Callable) -> _Order:

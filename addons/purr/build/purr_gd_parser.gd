@@ -165,7 +165,7 @@ func _error(t: Dictionary, code: String, message: String) -> void:
 # ---------------------------------------------------------------------------
 # Pass 1: `_ready`'s top registration statements
 
-const REG_KINDS := ["on", "local", "verified", "command"]
+const REG_KINDS := ["on", "local", "verified", "changed", "changed_local", "changed_verified", "command", "position", "rotation"]
 
 
 func _scan_ready(c: Dictionary) -> void:
@@ -266,8 +266,8 @@ func _parse_reg_stmt(c: Dictionary) -> void:
 					_bound_sim[cur.args[0].id] = true
 			else:
 				c.bindings.append(rec)
-				if cur.args.size() >= 2 and cur.args[1].k == "name":
-					if cur.callee.name == "on":
+				if cur.callee.name in ["on", "local", "verified", "changed", "changed_local", "changed_verified"] and cur.args.size() >= 2 and cur.args[1].k == "name":
+					if cur.callee.name in ["on", "changed"]:
 						_bound_sim[cur.args[1].id] = true
 					else:
 						_bound_local[cur.args[1].id] = true
@@ -813,7 +813,7 @@ func _unary() -> Dictionary:
 	if _is(_peek(), "-") or _is(_peek(), "+") or _is(_peek(), "~"):
 		var t: Dictionary = _next()
 		var e := _unary()
-		if e.k == "num" and t.text == "-":
+		if e.k == "num" and t.text == "-" and not e.text.begins_with("-"):
 			e.text = "-" + e.text
 			return e
 		return {"k": "unary", "op": t.text, "e": e, "line": t.line, "col": t.col}

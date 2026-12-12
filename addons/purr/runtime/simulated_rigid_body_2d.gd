@@ -36,5 +36,5 @@ func remove_ownership() -> void:
 
 func _enter_tree() -> void:
 	if not Engine.is_editor_hint():
-		freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
+		freeze_mode = RigidBody2D.FREEZE_MODE_STATIC
 		freeze = true

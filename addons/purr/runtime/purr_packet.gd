@@ -13,6 +13,7 @@ const COMPONENT := 1
 const SINGLETON := 2
 const COMPONENT_LOCAL := 3
 const SINGLETON_LOCAL := 4
+const STRINGS := 5
 const EVENTS := 6
 const EVENT := 40               # an EVENTS record's header
 const HEARD_PREDICTED := 1      # an event's flag: heard as this machine ran the tick
@@ -29,6 +30,7 @@ var _materialized := true
 var _entities: Array[Dictionary] = []
 var _singletons: Dictionary = {}
 var _events: Array[Dictionary] = []
+var _strings_at := -1
 ## [{birth, lineage, flags, prefab, parent, components: {name: {field: value}}}]
 var entities: Array[Dictionary]:
 	get:
@@ -142,6 +144,8 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 				p.singletons[name].merge(value, true)
 			else:
 				p.singletons[name] = value
+		elif kind == STRINGS:
+			p._strings_at = at
 		elif kind == EVENTS:
 			var r := body
 			for i in n:
@@ -160,6 +164,21 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 				r += record
 		at = _align8(body + size)
 	return p
+
+
+# STRINGS carries list payloads and UTF-8 bytes. The field stores a one-based entry handle.
+func _entry(bytes: PackedByteArray, handle: int) -> PackedByteArray:
+	if _strings_at < 0 or handle <= 0:
+		return PackedByteArray()
+	var count := bytes.decode_u32(_strings_at + 8)
+	var size := bytes.decode_u32(_strings_at + 16)
+	var body := _strings_at + SECTION
+	if handle > count or count * 8 > size or body + size > bytes.size():
+		return PackedByteArray()
+	var at := body + (handle - 1) * 8
+	var start := body + count * 8 + bytes.decode_u32(at)
+	var end := start + bytes.decode_u32(at + 4)
+	return bytes.slice(start, end) if end <= body + size else PackedByteArray()
 
 
 ## A section of local fields names the component or singleton they're of

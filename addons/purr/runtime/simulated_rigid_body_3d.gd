@@ -24,6 +24,8 @@ signal destroyed
 signal shown
 @warning_ignore("unused_signal")
 signal hidden
+@warning_ignore("unused_signal")
+signal joint_broke(other: Node3D, force: Vector3, torque: Vector3)
 
 
 func give_ownership(_player: int) -> void:
@@ -44,5 +46,5 @@ func _enter_tree() -> void:
 		axis_lock_angular_x = false
 		axis_lock_angular_y = false
 		axis_lock_angular_z = false
-		freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+		freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 		freeze = true

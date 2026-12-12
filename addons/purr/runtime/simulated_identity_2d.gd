@@ -27,11 +27,10 @@ signal early_spawned
 signal spawned
 @warning_ignore("unused_signal")
 signal destroyed
-## This machine has the entity to show, or no longer (`Simulated.local` / `Simulated.verified` on this machine)
+## This machine has the entity to show (`Simulated.local` / `Simulated.verified` on this machine)
 @warning_ignore("unused_signal")
 signal shown
-@warning_ignore("unused_signal")
-signal hidden
+# hidden is CanvasItem's own signal, which the runner emits as the 3D bases'
 
 
 ## Gives ownership of this simulated node to `player` (simulated code only).

@@ -243,7 +243,7 @@ var _scene_root: Node
 
 const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body",
 	"PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden",
-	"Box3D.Touched", "Box3D.Parted", "Box2D.Touched", "Box2D.Parted"]
+	"Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 
 
 func _find_nodes(folder: String) -> void:
@@ -268,7 +268,9 @@ func _find_nodes(folder: String) -> void:
 	_node_components.clear()
 	_views_meta.clear()
 	_views_script = null
-	_extra_events = data.get("events", [])
+	for ev in data.get("events", []):
+		if not _extra_events.has(ev):
+			_extra_events.append(ev)
 	for n in data.get("nodes", []):
 		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
 		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
@@ -278,6 +280,8 @@ func _find_nodes(folder: String) -> void:
 		elif node is RigidBody3D or node is RigidBody2D:
 			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
 			_freeze(node)
+		if node != null:
+			_stop_local_animators(node)
 		_nodes.append(node)
 		_classes.append(n["class"])
 		_parents.append(int(n.get("parent", -1)))
@@ -425,7 +429,7 @@ func _sync_view_want() -> void:
 	if schema != null:
 		for t in schema.types:
 			var tname: String = t.get("name", "")
-			if (tname.begins_with(VIEWS) or tname.begins_with("PurrShown_") or tname.begins_with("PurrShownVerified_")) and not wanted_seen.has(tname):
+			if (tname == "Animator.Animated" or tname.begins_with(VIEWS) or tname.begins_with("PurrShown_") or tname.begins_with("PurrShownVerified_") or tname.begins_with("Changed<")) and not wanted_seen.has(tname):
 				wanted_seen[tname] = true
 				wanted.append(tname)
 			else:
@@ -515,6 +519,8 @@ func _apply_step(step: Array) -> void:
 			if s >= 0 and s < _slot_node.size():
 				var was = _slot_node[s]   # untyped: a freed node can't be assigned to a Node
 				_slot_node[s] = null
+				_slot_skeleton.erase(s)
+				_slot_bone_map.erase(s)
 				var gone_comps = _slot_comp_nodes[s]
 				_slot_components[s] = null
 				_slot_comp_nodes[s] = null
@@ -877,15 +883,96 @@ func _apply_step(step: Array) -> void:
 	if events != null:
 		_raise_step(events as Array)
 	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
+	if step.size() > 21 and step[21] != null:
+		_apply_animator_poses(step[21])
+
 	for raw in _slot_node:
 		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchViews"):
 			raw.call(&"_PurrDispatchViews")
 
 
-# The RigidBody3Ds and RigidBody2Ds of a scene instantiated for the match: the match moves them, not Godot's physics
+var _slot_skeleton := {}   # slot -> Skeleton3D (or null when searched and absent)
+var _slot_bone_map := {}   # slot -> PackedInt32Array (controller bone i -> Skeleton3D bone idx)
+
+
+func _find_slot_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node as Skeleton3D
+	for child in node.get_children():
+		var found := _find_slot_skeleton(child)
+		if found != null:
+			return found
+	return null
+
+
+func _apply_animator_poses(poses: Array) -> void:
+	var i := 0
+	var n := poses.size()
+	while i + 2 < n:
+		var s := int(poses[i])
+		var bnames = poses[i + 1]
+		var floats: PackedFloat32Array = poses[i + 2]
+		i += 3
+		if s < 0 or s >= _slot_node.size():
+			continue
+		var raw = _slot_node[s]
+		if raw == null or not is_instance_valid(raw) or not (raw is Node):
+			continue
+		var skel: Skeleton3D = null
+		if _slot_skeleton.has(s):
+			var cached = _slot_skeleton[s]
+			if cached != null and is_instance_valid(cached):
+				skel = cached as Skeleton3D
+			elif cached == null:
+				continue
+		if skel == null:
+			skel = _find_slot_skeleton(raw as Node)
+			_slot_skeleton[s] = skel
+			_slot_bone_map.erase(s)
+		if skel == null:
+			continue
+		var bcount := floats.size() / 10
+		var bmap: PackedInt32Array = _slot_bone_map.get(s, PackedInt32Array())
+		if bmap.size() != bcount and bnames is Array:
+			bmap = PackedInt32Array()
+			bmap.resize(bcount)
+			for bi in bcount:
+				bmap[bi] = skel.find_bone(str(bnames[bi])) if bi < bnames.size() else -1
+			_slot_bone_map[s] = bmap
+		for bi in bcount:
+			var si := bmap[bi] if bi < bmap.size() else -1
+			if si < 0:
+				continue
+			var o := bi * 10
+			skel.set_bone_pose_position(si, Vector3(floats[o], floats[o + 1], floats[o + 2]))
+			skel.set_bone_pose_rotation(si, Quaternion(floats[o + 3], floats[o + 4], floats[o + 5], floats[o + 6]))
+			skel.set_bone_pose_scale(si, Vector3(floats[o + 7], floats[o + 8], floats[o + 9]))
+
+
+func _stop_local_animators(node: Node) -> void:
+	var has_purr_anim := false
+	for child in node.get_children():
+		if child is PurrAnimator:
+			has_purr_anim = true
+			break
+		var sc := child.get_script() as Script
+		if sc != null and (sc.resource_path.ends_with("/purr_animator.gd") or sc.resource_path.ends_with("/PurrAnimator.cs")):
+			has_purr_anim = true
+			break
+	if has_purr_anim:
+		for child in node.get_children():
+			if child is AnimationTree:
+				(child as AnimationTree).active = false
+			elif child is AnimationPlayer:
+				(child as AnimationPlayer).stop()
+
+
+# The RigidBody3Ds and RigidBody2Ds of a scene instantiated for the match: the match moves them, not Godot's physics.
+# Also stops any AnimationTree/AnimationPlayer paired with a PurrAnimator so local playback doesn't fight the match.
 func _freeze_bodies(node: Node) -> void:
 	if node is RigidBody3D or node is RigidBody2D:
 		_freeze(node)
+	_stop_local_animators(node)
 	for child in node.get_children():
 		_freeze_bodies(child)
 
@@ -893,7 +980,7 @@ func _freeze_bodies(node: Node) -> void:
 # A RigidBody3D or RigidBody2D the match moves
 func _freeze(body: Node) -> void:
 	if body is RigidBody2D:
-		(body as RigidBody2D).freeze_mode = RigidBody2D.FREEZE_MODE_KINEMATIC
+		(body as RigidBody2D).freeze_mode = RigidBody2D.FREEZE_MODE_STATIC
 		(body as RigidBody2D).freeze = true
 		return
 	var r := body as RigidBody3D
@@ -903,7 +990,7 @@ func _freeze(body: Node) -> void:
 	r.axis_lock_angular_x = false
 	r.axis_lock_angular_y = false
 	r.axis_lock_angular_z = false
-	r.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	r.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 	r.freeze = true
 
 
@@ -920,8 +1007,8 @@ static func _keep_scale(node: Node, entry: Dictionary) -> void:
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
 const VIEWS := "Godot.Views."
-const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box2D.Touched": "body_entered",
-	"Box2D.Parted": "body_exited"}
+const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box3D.JointBroke": "joint_broke",
+	"Box2D.Touched": "body_entered", "Box2D.Parted": "body_exited"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 
@@ -960,7 +1047,14 @@ func _raise_step(events: Array) -> void:
 				_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
 		if birth == 0 and lineage == 0:
-			if ename.begins_with(SIGNALS):
+			if ename.begins_with("Changed<") and ename.ends_with(">"):
+				var inner_g := ename.substr(8, ename.length() - 9)
+				var gdot := inner_g.rfind(".")
+				var gfield := inner_g.substr(gdot + 1) if gdot >= 0 else inner_g
+				for raw in _slot_node:
+					if raw != null and is_instance_valid(raw):
+						_dispatch_gd_changed(raw, gfield, fields, predicted, verified)
+			elif ename.begins_with(SIGNALS):
 				var world_sig: String = ename.substr(SIGNALS.length())
 				for bus in get_tree().root.get_children():
 					if bus is SimulatedEvents and bus.has_signal(world_sig):
@@ -978,6 +1072,12 @@ func _raise_step(events: Array) -> void:
 		var node: Node = heard
 		if node.has_method(&"_PurrDispatchEvent"):
 			node.call(&"_PurrDispatchEvent", ename, fields, predicted, verified)
+		if ename.begins_with("Changed<") and ename.ends_with(">"):
+			var inner_c := ename.substr(8, ename.length() - 9)
+			var cdot := inner_c.rfind(".")
+			var cfield := inner_c.substr(cdot + 1) if cdot >= 0 else inner_c
+			_dispatch_gd_changed(node, cfield, fields, predicted, verified)
+			continue
 		var sig := ""
 		var args := []
 		if ENTITY_SIGNALS.has(ename):
@@ -988,12 +1088,38 @@ func _raise_step(events: Array) -> void:
 		elif BODY_SIGNALS.has(ename):
 			sig = BODY_SIGNALS[ename]
 			var other := _node_of(fields.get("other", {}))
-			if other == null:
-				continue
-			args = [other]
+			if ename == "Box3D.JointBroke":
+				args = [other, _convert_val(fields.get("force", Vector3.ZERO)), _convert_val(fields.get("torque", Vector3.ZERO))]
+			else:
+				if other == null:
+					continue
+				args = [other]
 		if sig == "" or not node.has_signal(sig):
 			continue
 		_emit_heard(node, sig, args, predicted, verified)
+
+
+func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
+	if not node.has_meta(&"_purr_changed"):
+		return
+	var handlers: Array = node.get_meta(&"_purr_changed")
+	for h in handlers:
+		if h.field != field_name:
+			continue
+		if h.verified and not verified:
+			continue
+		if not h.verified and not predicted:
+			continue
+		var fn: Callable = h.fn
+		if not fn.is_valid():
+			continue
+		var argc := fn.get_argument_count()
+		if argc == 0:
+			fn.call()
+		elif argc == 1:
+			fn.call(_convert_val(fields.get("value")))
+		else:
+			fn.call(_convert_val(fields.get("old")), _convert_val(fields.get("value")))
 
 
 func _dispatch_csharp_global(ename: String, fields: Dictionary, predicted: bool, verified: bool) -> void:
@@ -1378,6 +1504,22 @@ func request(kind: Request, text := "", number := 0) -> bool:
 		push_error(simulation.last_error() if simulation else "Purr: the game isn't running")
 		return false
 	return true
+
+
+## Turns the deterministic desync self-check on or off at runtime.
+func set_desync_check(on: bool) -> void:
+	if simulation != null:
+		simulation.desync_check(on)
+
+
+## Packs the current match world and data layout into in-memory checkpoint bytes, or empty if unavailable.
+func save_checkpoint() -> PackedByteArray:
+	return simulation.save_checkpoint() if simulation != null else PackedByteArray()
+
+
+## Restores the match from in-memory checkpoint bytes (from `save_checkpoint()`), migrating state by name if the layout changed.
+func load_checkpoint(bytes: PackedByteArray) -> bool:
+	return simulation != null and not bytes.is_empty() and simulation.load_checkpoint(bytes)
 
 
 ## Keeps the worlds of the last `seconds` of ticks for time travel and recording (0 turns it off).

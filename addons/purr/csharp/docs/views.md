@@ -47,6 +47,70 @@ public partial class Knight : SimulatedIdentity
 - A class with a `View(...)` is `partial`: each lambda becomes a method of a part of the class made for you. Your IDE
   offers to add the word.
 
+## Smooth corrections on a model you place yourself
+
+The simulation already smooths prediction errors on the position and rotation of simulated transforms and physics
+bodies. If the engine places the model for you, there's nothing to add. Scale gets ordinary interpolation between ticks.
+
+For a model you place yourself, mark the **match fields** that hold its position and rotation. Suppose your
+simulation tracks the tip of a crane. Here's how to place a visual child called Hook at that tip every frame.
+
+```csharp
+public partial class Crane : SimulatedIdentity
+{
+    [Position] public Vector3 Tip;
+    [Rotation] public Quaternion Turn = Quaternion.Identity;
+    [Export] public Node3D Hook;
+
+    [View] void Show()
+    {
+        Hook.Position = Tip;
+        Hook.Quaternion = Turn;
+    }
+}
+```
+
+Use a floating-point number or vector for position, and a quaternion or an angle in radians for rotation.
+Rotations take the shorter arc. A field's name alone has no effect.
+
+When a prediction is wrong, the match corrects immediately. The next frame keeps the hook where you saw it
+and eases out the difference. Every 75 ms the remaining error halves. New motion still shows up as usual.
+Read the marked fields directly each frame. Adding another smoothing step would make the hook lag.
+Unmarked floating-point fields still blend between ticks but can jump on a correction.
+
+If you use sharding or a prediction range, a marked 2D or 3D position can also determine where the entity is.
+The first eligible position takes priority over the transform. Mark the entity's world position first if you
+also track a local offset like the crane tip.
+
+For a teleport, call `entity.Snap()` in the match to clear the error and show the new pose immediately.
+
+## Reacting when a field changes
+
+To run code automatically whenever a simulated field changes — either in the match or on this machine when it hears the change — bind a field-change handler directly instead of polling the previous value yourself.
+
+```csharp
+public partial class Forge : SimulatedIdentity
+{
+    public float Heat;
+    public int Transitions;
+    [Export] public AudioStreamPlayer3D OverheatSound;
+
+    [OnChanged(nameof(Heat))]
+    void OnHeatChanged(float oldHeat, float newHeat)
+    {
+        if (newHeat > oldHeat) Transitions++;
+    }
+
+    [OnChanged(nameof(Heat)), Local, Verified]
+    void OnHeatVerified(float oldHeat, float newHeat)
+    {
+        if (newHeat >= 100f && oldHeat < 100f) OverheatSound.Play();
+    }
+}
+```
+
+A field-change handler accepts `()`, `(newValue)`, or `(oldValue, newValue)` matching the watched field's type (numbers, booleans, enums, vectors, rotations, colors, entities, or plain structs).
+
 ## A line left in the match
 
 In the match's code, a line that reaches Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script) is refused at its line.
@@ -66,6 +130,26 @@ The error (PCS0548) says where it goes, with the wrap first among its fixes:
 What the lambda reads of the match is handed to it: numbers, bools, enums, vectors, rotations and colors, and an
 entity. A line inside the lambda that changes the match is an error; one that calls the match's code says to work its
 value out on the line before.
+
+## Native views and parallel `[Local]` loops (`[View, Native]`)
+
+A plain `[View]` method runs in C# on the main thread. Mark a static view `[View, Native]` to compile it into the native frame loop, where it reads the match and updates `[Local]` fields on threads with zero per-entity C# overhead:
+
+```csharp
+[View, Native]
+static void Fade(Query<FighterRow> fighters)
+{
+    foreach (ref var f in fighters.Parallel())
+        f.Fighter.Flash = Mathf.Max(0, f.Fighter.Flash - 0.1f);
+
+    Parallel.ForEach(fighters, (ref FighterRow f) =>
+    {
+        f.Fighter.Flash = Mathf.Max(0, f.Fighter.Flash - 0.1f);
+    });
+}
+```
+
+In `[Simulate]`, `Query<TRow>` rows are read-only — per-entity `[Simulate]` methods (or static methods taking `ref TComponent`) already run in parallel across entities automatically.
 
 ## What a view doesn't do
 

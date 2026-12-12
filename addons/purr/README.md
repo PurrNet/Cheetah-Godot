@@ -16,3 +16,9 @@ Write deterministic, server-authoritative, predicted, and rollback-capable multi
 1. Copy `addons/purr` into your project's `addons/purr` folder.
 2. Enable **Project Settings > Plugins > Purr**. The plugin registers the `Purr` autoload (`PurrRunner`), builds the simulation before Play, checks scripts on save, and adds the **Purr** bottom panel.
 3. Press **Play (F5)** — the match starts automatically as local host; use `Session.open()` / `Session.join(code)` (or `Purr.godot_network = true` for direct UDP) to play with other machines.
+
+## Returning players and level changes
+
+Keep inventory and the current level in simulated state. For a level change within one match, advance the level there and let each view rebuild its scenery from that value. Changing a local scene alone cannot advance the other peers.
+
+Treat a returning connection as a new claim on the saved inventory. Have the host verify the returning account before transferring control. A client-supplied seat number or display name alone lets someone else claim that inventory. The quick start does not provide account authentication.
