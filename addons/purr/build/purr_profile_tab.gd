@@ -25,7 +25,7 @@ func _init() -> void:
 	add_child(bar)
 	_record = CheckButton.new()
 	_record.text = "Record"
-	_record.tooltip_text = "Times each system and view of the match while the game plays. Off, nothing is timed."
+	_record.tooltip_text = "Times each system and view while the game plays. Nothing is timed when this is off."
 	_record.button_pressed = EditorInterface.get_editor_settings().get_setting(RECORD_SETTING) \
 		if EditorInterface.get_editor_settings().has_setting(RECORD_SETTING) else true
 	_record.toggled.connect(_recording)
@@ -114,16 +114,16 @@ func _show() -> void:
 	var ticks := int(last.ticks) - int(base.get("ticks", 0))
 	var systems := float(last.systems_ms) - float(base.get("systems_ms", 0.0))
 	var after := float(last.after_ms) - float(base.get("after_ms", 0.0))
-	_summary.text = "%d ticks: %.3f ms a tick, %.3f in its systems and %.3f after them (adds, removes, handlers, tasks). Systems that ran at once add up to more than the tick." % [
+	_summary.text = "%d ticks: %.3f ms a tick, with %.3f in systems and %.3f after them (adds, removes, handlers, tasks). Parallel systems can add up to more than the tick." % [
 		ticks, (systems + after) / max(ticks, 1), systems / max(ticks, 1), after / max(ticks, 1)]
 	var again := int(last.get("ticks_again", 0)) - int(base.get("ticks_again", 0))
 	if again > 0:   # a client's rollbacks: ticks run again after a correction, among the ticks above
 		var again_ms := float(last.get("again_ms", 0.0)) - float(base.get("again_ms", 0.0))
-		_summary.text += " %d of them ran again after a correction: %.3f ms, %.3f a tick." % [again, again_ms, again_ms / again]
+		_summary.text += " %d of them were rerun after a correction: %.3f ms total, %.3f a tick." % [again, again_ms, again_ms / again]
 	var root := _tree.create_item()
 	for part in ["systems", "views"]:
 		var head := _tree.create_item(root)
-		head.set_text(0, "Systems (a tick)" if part == "systems" else "Views (a frame)")
+		head.set_text(0, "Systems (per tick)" if part == "systems" else "Views (per frame)")
 		var rows := _rows(last.get(part, []), base.get(part, []), ticks)
 		var whole := 0.0
 		for r in rows:

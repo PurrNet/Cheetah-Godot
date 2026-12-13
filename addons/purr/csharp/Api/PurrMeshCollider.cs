@@ -8,8 +8,8 @@ namespace PurrNet.Simulation
 {
     public partial class PurrMeshCollider : Node3D, IComponent
     {
-        public void Set(Geometry.Mesh mesh) => throw new InvalidOperationException("PurrMeshCollider.Set is simulated only.");
-        public void Set(List<Vector3> vertices, List<int> indices) => throw new InvalidOperationException("PurrMeshCollider.Set is simulated only.");
-        public void Clear() => throw new InvalidOperationException("PurrMeshCollider.Clear is simulated only.");
+        public void Set(Geometry.Mesh mesh) => throw new InvalidOperationException("PurrMeshCollider.Set only works in simulated code.");
+        public void Set(List<Vector3> vertices, List<int> indices) => throw new InvalidOperationException("PurrMeshCollider.Set only works in simulated code.");
+        public void Clear() => throw new InvalidOperationException("PurrMeshCollider.Clear only works in simulated code.");
     }
 }

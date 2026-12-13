@@ -89,14 +89,14 @@ func publish_libraries(checked: bool) -> bool:
 ## `full`: build the game for the runner (before Play); otherwise only check it (as a script is saved). `release`: an
 ## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own.
 ## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
-## folder holds its .simulation); Godot games join it with Purr.request(CONNECT, "<address>/0", port)
+## folder holds its .simulation), for `system` ("linux" from any) or this one; Godot games join it with Purr.request(CONNECT, "<address>/0", port)
 ## (notes/godot/server.md)
-func prepare(full: bool, release := false, server := "") -> Dictionary:
+func prepare(full: bool, release := false, server := "", system := "") -> Dictionary:
 	if not begin(full) or not publish_libraries(check_libraries()):
 		return {"ok": false, "waiting": waiting}
 	if cs_build != null and not compile_csharp(PurrBuildCSharp.find_purr_cs(purr_path), release):
 		return {"ok": false}
-	return bake(full, release, server)
+	return bake(full, release, server, system)
 
 
 func begin(full: bool) -> bool:
@@ -120,7 +120,7 @@ func begin(full: bool) -> bool:
 			return false
 		purr_path = find_purr()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
-		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s (from a release of the PurrNet Framework, or a build of PurrFramework-Core), or put it on the PATH, or set the PURR environment variable." % [
+		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
 		return false
 	return true
@@ -134,7 +134,7 @@ func compile_csharp(exe: String, release := false) -> bool:
 	return false
 
 
-func bake(full: bool, release := false, server := "") -> Dictionary:
+func bake(full: bool, release := false, server := "", system := "") -> Dictionary:
 	var lower: PurrLower = null
 	if cs_build != null:
 		if not cs_build.bake(RELEASE_OUT if release else OUT, SOURCE):
@@ -149,6 +149,8 @@ func bake(full: bool, release := false, server := "") -> Dictionary:
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
 	if server != "":
 		args = ["build", src, "--server", "--embedded-clients", "-o", server]
+		if PurrTargets.flag(system) != "":
+			args.append(PurrTargets.flag(system))
 	args.append_array(shared.project_args())
 	if full and release:
 		args.append("--release")
@@ -168,20 +170,31 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	output = str(res.get("output", ""))
 	_read(output, lower)
 	if code == -1:
-		_general("Purr: couldn't start %s: check that it's purr, for this system, and that it runs." % purr_path)
+		_general("Purr: couldn't start %s. Check that it's a purr for this system." % purr_path)
 		return false
 	if code != 0 and _errors() == 0:
-		_general("Purr: purr %s ended with code %d and said:\n%s" % [args[0], code, output.strip_edges()])
-	ok = code == 0
+		_general("Purr: purr %s failed with code %d:\n%s" % [args[0], code, output.strip_edges()])
+	var authenticator := PurrAuthentication.named()
+	var why := PurrAuthentication.problem(authenticator) if authenticator != "" else ""
+	if why != "":
+		_general(why)
+	ok = code == 0 and why == ""
 	return ok
 
 
-func run(full: bool, release := false, server := "") -> bool:
-	var plan := prepare(full, release, server)
+func run(full: bool, release := false, server := "", system := "") -> bool:
+	var plan := prepare(full, release, server, system)
 	if not plan.get("ok", false):
 		return false
 	var res := invoke_purr(plan.purr_path, plan.args)
-	return finish(res, plan.lower, plan.args)
+	if not finish(res, plan.lower, plan.args):
+		return false
+	if server != "":
+		var auth := PurrServerAuth.new()
+		if not auth.publish(server, release, system, purr_path):
+			diagnostics.append_array(auth.problems)
+			ok = false
+	return ok
 
 
 ## Lowers every simulated script and the main scene into res://.godot/purr/src: the lowering, or null after saying
@@ -813,14 +826,14 @@ func _read(text: String, lower: PurrLower) -> void:
 					d.file = from.file
 					d.line = from.line
 					d.col = int(from.get("col", 1))
-					d.notes.append("in the Purr this line became (res://.godot/purr/src/game.purr:%d:%d)" % [at, col])
+					d.notes.append("in the generated Purr (res://.godot/purr/src/game.purr:%d:%d)" % [at, col])
 				else:
 					d.file = SOURCE.path_join(GAME)
 					if lower != null:
 						if at == 2 or "hostMigration" in d.message or "settings" in d.message:
-							d.notes.append("in the project's Purr settings (Project Settings > Purr): update them and build again")
+							d.notes.append("in Project Settings > Purr. Fix the setting and build again.")
 						else:
-							d.notes.append("in what the build wrote for the main scene or the InputMap: build again after a change there, and if it stays, it's the addon's to fix")
+							d.notes.append("in code generated from the main scene or the Input Map. Change them and build again. If it stays, report it as an addon bug.")
 			diagnostics.append(d)
 			last = d
 			continue

@@ -1,18 +1,18 @@
-## What simulated code and this machine's code ask of the match's nodes.
-##   Simulated.on(tick, _move)                            # simulated tick (chain .after(...) / .before(...))
-##   Simulated.on(damaged, _hurt)                         # simulated event handler
-##   Simulated.local(damaged, _flash)                     # this machine's handler (predicted)
-##   Simulated.verified(damaged, _score)                  # this machine's handler (once server-confirmed)
-##   Simulated.command(rename).with_ownership()           # simulated command (.with_sender() / .with_ownership())
-##   Simulated.send_command(arena.rename, [3])            # send a command from this machine's code
-##   Simulated.view(func(): ...)                          # run once on this machine after the tick
-##   Simulated.view_verified(func(): ...)                 # ...once the server confirmed the tick
+## Connects match code and this machine's code to simulated nodes.
+##   Simulated.on(tick, _move)                            # runs every tick (chain .after(...) / .before(...))
+##   Simulated.on(damaged, _hurt)                         # handles a signal in the match
+##   Simulated.local(damaged, _flash)                     # handles it on this machine, as predicted
+##   Simulated.verified(damaged, _score)                  # handles it on this machine, once the server confirms it
+##   Simulated.command(rename).with_ownership()           # declares a command (.with_sender() / .with_ownership())
+##   Simulated.send_command(arena.rename, [3])            # sends a command from this machine
+##   Simulated.view(func(): ...)                          # runs once on this machine after the tick
+##   Simulated.view_verified(func(): ...)                 # runs once the server confirms the tick
 ##   for enemy: Enemy in Simulated.find_all(Enemy):       # every node of a simulated class
 class_name Simulated
 extends Object
 
 
-## Chainable ordering builder returned by `Simulated.on(...)` at runtime (read at build time; no-op at runtime).
+## Orders a handler: the result of `Simulated.on(...)`.
 class _Order:
 	extends RefCounted
 
@@ -23,7 +23,7 @@ class _Order:
 		return self
 
 
-## Chainable command builder returned by `Simulated.command(...)` at runtime (read at build time; no-op at runtime).
+## Says who may send a command: the result of `Simulated.command(...)`.
 class _Command:
 	extends RefCounted
 
@@ -38,14 +38,13 @@ static var _order := _Order.new()
 static var _cmd := _Command.new()
 
 
-## The match's tick signal for static `SimulatedSystem` scripts: connect in `static func _ready()` with
+## The tick signal for `SimulatedSystem` scripts. Connect it in `static func _ready()` with
 ## `Simulated.on(Simulated.tick, fn)`.
 static var tick: Signal:
 	get:
 		return Signal(_World.hub(), &"tick")
-## A player joined the match, or left it: connect with `Simulated.on(Simulated.player_joined, _join)` in simulated
-## code, or `Simulated.local(Simulated.player_joined, _welcome)` / `Simulated.verified(Simulated.player_joined, _welcome)`
-## for this machine's code.
+## Emitted when a player joins or leaves. Connect them with `Simulated.on` in the match, or `Simulated.local` /
+## `Simulated.verified` on this machine, e.g. `Simulated.on(Simulated.player_joined, _join)`.
 static var player_joined: Signal:
 	get:
 		return Signal(_World.hub(), &"player_joined")
@@ -54,36 +53,36 @@ static var player_left: Signal:
 		return Signal(_World.hub(), &"player_left")
 
 
-## At the top of _ready(), mark a float or vector field to ease prediction corrections in views.
+## Smooths prediction corrections of a float or vector field in views. Call it at the top of `_ready()`.
 static func position(_field: Variant) -> void:
 	pass
 
 
-## At the top of _ready(), mark a Quaternion or float angle in radians to turn along the shortest arc.
+## Smooths corrections of a Quaternion or an angle in radians along the shortest turn. Call it at the top of `_ready()`.
 static func rotation(_field: Variant) -> void:
 	pass
 
 
-## Cuts view interpolation and correction smoothing for an entity (or one non-smoothed field) on this tick.
-## Simulated code only: `Simulated.snap(self)`, `Simulated.snap(other)`, or `Simulated.snap(field)`.
+## Skips smoothing for an entity or a field on this tick, for example after a teleport. Simulated code only:
+## `Simulated.snap(self)`, `Simulated.snap(other)` or `Simulated.snap(field)`.
 static func snap(_target: Variant) -> void:
-	push_error("Purr: Simulated.snap(...) is for simulated code, not this machine's code.")
+	push_error("Purr: Simulated.snap only works in simulated code.")
 
 
-## Declares a simulated handler that runs whenever a simulated field changes value (written at the top of `_ready`).
-## Takes `()`, `(new_value)`, or `(old_value, new_value)`. No-op at runtime: the match runs it deterministically.
+## Runs a function in the match when a simulated field changes. Call it at the top of `_ready()`.
+## The function takes `()`, `(new_value)` or `(old_value, new_value)`.
 static func changed(_field: Variant, _fn: Callable) -> _Order:
 	return _order
 
 
-## Connects a function on this machine to a simulated field's change as this machine predicts the tick.
-## Pass the field's name as a String: `Simulated.changed_local("heat", _on_heat_local)`.
+## Runs a function on this machine when a simulated field changes, as predicted.
+## Pass the field's name: `Simulated.changed_local("heat", _on_heat_local)`.
 static func changed_local(field_name: String, fn: Callable) -> void:
 	_register_changed(field_name, fn, false)
 
 
-## Connects a function on this machine to a simulated field's change once the server has confirmed its tick.
-## Pass the field's name as a String: `Simulated.changed_verified("heat", _on_heat_verified)`.
+## Runs a function on this machine when a simulated field changes, once the server confirms it.
+## Pass the field's name: `Simulated.changed_verified("heat", _on_heat_verified)`.
 static func changed_verified(field_name: String, fn: Callable) -> void:
 	_register_changed(field_name, fn, true)
 
@@ -91,7 +90,7 @@ static func changed_verified(field_name: String, fn: Callable) -> void:
 static func _register_changed(field_name: String, fn: Callable, want_verified: bool) -> void:
 	var owner := fn.get_object()
 	if field_name == "" or owner == null or not fn.is_valid():
-		push_error("Purr: Simulated.changed_%s takes a field name string and a method: `Simulated.changed_%s(\"heat\", _on_heat)`." % [
+		push_error("Purr: Simulated.changed_%s needs a field name and a function: `Simulated.changed_%s(\"heat\", _on_heat)`." % [
 			"verified" if want_verified else "local", "verified" if want_verified else "local"])
 		return
 	var handlers: Array = owner.get_meta(&"_purr_changed") if owner.has_meta(&"_purr_changed") else []
@@ -102,74 +101,73 @@ static func _register_changed(field_name: String, fn: Callable, want_verified: b
 	owner.set_meta(&"_purr_changed", handlers)
 
 
-## Declares a simulated handler for a match signal (written at the top of `_ready`).
-## No-op at runtime: the compiled match runs the handler deterministically on every machine.
-## Static systems can select an instance signal with `func(p: Probe): return p.poked`.
+## Runs a function in the match when a signal is emitted. Call it at the top of `_ready()`.
+## Static systems select a node's signal with `func(p: Probe): return p.poked`.
 static func on(_sig: Variant, _fn: Callable) -> _Order:
 	return _order
 
 
-## Connects a function on this machine to a match signal as this machine predicts the tick.
+## Runs a function on this machine when a match signal is emitted, as predicted.
 static func local(source: Variant, fn: Callable) -> void:
 	if source is Callable:
 		return # Static selectors are bound by the runner.
 	if not source is Signal:
-		push_error("Purr: Pass a signal to Simulated.local, e.g. `Simulated.local(damaged, _flash)`.")
+		push_error("Purr: pass a signal to Simulated.local, e.g. `Simulated.local(damaged, _flash)`.")
 		return
 	var sig: Signal = source
 	if sig.get_object() == null or sig.get_name() == &"":
-		push_error("Purr: Simulated.local takes a signal and a function: `Simulated.local(damaged, _flash)`.")
+		push_error("Purr: Simulated.local needs a signal and a function: `Simulated.local(damaged, _flash)`.")
 		return
 	if not sig.is_connected(fn):
 		sig.connect(fn)
 
 
-## Connects a function on this machine to a match signal once the server has confirmed its tick.
+## Runs a function on this machine when a match signal is emitted, once the server confirms it.
 static func verified(source: Variant, fn: Callable) -> void:
 	if source is Callable:
 		return # Static selectors are bound by the runner.
 	if not source is Signal:
-		push_error("Purr: Pass a signal to Simulated.verified, e.g. `Simulated.verified(damaged, _flash)`.")
+		push_error("Purr: pass a signal to Simulated.verified, e.g. `Simulated.verified(damaged, _flash)`.")
 		return
 	var sig: Signal = source
 	var owner := sig.get_object()
 	if owner == null or sig.get_name() == &"":
-		push_error("Purr: Simulated.verified takes a signal and a function: `Simulated.verified(damaged, _score)`.")
+		push_error("Purr: Simulated.verified needs a signal and a function: `Simulated.verified(damaged, _score)`.")
 		return
 	var copy := Signal(_World.verified_of(owner, sig.get_name()), sig.get_name())
 	if not copy.is_connected(fn):
 		copy.connect(fn)
 
 
-## Declares a simulated command (written at the top of `_ready`), chained with `.with_sender()` or `.with_ownership()`.
-## No-op at runtime: the compiled match runs the command when sent with `Simulated.send_command(node.fn, [args])`.
+## Declares a command. Call it at the top of `_ready()` and add `.with_sender()` or `.with_ownership()`.
+## Send it with `Simulated.send_command(node.fn, [args])`.
 static func command(_fn: Callable) -> _Command:
 	return _cmd
 
 
-## Sends a simulated command on a node, with its payload values in order:
+## Sends a command to a node, with its values in order:
 ##   Simulated.send_command(arena.rename, [3])
 ##   Simulated.send_command(arena.restart)
 static func send_command(fn: Callable, values: Array = []) -> bool:
 	if not fn.is_valid() or not (fn.get_object() is Node):
-		push_error("Purr: Simulated.send_command takes a node's command method: `Simulated.send_command(arena.rename, [3])`.")
+		push_error("Purr: Simulated.send_command needs a node's command method: `Simulated.send_command(arena.rename, [3])`.")
 		return false
 	var tree := Engine.get_main_loop() as SceneTree
 	var runner := tree.root.get_node_or_null("Purr") if tree else null
 	if runner == null:
-		push_error("Purr: Simulated.send_command needs the Purr autoload (the plugin adds it): turn the Purr plugin on in Project Settings > Plugins.")
+		push_error("Purr: Simulated.send_command needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.")
 		return false
 	return runner.command(fn.get_object() as Node, fn.get_method(), values)
 
 
-## Runs a view lambda once on this machine after the tick (simulated code only).
+## Runs a lambda once on this machine after the tick. Simulated code only.
 static func view(_fn: Callable) -> void:
-	push_error("Purr: Simulated.view(func(): ...) is for simulated code, not this machine's code.")
+	push_error("Purr: Simulated.view only works in simulated code.")
 
 
-## Runs a view lambda once on this machine after the server confirms the tick (simulated code only).
+## Runs a lambda once on this machine after the server confirms the tick. Simulated code only.
 static func view_verified(_fn: Callable) -> void:
-	push_error("Purr: Simulated.view_verified(func(): ...) is for simulated code, not this machine's code.")
+	push_error("Purr: Simulated.view_verified only works in simulated code.")
 
 
 # What the runner emits events of the whole match on, and each object's verified copies of its signals
@@ -210,7 +208,7 @@ class _World:
 		return owner.get_meta(&"_purr_verified") if owner.has_meta(&"_purr_verified") else null
 
 
-## Every node of the match of a simulated class, as the runner shows them now
+## Every node of a simulated class in the match.
 static func find_all(type: Script) -> Array:
 	var out := []
 	var tree := Engine.get_main_loop() as SceneTree
@@ -235,17 +233,15 @@ static func _is_a(script: Script, type: Script) -> bool:
 	return false
 
 
-## Lag-compensated 3D physics space rewound to the owning player's validated view time (Box3D.Physics.Rewind).
-## Simulated code only: call in a simulated tick, handler, or helper (`var space := Simulated.rewind_3d()`).
-## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
+## The 3D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
+## `var space := Simulated.rewind_3d()`. Returns null when `purr/max_rewind` is 0 or that time isn't kept.
 static func rewind_3d() -> PhysicsDirectSpaceState3D:
-	push_error("Purr: Simulated.rewind_3d() is for simulated code, not this machine's code.")
+	push_error("Purr: Simulated.rewind_3d only works in simulated code.")
 	return null
 
 
-## Lag-compensated 2D physics space rewound to the owning player's validated view time (Box2D.Physics.Rewind).
-## Simulated code only: call in a simulated tick, handler, or helper (`var space := Simulated.rewind_2d()`).
-## Returns null when `purr/max_rewind` is 0 or the timestamp is unavailable.
+## The 2D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
+## `var space := Simulated.rewind_2d()`. Returns null when `purr/max_rewind` is 0 or that time isn't kept.
 static func rewind_2d() -> PhysicsDirectSpaceState2D:
-	push_error("Purr: Simulated.rewind_2d() is for simulated code, not this machine's code.")
+	push_error("Purr: Simulated.rewind_2d only works in simulated code.")
 	return null

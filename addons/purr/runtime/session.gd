@@ -1,42 +1,69 @@
-## Session control for this machine: opening, joining, connecting, leaving, kicking and banning.
-##   Session.open()                            # opens this match on Purr's rooms (Session.room holds the code)
-##   Session.open(7777)                        # also listens on UDP port 7777 (or Godot's UDP when godot_network is on)
-##   Session.join(code)                        # joins a room by its code (or "<address>:<port>" on Godot's UDP)
-##   Session.connect_to("192.168.1.20", 7777)   # connects over native UDP to a peer host (godot_network = false)
-##   Session.connect_to("192.168.1.20/0", 7777) # creates a match on a dedicated server (join with Session.room)
-##   Session.leave()                           # leaves the current match
+## Opens, joins and leaves matches on this machine, and kicks or bans players.
+##   Session.open()                             # opens this match, and Session.room holds its code
+##   Session.open(7777)                         # also listens on UDP port 7777
+##   Session.join(code)                         # joins a room by code, or "<address>:<port>" on Godot's UDP
+##   Session.connect_to("192.168.1.20", 7777)   # connects directly to a host (godot_network = false)
+##   Session.connect_to("192.168.1.20/0", 7777) # creates a match on a dedicated server
+##   Session.leave()                            # leaves the current match
 class_name Session
 extends Object
 
+## Why this machine is no longer in a match, as `disconnected` gives it
+## (purr_disconnect_reason, which C# has as DisconnectReason)
+enum Reason {
+	LEFT = 0,          ## This machine left
+	TIMED_OUT = 1,     ## The host stopped answering, or never did
+	WRONG_BUILD = 2,   ## The host runs another build of the game: the message says what differs
+	SERVER_LEFT = 3,   ## The host's machine left, which ended the match
+	FAILED = 4,        ## It couldn't start: no network, a port in use, a room nobody has
+	ENDED = 5,         ## The match ended
+	KICKED = 6,        ## The host sent this machine away
+	BANNED = 7,        ## ...and keeps it out for the rest of the match
+	FULL = 8,          ## No player's place is left
+	CLOSED = 9,        ## The host closed the match to new players
+	DENIED = 10,       ## Who this player is wasn't accepted (MatchAuthenticator)
+}
 
-## The room code (on Purr's rooms) or "<address>:<port>" (on Godot's UDP) for others to join, "" while not open.
+## Emitted when this machine leaves a match, is removed from it, or can't join it. `message` is "" if there is nothing to add.
+##   Session.disconnected.connect(func(reason: Session.Reason, message: String):
+##       if reason == Session.Reason.DENIED: login.show_error(message))
+static var disconnected: Signal:
+	get:
+		var runner := _runner()
+		if runner == null:
+			push_error("Purr: Session.disconnected needs the Purr autoload. Turn on the Purr plugin in Project Settings > Plugins.")
+			return Signal()
+		return runner.disconnected
+
+
+## What others join with: a room code, or "<address>:<port>" on Godot's UDP. "" while the match isn't open.
 static var room: String:
 	get:
 		var runner := _runner()
 		return str(runner.status.get("room", "")) if runner else ""
 
 
-## Starts a match on this machine (leaves any match it is in first).
+## Starts a match on this machine, leaving any current one.
 static func start() -> bool:
 	return _ask(PurrRunner.Request.START)
 
 
-## Lets others join the match this machine runs. With `port > 0`, also listens on that UDP port.
+## Lets others join this match. With `port > 0`, also listens on that UDP port.
 static func open(port: int = 0) -> bool:
 	return _ask(PurrRunner.Request.OPEN, "", port)
 
 
-## Stops new players from joining the match this machine runs; players already in stay.
+## Stops new players from joining. Players already in the match stay.
 static func close() -> bool:
 	return _ask(PurrRunner.Request.CLOSE)
 
 
-## Joins the match in the room with `code` (its host's `Session.room`). Leaves any match it is in first.
+## Joins the room with `code` (the host's `Session.room`), leaving any current match.
 static func join(code: String) -> bool:
 	return _ask(PurrRunner.Request.JOIN, code)
 
 
-## Connects directly to the match at `address` (such as "192.168.1.20" or "127.0.0.1/0") on `port`.
+## Connects directly to a match at `address` and `port`. Add "/0" to the address to create one on a dedicated server.
 static func connect_to(address: String, port: int = 7777) -> bool:
 	return _ask(PurrRunner.Request.CONNECT, address, port)
 
@@ -46,51 +73,51 @@ static func leave() -> bool:
 	return _ask(PurrRunner.Request.LEAVE)
 
 
-## Ends the match this machine runs for every player.
+## Ends the match for every player. Only the host can.
 static func end() -> bool:
 	return _ask(PurrRunner.Request.END)
 
 
-## Sends a player on another machine out of the match this machine runs.
+## Removes a player from the match this machine hosts.
 static func kick(player: int, message: String = "") -> bool:
 	return _ask(PurrRunner.Request.KICK, message, player)
 
 
-## Sends every player on another machine out of the match this machine runs.
+## Removes every player on another machine from the match this machine hosts.
 static func kick_all(message: String = "") -> bool:
 	return _ask(PurrRunner.Request.KICK_ALL, message)
 
 
-## Kicks a player and keeps them out for the rest of this match.
+## Removes a player and keeps them out for the rest of the match.
 static func ban(player: int, message: String = "") -> bool:
 	return _ask(PurrRunner.Request.BAN, message, player)
 
 
-## Lifts a ban so the player may join again while the match is open.
+## Lets a banned player join again.
 static func unban(player: int) -> bool:
 	return _ask(PurrRunner.Request.UNBAN, "", player)
 
 
-## Keeps the last `seconds` of ticks for time travel and recording (0 disables).
+## Keeps the last `seconds` of ticks for time travel and recording. 0 turns it off.
 static func set_time_travel(seconds: float) -> void:
 	var runner := _runner()
 	if runner:
 		runner.set_time_travel(seconds)
 
 
-## Pauses the match (or recording) to inspect or scrub kept ticks.
+## Pauses the match or recording, to look at earlier ticks.
 static func pause() -> bool:
 	var runner := _runner()
 	return runner.pause() if runner else false
 
 
-## Resumes the match from its latest tick (or resumes recording playback).
+## Resumes the match from its latest tick, or the recording.
 static func resume() -> bool:
 	var runner := _runner()
 	return runner.resume() if runner else false
 
 
-## While paused, steps one tick forward.
+## While paused, moves one tick forward.
 static func step() -> bool:
 	var runner := _runner()
 	return runner.step() if runner else false
@@ -102,19 +129,19 @@ static func show_tick(tick: int) -> bool:
 	return runner.show_tick(tick) if runner else false
 
 
-## While paused on an earlier tick, rewinds the match to that tick and continues from there.
+## While paused on an earlier tick, continues the match from there.
 static func continue_from_here() -> bool:
 	var runner := _runner()
 	return runner.continue_from_here() if runner else false
 
 
-## Returns the current `.purrrec` recording bytes (empty if time travel is off).
+## Returns the current recording (`.purrrec`), or nothing if time travel is off.
 static func recording() -> PackedByteArray:
 	var runner := _runner()
 	return runner.recording() if runner else PackedByteArray()
 
 
-## Saves the current `.purrrec` recording to `path`.
+## Saves the current recording (`.purrrec`) to `path`.
 static func save_recording(path: String) -> bool:
 	var runner := _runner()
 	return runner.save_recording(path) if runner else false
@@ -126,20 +153,20 @@ static func replay(bytes: PackedByteArray) -> bool:
 	return runner.replay(bytes) if runner else false
 
 
-## Ends replay mode and returns to the match.
+## Stops the replay and returns to the match.
 static func end_replay() -> void:
 	var runner := _runner()
 	if runner:
 		runner.end_replay()
 
 
-## Returns the current time-travel status dictionary (`first`, `kept`, `last`, `shown`, `hash`, `paused`, ...).
+## The time travel state: `first`, `kept`, `last`, `shown`, `hash`, `paused` and more.
 static func travel() -> Dictionary:
 	var runner := _runner()
 	return runner.travel() if runner else {}
 
 
-## Returns the full unblended inspect snapshot packet of the currently shown tick.
+## The full state at the shown tick.
 static func inspect_packet() -> PackedByteArray:
 	var runner := _runner()
 	return runner.inspect_packet() if runner else PackedByteArray()
@@ -153,6 +180,6 @@ static func _runner() -> PurrRunner:
 static func _ask(kind: PurrRunner.Request, text := "", number := 0) -> bool:
 	var runner := _runner()
 	if runner == null:
-		push_error("Purr: Session needs the Purr autoload (the plugin adds it): turn the Purr plugin on in Project Settings > Plugins.")
+		push_error("Purr: Session needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.")
 		return false
 	return runner.request(kind, text, number)

@@ -34,7 +34,7 @@ namespace PurrNet.Simulation
 
         public static implicit operator BehaviorTree<T>(BehaviorNode<T> root) => default;
 
-        public BehaviorStatus Run(T agent) => throw new InvalidOperationException("BehaviorTree.Run is simulated only.");
-        public void Reset(T agent) => throw new InvalidOperationException("BehaviorTree.Reset is simulated only.");
+        public BehaviorStatus Run(T agent) => throw new InvalidOperationException("BehaviorTree.Run only works in simulated code.");
+        public void Reset(T agent) => throw new InvalidOperationException("BehaviorTree.Reset only works in simulated code.");
     }
 }

@@ -42,7 +42,7 @@ static func keep(key: String) -> String:
 	file.set_value("account", "api_key", key)
 	var error := file.save(key_file())
 	if error != OK:
-		return "The sign-in couldn't be saved to %s (error %d): check that folder can be written" % [key_file(), error]
+		return "Couldn't save the sign-in to %s (error %d). Check that the folder can be written." % [key_file(), error]
 	return ""
 
 
@@ -70,7 +70,7 @@ func sign_in(open := true) -> String:
 	var error := _server.listen(0, "127.0.0.1")
 	if error != OK:
 		_server = null
-		problem = "The sign-in couldn't listen on 127.0.0.1 (error %d): try again, or use Paste API Key" % error
+		problem = "Couldn't listen on 127.0.0.1 for the sign-in (error %d). Try again or use Paste API Key." % error
 		changed.emit()
 		return ""
 	_until = Time.get_ticks_msec() + int(wait * 1000)
@@ -108,7 +108,7 @@ func _process(_delta: float) -> void:
 		return
 	if Time.get_ticks_msec() > _until:
 		cancel()
-		problem = "The sign-in waited %d s for the browser and stopped: press Sign In again, or use Paste API Key" % int(wait)
+		problem = "The browser didn't finish the sign-in within %d seconds. Press Sign In again or use Paste API Key." % int(wait)
 		changed.emit()
 		return
 	while _server.is_connection_available():

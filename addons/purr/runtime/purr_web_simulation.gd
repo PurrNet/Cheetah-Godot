@@ -5,7 +5,7 @@
 class_name PurrWebSimulation
 extends Object
 
-const EMBED_ABI := 53
+const EMBED_ABI := 55
 const INPUT_BYTES := 724 # sizeof(purr_embed_input): 212 + 16 * 32
 const TEXT_MAX := 32
 
@@ -140,7 +140,8 @@ const _JS_BRIDGE := """
 				open: u8[at + 57] !== 0,
 				room: cstr(u8, at + 60, 64),
 				message: cstr(u8, at + 124, 256),
-				quit: u8[at + 380] !== 0
+				quit: u8[at + 380] !== 0,
+				disconnects: dv.getUint32(at + 384, true)
 			});
 		},
 		request: function (kind, text, number) {
@@ -165,6 +166,39 @@ const _JS_BRIDGE := """
 			var ptr = bytes.length ? copyIn(x, bytes) : 0;
 			x.purr_page_view_want(ptr, ptr ? typesCount : 0, 0);
 			return true;
+		},
+		authenticates: function (on) {
+			var x = prog();
+			if (!x) return false;
+			x.purr_page_authenticates(on ? 1 : 0);
+			return true;
+		},
+		proofWanted: function () {
+			var x = prog();
+			return !!(x && x.purr_page_proof_wanted());
+		},
+		prove: function (b64) {
+			var x = prog();
+			if (!x) return;
+			var bytes = fromB64(b64);
+			x.purr_page_prove(copyIn(x, bytes), bytes.length);
+		},
+		proveFailed: function (message) {
+			var x = prog();
+			if (x) x.purr_page_prove_failed(copyStr(x, message));
+		},
+		checkNext: function () {
+			var x = prog();
+			var id = x ? x.purr_page_check_next() : 0;
+			return id ? id + ' ' + toB64(x.purr_page_check_proof(), x.purr_page_check_size()) : '';
+		},
+		checkAnswer: function (id, account, message) {
+			var x = prog();
+			if (!x) return false;
+			// An account, or a message and no account: one of the two goes through the buffer
+			if (!account) return x.purr_page_check_answer(id, 0, 0, copyStr(x, message)) !== 0;
+			var bytes = enc.encode(account);
+			return x.purr_page_check_answer(id, copyIn(x, bytes), bytes.length, 0) !== 0;
 		},
 		background: function (hidden) {
 			var x = prog();
@@ -249,6 +283,8 @@ var _watched_names := PackedStringArray()
 var _wanted_names := PackedStringArray()
 var _want_all := true
 var _want_dirty := false
+var _authenticates := false   # The program is asked to once it's there
+var _authenticates_dirty := false
 
 # Live entity slot table for GDScript view_step diffing on web
 var _slots := {}          # "birth:lineage" -> int slot
@@ -270,7 +306,7 @@ func _ensure_bridge() -> bool:
 	if _bridge_ready:
 		return true
 	if not OS.has_feature("web"):
-		_error = "Purr: PurrWebSimulation only runs in a Web export (OS.has_feature(\"web\"))."
+		_error = "Purr: PurrWebSimulation only works in a web export."
 		return false
 	JavaScriptBridge.eval(_JS_BRIDGE, true)
 	_bridge_ready = true
@@ -279,7 +315,7 @@ func _ensure_bridge() -> bool:
 
 func open(build_folder: String, arguments: PackedStringArray, _tick_rate: int, project_key: String) -> bool:
 	if _running:
-		_error = "Purr: this PurrWebSimulation runs a game already: close() it first."
+		_error = "Purr: this PurrWebSimulation is already running a game. Call close() first."
 		return false
 	if not _ensure_bridge():
 		return false
@@ -354,6 +390,8 @@ func frame(seconds: float, width: float, height: float) -> float:
 		return 0.0
 	if _want_dirty:
 		_push_view_want()
+	if _authenticates_dirty and bool(JavaScriptBridge.eval("window.__purrGodot.authenticates(%s)" % ("true" if _authenticates else "false"), true)):
+		_authenticates_dirty = false
 	var b64 := Marshalls.raw_to_base64(_input)
 	var js := "window.__purrGodot.frame(%s, %s, %s, %s)" % [JSON.stringify(b64), str(seconds), str(width), str(height)]
 	JavaScriptBridge.eval(js, true)
@@ -416,6 +454,37 @@ func configure_view(wanted_names: PackedStringArray, watched_names: PackedString
 	return true
 
 
+func authenticates(on: bool) -> void:
+	_authenticates = on
+	_authenticates_dirty = true
+
+
+func proof_wanted() -> bool:
+	return _running and _bridge_ready and _authenticates and bool(JavaScriptBridge.eval("window.__purrGodot.proofWanted()", true))
+
+
+func prove(proof: PackedByteArray) -> void:
+	JavaScriptBridge.eval("window.__purrGodot.prove(%s)" % JSON.stringify(Marshalls.raw_to_base64(proof)), true)
+
+
+func prove_failed(message: String) -> void:
+	JavaScriptBridge.eval("window.__purrGodot.proveFailed(%s)" % JSON.stringify(message), true)
+
+
+func check_next() -> Array:
+	if not _running or not _bridge_ready or not _authenticates:
+		return []
+	var said := str(JavaScriptBridge.eval("window.__purrGodot.checkNext()", true))
+	if said == "":
+		return []
+	var parts := said.split(" ")
+	return [int(parts[0]), Marshalls.base64_to_raw(parts[1])]
+
+
+func check_answer(id: int, account: String, message: String) -> bool:
+	return bool(JavaScriptBridge.eval("window.__purrGodot.checkAnswer(%d, %s, %s)" % [id, JSON.stringify(account), JSON.stringify(message)], true))
+
+
 func _push_view_want() -> void:
 	if _schema == null:
 		return
@@ -447,7 +516,7 @@ func _push_view_want() -> void:
 
 func view_step() -> Array:
 	var out: Array = []
-	out.resize(23)
+	out.resize(24)
 	if not _running:
 		out[0] = false
 		return out
@@ -456,6 +525,7 @@ func view_step() -> Array:
 	var st := status()
 	var me := int(st.get("player", 0))
 	var want_quit := bool(st.get("quit", false))
+	out[23] = int(st.get("disconnects", 0))
 	var raw := view()
 	if raw.is_empty() or _schema == null:
 		out[0] = true
@@ -699,18 +769,18 @@ func view_step() -> Array:
 
 func request(kind: int, text: String, number: int) -> bool:
 	if not _running or not _bridge_ready:
-		_error = "Purr: request() needs a running game: open() it first."
+		_error = "Purr: request() needs a running game. Call open() first."
 		return false
 	var js := "window.__purrGodot.request(%d, %s, %d)" % [kind, JSON.stringify(text), number]
 	var ok := bool(JavaScriptBridge.eval(js, true))
 	if not ok:
-		_error = "Purr: the game took no request of kind %d (text \"%s\", number %d)." % [kind, text, number]
+		_error = "Purr: the game refused request kind %d (text \"%s\", number %d)." % [kind, text, number]
 	return ok
 
 
 func command(type_id: int, birth: int, lineage: int, value: PackedByteArray) -> bool:
 	if not _running or not _bridge_ready:
-		_error = "Purr: command() needs a running game: open() it first."
+		_error = "Purr: command() needs a running game. Call open() first."
 		return false
 	var b_lo := birth & 0xFFFFFFFF
 	var b_hi := (birth >> 32) & 0xFFFFFFFF
@@ -728,7 +798,7 @@ func send_command(cmd_name: String, birth: int, lineage: int, values: Array) -> 
 	if _schema == null:
 		schema()
 	if _schema == null:
-		_error = "Purr: schema isn't ready yet, so command `%s` couldn't be sent." % cmd_name
+		_error = "Purr: can't send command `%s` yet. The game is still starting." % cmd_name
 		return false
 	var type_id := _schema.type_named(cmd_name)
 	if type_id < 0:

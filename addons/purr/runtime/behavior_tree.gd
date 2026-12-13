@@ -1,14 +1,12 @@
-## Deterministic AI behavior trees in simulated code (`packages/behaviortrees`).
+## Behavior trees for AI in simulated code.
 ##   static var tree: BehaviorTree = BehaviorTree.selector([
 ##       BehaviorTree.sequence([func(g): return g.see(), func(g): return g.attack()]),
 ##       func(g): return g.patrol(),
 ##   ])
 ##   func _step(_delta: float) -> void:
 ##       tree.run(self)
-## Note: `selector` and `sequence` are stateful — a leaf returning `BehaviorStatus.RUNNING`
-## resumes directly on the next tick without re-evaluating higher-priority siblings.
-## For per-tick priority trees (e.g. Stunned > Chase > Patrol), return `BehaviorStatus.SUCCESS`
-## from movement leaves or call `tree.reset(self)` on interrupts.
+## A leaf that returns `BehaviorStatus.RUNNING` resumes on the next tick, without checking earlier siblings again.
+## To check priorities every tick, return `BehaviorStatus.SUCCESS` from movement leaves or call `tree.reset(self)`.
 class_name BehaviorTree
 extends RefCounted
 
@@ -48,9 +46,9 @@ static func leaf(_fn: Callable) -> BehaviorTree:
 
 
 func run(_agent: Object = null) -> Status:
-	push_error("Purr: BehaviorTree.run is for simulated code, not this machine's code.")
+	push_error("Purr: BehaviorTree.run only works in simulated code.")
 	return Status.FAILURE
 
 
 func reset(_agent: Object = null) -> void:
-	push_error("Purr: BehaviorTree.reset is for simulated code, not this machine's code.")
+	push_error("Purr: BehaviorTree.reset only works in simulated code.")

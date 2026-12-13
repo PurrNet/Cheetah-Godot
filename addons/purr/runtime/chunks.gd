@@ -1,4 +1,4 @@
-## Endless worlds & player-scoped chunk streaming in simulated code (`packages/chunks`).
+## Endless worlds, streamed in chunks around each player.
 ##   Chunks.size = 16.0
 ##   Chunks.linger = 60
 ##   Chunks.set_viewer(self, owner_id, Vector3i(2, 1, 2))
@@ -51,12 +51,12 @@ static func chunk_at(pos: Vector3, chunk_size: float) -> Vector3i:
 
 
 static func set_viewer(_target: Node, _player: int, _radius: Vector3i = Vector3i(2, 1, 2), _dimension: int = 0) -> void:
-	push_error("Purr: Chunks.set_viewer is for simulated code, not this machine's code.")
+	push_error("Purr: Chunks.set_viewer only works in simulated code.")
 
 
 static func remove_viewer(_target: Node) -> void:
-	push_error("Purr: Chunks.remove_viewer is for simulated code, not this machine's code.")
+	push_error("Purr: Chunks.remove_viewer only works in simulated code.")
 
 
 static func attach(_target: Node, _chunk: Chunk) -> void:
-	push_error("Purr: Chunks.attach is for simulated code, not this machine's code.")
+	push_error("Purr: Chunks.attach only works in simulated code.")

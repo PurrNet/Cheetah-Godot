@@ -1,5 +1,5 @@
-## A set of players permitted to receive simulated state.
-## Used with [Visibility] to hide entities or components from players outside the audience.
+## A set of players who receive simulated state.
+## Use it with [Visibility] to hide entities or components from everyone else.
 class_name Audience
 extends RefCounted
 

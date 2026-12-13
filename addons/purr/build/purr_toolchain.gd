@@ -67,7 +67,7 @@ func configure(release: String, plugin_version: String) -> void:
 		return
 	var read = JSON.parse_string(release)
 	if typeof(read) != TYPE_DICTIONARY:
-		missing = "The addon's purr.json, which names the purr it is built with, can't be read: copy the addon again (addons/purr of PurrFramework-Godot at this version's tag), or set Editor Settings > Purr > Purr Path"
+		missing = "can't read the addon's purr.json. Install the addon again, or set Editor Settings > Purr > Purr Path."
 		return
 	var archives: Array = read.get("archives", [])
 	if archives.is_empty():
@@ -81,12 +81,12 @@ func configure(release: String, plugin_version: String) -> void:
 			if typeof(one) == TYPE_DICTIONARY and one.get("host", "") == "windows-x64":
 				archive = one
 	if archive.is_empty():
-		missing = "purr %s wasn't released for this system (%s), so the game isn't built: build purr from its repository and set Editor Settings > Purr > Purr Path to it, or the environment variable PURR" % [version, host]
+		missing = "purr %s has no release for this system (%s). Build purr from source and set Editor Settings > Purr > Purr Path to it." % [version, host]
 		return
 	var hash := str(archive.get("sha256", "")).strip_edges().to_lower()
 	var name := str(archive.get("name", ""))
 	if hash.length() != 64 or int(archive.get("bytes", 0)) <= 0 or name == "" or name.contains("/") or name.contains("\\"):
-		missing = "The addon's purr.json names an archive for %s with no size, no SHA-256 or no plain file name: copy the addon again, or set Editor Settings > Purr > Purr Path" % host
+		missing = "the addon's purr.json has an invalid archive for %s. Install the addon again, or set Editor Settings > Purr > Purr Path." % host
 		archive = {}
 		return
 	archive.sha256 = hash
@@ -151,7 +151,7 @@ func stop() -> void:
 
 ## What to do where the fetch can't be made to work: said after every failure
 func otherwise() -> String:
-	return "It is tried again when you press Play, or Project > Tools > Purr: Build. To do without it: download %s, unpack it as the folder %s, or set Editor Settings > Purr > Purr Path to another purr" % [url, folder]
+	return "Press Play to try again. Or download %s, unpack it as the folder %s, or set Editor Settings > Purr > Purr Path." % [url, folder]
 
 
 ## How far the fetch is, 0 to 1
@@ -192,13 +192,13 @@ func _run() -> void:
 	elif said == "":
 		phase = Phase.READY
 	else:
-		failure = "purr %s, which builds the game, wasn't fetched: %s. %s" % [version, said, otherwise()]
+		failure = "couldn't download purr %s, which builds the game: %s. %s" % [version, said, otherwise()]
 		phase = Phase.FAILED
 
 
 func _fetch() -> String:
 	if DirAccess.make_dir_recursive_absolute(folder.get_base_dir()) != OK:
-		return "%s couldn't be made" % folder.get_base_dir()
+		return "can't create %s" % folder.get_base_dir()
 	# An archive that isn't the one named is fetched once more from its start: what was kept of an earlier fetch may
 	# be of another file
 	for whole in 2:
@@ -211,13 +211,13 @@ func _fetch() -> String:
 		DirAccess.remove_absolute(_part)
 		got = 0
 		if whole == 1:
-			return "%s isn't the archive this version of the addon names: its SHA-256 is %s, and the addon names %s" % [url, hash, archive.sha256]
+			return "%s has the wrong SHA-256, %s instead of %s" % [url, hash, archive.sha256]
 	var unpacked := _unpack()
 	if unpacked != "" or _stop:
 		return unpacked
 	if not FileAccess.file_exists(_unpacked.path_join("bin").path_join(_executable())):
 		_remove(_unpacked)
-		return "%s has no bin/%s in it, so it isn't purr for this system" % [url, _executable()]
+		return "%s has no bin/%s, so it isn't purr for this system" % [url, _executable()]
 	var placed := _place()
 	if placed != "":
 		return placed
@@ -256,7 +256,7 @@ func _download() -> String:
 		else:
 			failed += 1
 			if failed >= ATTEMPTS:
-				return "%s (asked %d times)" % [said, ATTEMPTS]
+				return "%s (tried %d times)" % [said, ATTEMPTS]
 		var wait := mini(retry_ms << mini(failed, 3), 8 * retry_ms)
 		var waited := 0
 		while waited < wait and not _stop:
@@ -275,9 +275,9 @@ func _more(have: int) -> String:
 	var headers := {}
 	for hop in 9:
 		if hop == 8:
-			return "%s sends from place to place without end" % url
+			return "%s redirects too many times" % url
 		if not at.begins_with("https://") and (secure or not at.begins_with("http://")):
-			return "%s sends to %s, which isn't https" % [url, at]
+			return "%s redirects to %s, which isn't https" % [url, at]
 		var parts := _split(at)
 		var opened := _open(client, parts)
 		if opened != "":
@@ -288,19 +288,19 @@ func _more(have: int) -> String:
 			ask.append("Range: bytes=%d-" % have)
 		if client.request(HTTPClient.METHOD_GET, parts.path, ask) != OK:
 			_again = true
-			return "%s couldn't be asked" % url
+			return "can't send a request to %s" % url
 		var since := Time.get_ticks_msec()
 		while client.get_status() == HTTPClient.STATUS_REQUESTING:
 			if _stop:
 				return "stopped"
 			if Time.get_ticks_msec() - since > TIMEOUT_MS:
 				_again = true
-				return "%s didn't answer in %d seconds" % [url, TIMEOUT_MS / 1000]
+				return "%s didn't answer within %d seconds" % [url, TIMEOUT_MS / 1000]
 			client.poll()
 			OS.delay_msec(1)
 		if not client.has_response():
 			_again = true
-			return "%s couldn't be reached (%s)" % [url, _status(client.get_status())]
+			return "can't reach %s (%s)" % [url, _status(client.get_status())]
 		code = client.get_response_code()
 		headers = {}
 		var said := client.get_response_headers_as_dictionary()
@@ -311,29 +311,29 @@ func _more(have: int) -> String:
 		var to: String = str(headers.get("location", ""))
 		client.close()
 		if to == "":
-			return "%s sends elsewhere (%d) without saying where" % [url, code]
+			return "%s redirects (%d) without an address" % [url, code]
 		at = to if to.contains("://") else "%s://%s%s" % [parts.scheme, parts.authority, to if to.begins_with("/") else "/" + to]
 	if code == 416:
 		DirAccess.remove_absolute(_part)   # What is kept isn't a start of the file there
 		_again = true
-		return "%s has no byte %d" % [url, have]
+		return "%s can't be resumed from byte %d" % [url, have]
 	if code == 404:
-		return "%s isn't there (404): this version of the addon names a purr that wasn't released, or its release was removed" % url
+		return "%s isn't there (404), so that release may have been removed" % url
 	if code == 401 or code == 403:
-		return "%s was refused (%d)" % [url, code]
+		return "%s answered with HTTP %d" % [url, code]
 	if code == 408 or code == 429 or code >= 500:
 		_again = true
-		return "%s answered %d" % [url, code]
+		return "%s answered with HTTP %d" % [url, code]
 	if code != 200 and code != 206:
-		return "%s answered %d" % [url, code]
+		return "%s answered with HTTP %d" % [url, code]
 	# A server that sends the whole file again, whatever was asked, is taken from the start
 	var append := code == 206 and have > 0 and _starts(str(headers.get("content-range", "")), have)
 	if code == 206 and not append and have > 0:
 		_again = true
-		return "%s answered with another part of the file than asked" % url
+		return "%s sent the wrong part of the file" % url
 	var to_file := FileAccess.open(_part, FileAccess.READ_WRITE if append else FileAccess.WRITE)
 	if to_file == null:
-		return "%s couldn't be written (%s)" % [_part, error_string(FileAccess.get_open_error())]
+		return "can't write %s (%s)" % [_part, error_string(FileAccess.get_open_error())]
 	var written := 0
 	if append:
 		to_file.seek_end()
@@ -354,7 +354,7 @@ func _more(have: int) -> String:
 			continue
 		since = Time.get_ticks_msec()
 		if written + chunk.size() > archive.bytes:
-			return "%s is longer than the %d bytes this version of the addon names" % [url, archive.bytes]
+			return "%s is longer than the expected %d bytes" % [url, archive.bytes]
 		to_file.store_buffer(chunk)
 		written += chunk.size()
 		got = written
@@ -383,26 +383,26 @@ static func _split(address: String) -> Dictionary:
 func _open(client: HTTPClient, parts: Dictionary) -> String:
 	var tls: TLSOptions = TLSOptions.client() if parts.scheme == "https" else null
 	if client.connect_to_host(parts.host, parts.port, tls) != OK:
-		return "%s couldn't be reached" % url
+		return "can't reach %s" % url
 	var since := Time.get_ticks_msec()
 	while client.get_status() in [HTTPClient.STATUS_RESOLVING, HTTPClient.STATUS_CONNECTING]:
 		if _stop:
 			return "stopped"
 		if Time.get_ticks_msec() - since > TIMEOUT_MS:
-			return "%s couldn't be reached in %d seconds" % [url, TIMEOUT_MS / 1000]
+			return "can't reach %s within %d seconds" % [url, TIMEOUT_MS / 1000]
 		client.poll()
 		OS.delay_msec(1)
 	if client.get_status() != HTTPClient.STATUS_CONNECTED:
-		return "%s couldn't be reached (%s)" % [url, _status(client.get_status())]
+		return "can't reach %s (%s)" % [url, _status(client.get_status())]
 	return ""
 
 
 static func _status(status: int) -> String:
 	match status:
-		HTTPClient.STATUS_CANT_RESOLVE: return "its name isn't known"
-		HTTPClient.STATUS_CANT_CONNECT: return "it refused the connection"
-		HTTPClient.STATUS_TLS_HANDSHAKE_ERROR: return "its TLS handshake failed"
-		HTTPClient.STATUS_CONNECTION_ERROR: return "the connection failed"
+		HTTPClient.STATUS_CANT_RESOLVE: return "unknown host name"
+		HTTPClient.STATUS_CANT_CONNECT: return "connection refused"
+		HTTPClient.STATUS_TLS_HANDSHAKE_ERROR: return "TLS handshake failed"
+		HTTPClient.STATUS_CONNECTION_ERROR: return "connection failed"
 		_: return "status %d" % status
 
 
@@ -439,7 +439,7 @@ func _unpack() -> String:
 		if name.begins_with("/") or name.contains(":") or ".." in parts:
 			zip.close()
 			_remove(_unpacked)
-			return "%s has a file that goes outside its folder (%s)" % [url, name]
+			return "%s has a file that would land outside its folder (%s)" % [url, name]
 		var to := _unpacked.path_join(name)
 		if name.ends_with("/"):
 			DirAccess.make_dir_recursive_absolute(to)
@@ -448,7 +448,7 @@ func _unpack() -> String:
 		var out := FileAccess.open(to, FileAccess.WRITE)
 		if out == null:
 			zip.close()
-			return "%s couldn't be written (%s)" % [to, error_string(FileAccess.get_open_error())]
+			return "can't write %s (%s)" % [to, error_string(FileAccess.get_open_error())]
 		out.store_buffer(zip.read_file(name))
 		out.close()
 		# A program stays one: everything in bin
@@ -472,7 +472,7 @@ func _place() -> String:
 		if DirAccess.rename_absolute(_unpacked, folder) == OK:
 			return ""
 		OS.delay_msec(250)
-	return "it was fetched and unpacked, and %s couldn't be made %s" % [_unpacked, folder]
+	return "can't rename %s to %s" % [_unpacked, folder]
 
 
 static func _remove(path: String) -> void:

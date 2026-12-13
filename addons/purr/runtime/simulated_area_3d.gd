@@ -1,13 +1,13 @@
-## An Area3D the match simulates (Box3D's kinematic body with sensor shapes): connect `body_entered` and `body_exited`
-## in `_ready` with `Simulated.on(body_entered, _touched)` for deterministic touches across every machine.
+## An Area3D simulated in the match. Connect `body_entered` and `body_exited` in `_ready` with
+## `Simulated.on(body_entered, _touched)`.
 class_name SimulatedArea3D
 extends Area3D
 
 var entity: Dictionary = {}
 var alive := false
-## Whether this machine's player owns the entity
+## Whether this machine's player owns the entity.
 var is_owner := false
-## The player ID that owns the entity, or 0 if unowned
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
 @warning_ignore("unused_signal")
 signal tick(delta: float)

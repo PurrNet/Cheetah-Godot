@@ -74,13 +74,13 @@ func encode(t: Dictionary, values: Array, entity_of: Callable) -> Dictionary:
 		var names := []
 		for f in fields:
 			names.append("%s: %s" % [f.name, GODOT_TYPES.get(f.type, f.type)])
-		return {"error": "takes %d value%s (%s), and %d %s passed" % [fields.size(), "" if fields.size() == 1 else "s",
+		return {"error": "takes %d value%s (%s), but %d %s passed" % [fields.size(), "" if fields.size() == 1 else "s",
 			", ".join(names) if not names.is_empty() else "none", values.size(), "was" if values.size() == 1 else "were"]}
 	for i in fields.size():
 		var f: Dictionary = fields[i]
 		var why := _put(bytes, int(f.offset), f, values[i], entity_of)
 		if why != "":
-			return {"error": "`%s` %s, and was given %s (%s)" % [f.name, why, var_to_str(values[i]), type_string(typeof(values[i]))]}
+			return {"error": "`%s` %s, but got %s (%s)" % [f.name, why, var_to_str(values[i]), type_string(typeof(values[i]))]}
 	return {"bytes": bytes, "error": ""}
 
 
@@ -121,7 +121,7 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable
 				if tv != TYPE_INT:
 					return "is an int"
 				if v < -2147483648 or v > 2147483647:
-					return "is an int of 32 bits"
+					return "is a 32-bit int"
 				bytes.encode_s32(at, v)
 			elif dim == 2 and tv == TYPE_VECTOR2I:
 				bytes.encode_s32(at, v.x)
@@ -142,7 +142,7 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable
 			bytes.encode_double(at, float(v))
 		"byte":
 			if tv != TYPE_INT or v < 0 or v > 255:
-				return "is a byte, 0 to 255"
+				return "is a byte (0 to 255)"
 			bytes.encode_u8(at, v)
 		"bool":
 			if tv != TYPE_BOOL:
@@ -153,13 +153,13 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable
 			if tv == TYPE_OBJECT and v != null:
 				e = entity_of.call(v)
 				if e.is_empty():
-					return "is a node of the match, and this one has no entity (not simulated, or gone)"
+					return "is a node in the match, and this one isn't simulated or is gone"
 			elif v != null:
-				return "is a node of the match, or null"
+				return "is a node in the match or null"
 			bytes.encode_u64(at, e.get("birth", 0))
 			bytes.encode_u64(at + 8, e.get("lineage", 0))
 		_:
-			return "is a %s, which a command from Godot can't pass yet" % type
+			return "is a %s, which commands from Godot can't send" % type
 	return ""
 
 

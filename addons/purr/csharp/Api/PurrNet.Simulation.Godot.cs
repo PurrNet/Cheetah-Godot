@@ -20,7 +20,7 @@ namespace PurrNet.Simulation
     public interface IScene { }
     public interface IRow { }
 
-    /// <summary>Common interface implemented by every Godot simulated node base class.</summary>
+    /// <summary>Implemented by every simulated node base class.</summary>
     public interface ISimulatedNode : IComponent
     {
         Entity Entity { get; set; }
@@ -51,6 +51,8 @@ namespace PurrNet.Simulation
         public bool shards;
         public float reach;
         public bool debugViews;
+        /// <summary>Checks who can join, as a <see cref="MatchAuthenticator{T}"/>. Without it, anyone can join.</summary>
+        public Type authenticator;
     }
 
     public enum Prediction { Rollback = 0, Delay = 1 }
@@ -76,8 +78,8 @@ namespace PurrNet.Simulation
     public sealed class OnAttribute<T> : Attribute where T : struct, IEvent { }
 
     /// <summary>
-    /// Runs when the named simulated field changes value: takes (), (T newValue), or (T oldValue, T newValue).
-    /// Combine with <see cref="LocalAttribute"/> (and optionally <see cref="VerifiedAttribute"/>) to run on this machine.
+    /// Runs when a simulated field changes. The method takes (), (T newValue) or (T oldValue, T newValue).
+    /// Add <see cref="LocalAttribute"/> to run it on this machine, and <see cref="VerifiedAttribute"/> to wait for the server.
     /// </summary>
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class OnChangedAttribute : Attribute
@@ -208,6 +210,33 @@ namespace PurrNet.Simulation
         public PlayerID player;
     }
 
+    /// <summary>Why this machine is no longer in a match.</summary>
+    public enum DisconnectReason
+    {
+        /// <summary>This machine left.</summary>
+        Left = 0,
+        /// <summary>The host stopped answering, or never did.</summary>
+        TimedOut = 1,
+        /// <summary>The host runs another build of the game. The message says what differs.</summary>
+        WrongBuild = 2,
+        /// <summary>The host's machine left, which ended the match.</summary>
+        ServerLeft = 3,
+        /// <summary>The match couldn't start or be found, like when the port is in use or the room code is wrong.</summary>
+        Failed = 4,
+        /// <summary>The match ended.</summary>
+        Ended = 5,
+        /// <summary>The host kicked this player.</summary>
+        Kicked = 6,
+        /// <summary>The host banned this player until the match ends.</summary>
+        Banned = 7,
+        /// <summary>The match is full.</summary>
+        Full = 8,
+        /// <summary>The host closed the match to new players.</summary>
+        Closed = 9,
+        /// <summary>The game's MatchAuthenticator refused this player.</summary>
+        Denied = 10,
+    }
+
     // ---- Built-in Events ----
 
     public static partial class Events
@@ -219,6 +248,14 @@ namespace PurrNet.Simulation
         public struct Hidden : IEvent { }
         public struct PlayerJoined : IEvent { public PlayerID Player; }
         public struct PlayerLeft : IEvent { public PlayerID Player; }
+
+        /// <summary>This machine left a match, was removed from it, or couldn't join it. Only sent on this machine.</summary>
+        public struct Disconnected : IEvent
+        {
+            public DisconnectReason Reason;
+            /// <summary>Why, in words to show the player. "" if there is nothing to add.</summary>
+            public string Message;
+        }
 
         public struct Touched : IEvent
         {
@@ -284,33 +321,33 @@ namespace PurrNet.Simulation
         public static void Send<T>(T value) where T : struct, IEvent { }
         public static Found<T> FindAll<T>() => PurrGodotBridge.FindAll<T>();
 
-        /// <summary>The tick's length in seconds, scaled by <see cref="TimeScale"/> (and the fixed step's whole length on the fixed side).</summary>
+        /// <summary>The tick's length in seconds, scaled by <see cref="TimeScale"/>. In fixed-step code, the fixed step's full length.</summary>
         public static float DeltaTime => PurrGodotBridge.DeltaTime();
-        /// <summary>The length of a tick (and fixed step) in seconds, whatever <see cref="TimeScale"/> is.</summary>
+        /// <summary>The length of a tick and fixed step in seconds, without <see cref="TimeScale"/>.</summary>
         public static float FixedDeltaTime => PurrGodotBridge.FixedDeltaTime();
-        /// <summary>The match's time in seconds since it started, scaled by <see cref="TimeScale"/>.</summary>
+        /// <summary>Seconds since the match started, scaled by <see cref="TimeScale"/>.</summary>
         public static float Time => PurrGodotBridge.Time();
         /// <summary>The match's time at the last fixed step in seconds.</summary>
         public static float FixedTime => PurrGodotBridge.FixedTime();
-        /// <summary>The tick's unscaled length in seconds, in a match that sets <see cref="TimeScale"/>.</summary>
+        /// <summary>The tick's length in seconds, not scaled. Only in a match that sets <see cref="TimeScale"/>.</summary>
         public static float UnscaledDeltaTime => PurrGodotBridge.UnscaledDeltaTime();
-        /// <summary>The match's unscaled time in seconds since it started, in a match that sets <see cref="TimeScale"/>.</summary>
+        /// <summary>Seconds since the match started, not scaled. Only in a match that sets <see cref="TimeScale"/>.</summary>
         public static float UnscaledTime => PurrGodotBridge.UnscaledTime();
-        /// <summary>The match's own time scale: 0 pauses the match, 1 is its own speed, and a number between slows it.</summary>
+        /// <summary>The match's time scale: 0 pauses, 1 is full speed. Only simulated code can set it.</summary>
         public static float TimeScale
         {
             get => PurrGodotBridge.TimeScale();
-            set => throw new InvalidOperationException("Match.TimeScale can only be set in simulated code ([Simulate], [On<T>], or [Command]).");
+            set => throw new InvalidOperationException("Match.TimeScale can only be set in simulated code ([Simulate], [On<T>] or [Command]).");
         }
-        /// <summary>The tick the match is at, counting from 0: Purr's <c>Time.tick</c>.</summary>
+        /// <summary>The current tick number, counting from 0.</summary>
         public static int Tick => PurrGodotBridge.Tick();
-        /// <summary>The length of a tick in seconds: Purr's <c>Time.dt</c>.</summary>
+        /// <summary>The length of a tick in seconds.</summary>
         public static float Dt => PurrGodotBridge.Dt();
-        /// <summary>The seconds since the match started: Purr's <c>Time.t</c>.</summary>
+        /// <summary>Seconds since the match started.</summary>
         public static float T => PurrGodotBridge.T();
     }
 
-    /// <summary>Snapshot of the match's time-travel and replay state (<see cref="Session.Travel"/>).</summary>
+    /// <summary>The state of time travel and replay (<see cref="Session.Travel"/>).</summary>
     public struct TravelInfo
     {
         public int State;
@@ -352,6 +389,17 @@ namespace PurrNet.Simulation
         public static bool End() => PurrGodotBridge.SessionRequest(9);
         public static bool Ban(PlayerID player, string message = "") => PurrGodotBridge.SessionRequest(13, message, (int)player.Id);
         public static bool Unban(PlayerID player) => PurrGodotBridge.SessionRequest(14, "", (int)player.Id);
+
+        /// <summary>
+        /// Raised when this machine leaves a match, is removed from it, or can't join it. The message is "" if there is
+        /// nothing to add. Use it from plain code like a menu, and remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// <code>Session.Disconnected += (reason, message) =&gt; { if (reason == DisconnectReason.Denied) why.Text = message; };</code>
+        /// </summary>
+        public static event Action<DisconnectReason, string> Disconnected
+        {
+            add => PurrGodotBridge.HearDisconnects(value, true);
+            remove => PurrGodotBridge.HearDisconnects(value, false);
+        }
 
         public static void SetDesyncCheck(bool on) => PurrGodotBridge.SetDesyncCheck(on);
         public static byte[] SaveCheckpoint() => PurrGodotBridge.SaveCheckpoint();
@@ -498,10 +546,10 @@ namespace PurrNet.Simulation
 
     public static class Random
     {
-        public static float NextFloat() => throw new InvalidOperationException("PurrNet.Simulation.Random.NextFloat is simulated only; call it inside [Simulate], [On<T>], or [Command].");
-        public static int NextInt() => throw new InvalidOperationException("PurrNet.Simulation.Random.NextInt is simulated only; call it inside [Simulate], [On<T>], or [Command].");
-        public static int Range(int min, int max) => throw new InvalidOperationException("PurrNet.Simulation.Random.Range is simulated only; call it inside [Simulate], [On<T>], or [Command].");
-        public static float Range(float min, float max) => throw new InvalidOperationException("PurrNet.Simulation.Random.Range is simulated only; call it inside [Simulate], [On<T>], or [Command].");
+        public static float NextFloat() => throw new InvalidOperationException("Random.NextFloat only works in simulated code ([Simulate], [On<T>] or [Command]).");
+        public static int NextInt() => throw new InvalidOperationException("Random.NextInt only works in simulated code ([Simulate], [On<T>] or [Command]).");
+        public static int Range(int min, int max) => throw new InvalidOperationException("Random.Range only works in simulated code ([Simulate], [On<T>] or [Command]).");
+        public static float Range(float min, float max) => throw new InvalidOperationException("Random.Range only works in simulated code ([Simulate], [On<T>] or [Command]).");
     }
 
     public static class Debug
@@ -562,14 +610,14 @@ namespace PurrNet.Simulation
     {
         public Query<TRow> Indexed() => this;
         public Enumerator GetEnumerator() => default;
-        IEnumerator<TRow> IEnumerable<TRow>.GetEnumerator() => throw new InvalidOperationException("Queries run as Purr");
-        IEnumerator IEnumerable.GetEnumerator() => throw new InvalidOperationException("Queries run as Purr");
+        IEnumerator<TRow> IEnumerable<TRow>.GetEnumerator() => throw new InvalidOperationException("Queries only work in simulated code.");
+        IEnumerator IEnumerable.GetEnumerator() => throw new InvalidOperationException("Queries only work in simulated code.");
         public struct Enumerator
         {
             readonly TRow[] row;
             Enumerator(TRow[] row) => this.row = row;
             public ref TRow Current => ref row[0];
-            public bool MoveNext() => throw new InvalidOperationException("Queries run as Purr");
+            public bool MoveNext() => throw new InvalidOperationException("Queries only work in simulated code.");
         }
     }
 

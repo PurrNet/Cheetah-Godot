@@ -3,7 +3,7 @@ using Godot;
 
 namespace PurrNet.Simulation
 {
-    /// <summary>Snapshot of a layer's current or next state on a <see cref="PurrAnimator"/> (<c>Animator.StateInfo</c>).</summary>
+    /// <summary>A layer's current or next state on a <see cref="PurrAnimator"/>.</summary>
     public struct AnimatorStateInfo
     {
         public int fullPathHash { get; }
@@ -25,7 +25,7 @@ namespace PurrNet.Simulation
         public bool IsTag(string tag) => tagHash == PurrAnimator.StringToHash(tag);
     }
 
-    /// <summary>Snapshot of an active transition on a <see cref="PurrAnimator"/> (<c>Animator.TransitionInfo</c>).</summary>
+    /// <summary>An active transition on a <see cref="PurrAnimator"/>.</summary>
     public struct AnimatorTransitionInfo
     {
         public int userNameHash { get; }
@@ -36,19 +36,19 @@ namespace PurrNet.Simulation
     }
 
     /// <summary>
-    /// Deterministic match animator (<c>packages/animator</c>, <c>Animator.Animated</c>).
-    /// Access in simulated code via a method parameter (<c>[Simulate] void Drive(PurrAnimator anim)</c>)
-    /// or <c>GetComponent&lt;PurrAnimator&gt;()</c>.
+    /// The match's animator, the same on every machine.
+    /// In simulated code, take it as a parameter (<c>[Simulate] void Drive(PurrAnimator anim)</c>)
+    /// or use <c>GetComponent&lt;PurrAnimator&gt;()</c>.
     /// </summary>
     public partial class PurrAnimator : Node
     {
-        /// <summary>Optional path to the <see cref="Godot.AnimationTree"/> whose <see cref="Godot.AnimationNodeStateMachine"/> is baked into this animator. Leave empty to auto-discover a child or sibling <see cref="Godot.AnimationTree"/>.</summary>
+        /// <summary>The <see cref="Godot.AnimationTree"/> to use. It needs an <see cref="Godot.AnimationNodeStateMachine"/>. Leave it empty to use a child or sibling <see cref="Godot.AnimationTree"/>.</summary>
         [Export] public NodePath AnimationTree { get; set; }
         [Export] public bool applyRootMotion { get; set; }
         [Export] public float speed { get; set; } = 1f;
-        /// <summary>Optional parameter names treated as one-shot triggers (parameters passed to <see cref="SetTrigger(string)"/> are also promoted automatically).</summary>
+        /// <summary>Parameters to treat as triggers, which reset when a transition uses them. Parameters passed to <see cref="SetTrigger(string)"/> are added automatically.</summary>
         [Export] public string[] Triggers { get; set; }
-        /// <summary>Optional parameter names mapped to BlendSpace1D/BlendSpace2D blend positions (e.g. "State=param" or "State=paramX,paramY").</summary>
+        /// <summary>Maps BlendSpace1D/BlendSpace2D states to parameters, e.g. "State=param" or "State=paramX,paramY".</summary>
         [Export] public string[] BlendParameters { get; set; }
         public bool isInitialized => true;
         public int layerCount => 0;

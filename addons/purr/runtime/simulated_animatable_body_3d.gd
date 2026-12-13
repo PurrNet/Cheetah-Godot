@@ -1,15 +1,15 @@
-## An AnimatableBody3D the match simulates (Box3D's kinematic body: it goes where simulated code puts it, and pushes
-## dynamic bodies, the same on every machine). SimulatedIdentity's rules; its CollisionShape3D children are its shapes.
+## An AnimatableBody3D simulated in the match. Simulated code moves it and it pushes dynamic bodies.
+## Its CollisionShape3D children are its shapes.
 class_name SimulatedAnimatableBody3D
 extends AnimatableBody3D
 
-## Keep this body's collider history for lag-compensated Simulated.rewind_3d() queries (requires purr/max_rewind > 0)
+## Records this body for `Simulated.rewind_3d()`. Needs `purr/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false
-## Whether this machine's player owns the entity
+## Whether this machine's player owns the entity.
 var is_owner := false
-## The player ID that owns the entity, or 0 if unowned
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
 @warning_ignore("unused_signal")
 signal tick(delta: float)

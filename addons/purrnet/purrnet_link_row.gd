@@ -30,14 +30,14 @@ func _fill() -> void:
 		var line := HBoxContainer.new()
 		var name := Label.new()
 		name.text = "Project: %s  (Editor & builds)" % PurrNetProjectLink.project_name()
-		name.tooltip_text = "Matches on PurrLay, PurrNet's relay, belong to this PurrNet project: isolated from every other project, and shown live on its dashboard."
+		name.tooltip_text = "Matches on PurrLay, PurrNet's relay, belong to this project and show on its dashboard."
 		name.mouse_filter = Control.MOUSE_FILTER_PASS
 		name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name.clip_text = true
 		line.add_child(name)
 		var unlink := Button.new()
 		unlink.text = "Unlink"
-		unlink.tooltip_text = "Forget the project here; it stays on purrnet.dev"
+		unlink.tooltip_text = "Unlinks the project here. It stays on purrnet.dev."
 		unlink.pressed.connect(func() -> void:
 			link.problem = PurrNetProjectLink.unlink()
 			link.changed.emit())
@@ -46,7 +46,7 @@ func _fill() -> void:
 	else:
 		var line := HBoxContainer.new()
 		var warning := Label.new()
-		warning.text = "No PurrNet project linked: matches on PurrLay go on its shared test relay, not for production. Link a free project before you ship."
+		warning.text = "No PurrNet project linked. Matches use PurrLay's shared test relay, which isn't for production. Link a free project before you ship."
 		warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		warning.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		warning.add_theme_color_override("font_color", _color("warning_color"))

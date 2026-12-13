@@ -1,5 +1,5 @@
-## The match's own clock, the same on every machine:
-##   Match.time_scale = 0.0          # pauses the match (0 to 1; set in simulated code)
+## The match clock, the same on every machine:
+##   Match.time_scale = 0.0          # pauses the match (0 to 1, set in simulated code)
 ##   var step := Match.delta_time    # the tick's length, scaled by Match.time_scale
 ##   var now := Match.time           # the match's scaled time in seconds
 ##   var tick := Match.tick          # the current tick number
@@ -11,7 +11,7 @@ static var _delta_time := 0.0
 static var _time := 0.0
 static var _fixed_time := 0.0
 
-## The match's time scale (0 pauses, 1 is full speed). Simulated code sets it; this machine's code reads it.
+## The match's time scale: 0 pauses, 1 is full speed. Only simulated code can set it.
 static var time_scale: float = 1.0
 
 
@@ -46,7 +46,7 @@ static var delta_time: float:
 	get:
 		return _delta_time if _scaled else _tick_dt() * time_scale
 
-## The length of a tick (and fixed step) in seconds, whatever `Match.time_scale` is.
+## The length of a tick and fixed step in seconds, without `Match.time_scale`.
 static var fixed_delta_time: float:
 	get:
 		return _tick_dt()
@@ -61,28 +61,28 @@ static var fixed_time: float:
 	get:
 		return _fixed_time if _scaled else float(tick) * _tick_dt()
 
-## The tick's unscaled length in seconds, in a match that sets `Match.time_scale`.
+## The tick's length in seconds, not scaled. Only in a match that sets `Match.time_scale`.
 static var unscaled_delta_time: float:
 	get:
 		return _tick_dt()
 
-## The match's unscaled time in seconds since it started, in a match that sets `Match.time_scale`.
+## Seconds since the match started, not scaled. Only in a match that sets `Match.time_scale`.
 static var unscaled_time: float:
 	get:
 		return float(tick) * _tick_dt()
 
-## The match's current tick number, counting from 0: Purr's `Time.tick`.
+## The current tick number, counting from 0.
 static var tick: int:
 	get:
 		var runner := _runner()
 		return runner.packet.tick if runner and runner.packet else 0
 
-## The length of a tick in seconds: Purr's `Time.dt`.
+## The length of a tick in seconds.
 static var dt: float:
 	get:
 		return _tick_dt()
 
-## The seconds since the match started: Purr's `Time.t`.
+## Seconds since the match started.
 static var t: float:
 	get:
 		return float(tick) * _tick_dt()

@@ -187,7 +187,7 @@ func block(stmts: Array, depth: int) -> Array:
 					_spawn_start(s, cls, r[0], stmts.slice(i + 1), pad, out)
 					continue
 				if type == "Array" or (type == "" and r[1] == "EmptyArray"):
-					err(s, "PGD0008", "`%s` is an untyped Array: write a typed array so the match knows its elements, like `var %s: Array[int] = []`." % [s.name, s.name])
+					err(s, "PGD0008", "`%s` needs an element type, e.g. `var %s: Array[int] = []`." % [s.name, s.name])
 					continue
 				if type == "Dictionary" or (type == "" and r[1] == "EmptyDictionary"):
 					err(s, "PGD0008", "Type `%s` explicitly, e.g. `var %s: Dictionary[int, int]`." % [s.name, s.name])
@@ -347,7 +347,7 @@ func block(stmts: Array, depth: int) -> Array:
 						continue
 					if not r[1].begins_with("Query:"):
 						if r[1] != "":
-							err(s, "PGD0009", "a simulated `for` counts (`for i in range(n):`), walks an `Array[T]` or `Dictionary[K, V]`, or goes through nodes (`for enemy: Enemy in Simulated.find_all(Enemy):`).")
+							err(s, "PGD0009", "Use `for i in range(n):`, an `Array[T]`, a `Dictionary[K, V]`, or `for enemy: Enemy in Simulated.find_all(Enemy):`.")
 						continue
 					locals[s.name] = "Row:" + r[1].substr(6)
 					out.append({"text": "%sforeach (var %s in %s)" % [pad, s.name, r[0]], "line": s.line})
@@ -357,7 +357,7 @@ func block(stmts: Array, depth: int) -> Array:
 			"return":
 				if s.value != null:
 					if kind != "helper":
-						err(s, "PGD0010", "this function returns nothing: write `return` alone.")
+						err(s, "PGD0010", "This function returns nothing. Write `return` alone.")
 						continue
 					out.append({"text": "%sreturn %s;" % [pad, expr(s.value)[0]], "line": s.line})
 				else:
@@ -367,7 +367,7 @@ func block(stmts: Array, depth: int) -> Array:
 			"match":
 				_match(s, pad, depth, out)
 			_:
-				err(s, "PGD0011", "`%s` isn't lowered in simulated code yet." % s.k)
+				err(s, "PGD0011", "`%s` isn't supported in simulated code." % s.k)
 	return out
 
 
@@ -393,7 +393,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 	if v.k == "call" and v.callee.k == "attr" and v.callee.obj.k == "name" and v.callee.obj.id == "Simulated" and v.callee.name in ["rewind_3d", "rewind_2d"]:
 		var want_flat: bool = v.callee.name == "rewind_2d"
 		if want_flat != lower.flat:
-			err(v, "PGD0077", "`Simulated.%s()` is for a %s game: use `Simulated.%s()` here." % [v.callee.name, "2D" if want_flat else "3D", "rewind_2d" if lower.flat else "rewind_3d"])
+			err(v, "PGD0077", "`Simulated.%s()` is for %s games. Use `Simulated.%s()` here." % [v.callee.name, "2D" if want_flat else "3D", "rewind_2d" if lower.flat else "rewind_3d"])
 			return true
 		if not v.args.is_empty():
 			err(v, "PGD0077", "`Simulated.%s()` takes no arguments." % v.callee.name)
@@ -421,7 +421,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		err(v, "PGD0077", "Use `%s().direct_space_state.intersect_ray(query)` or cast on `Simulated.%s()`." % [_world_fn(), "rewind_2d" if lower.flat else "rewind_3d"])
 		return true
 	if v.args.size() != 1:
-		err(v, "PGD0077", "`intersect_ray` takes its query: `intersect_ray(%s.create(from, to))`." % _ray_params())
+		err(v, "PGD0077", "`intersect_ray` needs a query: `intersect_ray(%s.create(from, to))`." % _ray_params())
 		return true
 	var a: Dictionary = v.args[0]
 	var from := ""
@@ -446,7 +446,7 @@ func _ray_var(s: Dictionary, pad: String, out: Array) -> bool:
 		mask = _queries[a.id].mask
 		inside = _queries[a.id].inside
 	else:
-		err(a, "PGD0077", "a simulated ray's query is made here or in a local: `%s.create(from, to)`." % _ray_params())
+		err(a, "PGD0077", "Create the ray query here or in a local: `%s.create(from, to)`." % _ray_params())
 		return true
 	var receiver: String = space.id if rewound else "physics"
 	if not rewound:
@@ -500,14 +500,14 @@ func _vec() -> String:
 # this body], or []
 func _query(e: Dictionary) -> Array:
 	if e.args.size() < 2 or e.args.size() > 4:
-		err(e, "PGD0077", "`%s.create` takes where the ray starts and ends: `create(from, to)`." % _ray_params())
+		err(e, "PGD0077", "`%s.create` needs a start and an end: `create(from, to)`." % _ray_params())
 		return []
 	var from := expr(e.args[0])
 	var to := expr(e.args[1])
 	if from[0] == "" or to[0] == "":
 		return []
 	if from[1] != _vec() or to[1] != _vec():
-		err(e, "PGD0077", "a ray goes from one %s to another: these are a %s and a %s." % [_vec(), from[1], to[1]])
+		err(e, "PGD0077", "A ray needs two %s values. These are %s and %s." % [_vec(), from[1], to[1]])
 		return []
 	var mask := ALL_LAYERS
 	if e.args.size() >= 3:
@@ -531,7 +531,7 @@ const ALL_LAYERS := 0xFFFFFFFF   # a ray's mask where it has none: every layer, 
 func _mask(e: Dictionary) -> int:
 	var v := _const_int(e)
 	if v < 0:
-		err(e, "PGD0078", "a simulated ray's collision mask is a number written here (`4`, `0b101`, `1 << 2`): the build works out from it which bodies the ray meets.")
+		err(e, "PGD0078", "Write the collision mask as a constant, such as `4`, `0b101` or `1 << 2`. The build needs its value.")
 	return v
 
 
@@ -566,7 +566,7 @@ func _exclude(e: Dictionary) -> int:
 		return 1
 	if e.k == "array" and text == "[]":
 		return 0
-	err(e, "PGD0078", "a simulated ray passes this body alone, `exclude = [self]`: another node's isn't lowered yet.")
+	err(e, "PGD0078", "A simulated ray can only exclude this body: `exclude = [self]`.")
 	return -1
 
 
@@ -585,10 +585,10 @@ func _query_assign(s: Dictionary) -> bool:
 			if s.value.k == "bool":
 				q.areas = s.value.value
 			else:
-				err(s.value, "PGD0078", "`collide_with_areas` is set to true or false here, as written.")
+				err(s.value, "PGD0078", "Set `collide_with_areas` to `true` or `false` directly.")
 		"collide_with_bodies":
 			if not (s.value.k == "bool" and s.value.value):
-				err(s.value, "PGD0078", "a simulated ray always hits bodies: leave `collide_with_bodies` as it is.")
+				err(s.value, "PGD0078", "A simulated ray always hits bodies. Remove the `collide_with_bodies` line.")
 		"collision_mask":
 			var m := _mask(s.value)
 			if m >= 0:
@@ -597,20 +597,20 @@ func _query_assign(s: Dictionary) -> bool:
 			if s.value.k == "bool":
 				q.inside = s.value.value
 			else:
-				err(s.value, "PGD0078", "`hit_from_inside` is set to true or false here, as written.")
+				err(s.value, "PGD0078", "Set `hit_from_inside` to `true` or `false` directly.")
 		"hit_back_faces":
 			# Godot's default; a concave shape's or a height map's faces are met from either side in the match
 			if not (s.value.k == "bool" and s.value.value):
-				err(s.value, "PGD0078", "a simulated ray meets a concave shape's and a height map's faces from both sides: leave `hit_back_faces` true, as it is.")
+				err(s.value, "PGD0078", "A simulated ray always hits back faces. Remove the `hit_back_faces` line.")
 		_:
-			err(t, "PGD0078", "a ray's `%s` isn't lowered yet: a simulated ray's query sets `exclude = [self]`, `collide_with_areas`, `collision_mask`, `hit_from_inside` and `hit_back_faces`." % t.name)
+			err(t, "PGD0078", "A ray's `%s` isn't supported. Use `exclude = [self]`, `collide_with_areas`, `collision_mask` or `hit_from_inside`." % t.name)
 	return true
 
 
 # `hit.position`, `hit["position"]`: what the ray found
 func _ray_field(e: Dictionary, hit: String, name: String) -> Array:
 	if not RAY_FIELDS.has(name):
-		err(e, "PGD0079", "a simulated ray's hit has `position`, `normal` and `collider`: `%s` isn't lowered yet." % name)
+		err(e, "PGD0079", "A ray hit's `%s` isn't supported. Use `position`, `normal` or `collider`." % name)
 		return ["", ""]
 	if _rays.has(hit):
 		_rays[hit].read = true
@@ -711,14 +711,14 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 	var space: Dictionary = v.callee.obj
 	var rewound: bool = space.k == "name" and locals.get(space.id, "") == "RewindSpace"
 	if not ((space.k == "attr" and space.name == "direct_space_state") or (space.k == "name" and locals.get(space.id, "") == "Space") or rewound):
-		err(v, "PGD0089", "a simulated shape query is made on the world's space state: `%s().direct_space_state.%s(query)`." % [_world_fn(), v.callee.name])
+		err(v, "PGD0089", "Query shapes through the world's space state: `%s().direct_space_state.%s(query)`." % [_world_fn(), v.callee.name])
 		return true
 	if v.args.is_empty() or v.args[0].k != "name" or not _shape_queries.has(v.args[0].id):
-		err(v, "PGD0089", "`%s` takes a query made in a local: `var query := %s.new()`, its shape and transform set." % [v.callee.name, _shape_params()])
+		err(v, "PGD0089", "`%s` needs a query from a local: `var query := %s.new()`. Set its shape and transform." % [v.callee.name, _shape_params()])
 		return true
 	var q: Dictionary = _shape_queries[v.args[0].id]
 	if q.shape == "":
-		err(v, "PGD0089", "`%s`'s shape isn't set: `%s.shape = %s.new()` (%s, set in this function)." % [v.args[0].id, v.args[0].id,
+		err(v, "PGD0089", "Set the shape of `%s` in this function first, e.g. `%s.shape = %s.new()` (%s)." % [v.args[0].id, v.args[0].id,
 			"CircleShape2D" if lower.flat else "SphereShape3D", "a rectangle, circle or capsule" if lower.flat else "a box, sphere or capsule"])
 		return true
 	var receiver: String = space.id if rewound else "physics"
@@ -739,7 +739,7 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 			out.append({"text": "%s%s.Remove(%s);" % [pad, s.name, me()], "line": s.line})
 		return true
 	if q.motion == "":
-		err(v, "PGD0089", "`cast_motion` moves the shape by the query's `motion`: set `%s.motion` first." % v.args[0].id)
+		err(v, "PGD0089", "`cast_motion` needs a motion. Set `%s.motion` first." % v.args[0].id)
 		return true
 	# [safe, unsafe]: how far it moves before it meets something, 1 for all the way (Provisional: one fraction for both)
 	locals[s.name] = "Motion"
@@ -760,7 +760,7 @@ func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	if local.begins_with("Shape:"):
 		var kind := local.substr(6)
 		if not SHAPE_FIELDS[kind].has(t.name):
-			err(t, "PGD0089", "a %s in simulated code has %s: `%s` isn't lowered yet." % [_shape_class(kind), ", ".join(SHAPE_FIELDS[kind].keys()), t.name])
+			err(t, "PGD0089", "A simulated %s only has %s. `%s` isn't supported." % [_shape_class(kind), ", ".join(SHAPE_FIELDS[kind].keys()), t.name])
 			return true
 		var v := expr(s.value)
 		if v[0] != "":
@@ -777,10 +777,10 @@ func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
 			elif s.value.k == "name" and str(locals.get(s.value.id, "")).begins_with("Shape:"):
 				q.shape = _shape_value(locals[s.value.id].substr(6), s.value.id)
 			else:
-				err(s.value, "PGD0089", "a simulated shape query's shape is a RectangleShape2D, CircleShape2D or CapsuleShape2D made in this function: `var ball := CircleShape2D.new()`." if lower.flat else \
-					"a simulated shape query's shape is a BoxShape3D, SphereShape3D or CapsuleShape3D made in this function: `var ball := SphereShape3D.new()`.")
+				err(s.value, "PGD0089", "Create the query's RectangleShape2D, CircleShape2D or CapsuleShape2D in this function: `var ball := CircleShape2D.new()`." if lower.flat else \
+					"Create the query's BoxShape3D, SphereShape3D or CapsuleShape3D in this function: `var ball := SphereShape3D.new()`.")
 			if q.shape != "" and q.shape.begins_with("Box2D.") != lower.flat:
-				err(s.value, "PGD0089", "a %s game's shape query has a %s shape: %s." % ["2D" if lower.flat else "3D", "3D" if lower.flat else "2D",
+				err(s.value, "PGD0089", "A %s game can't query a %s shape. Use %s." % ["2D" if lower.flat else "3D", "3D" if lower.flat else "2D",
 					"RectangleShape2D, CircleShape2D or CapsuleShape2D" if lower.flat else "BoxShape3D, SphereShape3D or CapsuleShape3D"])
 		"transform" when lower.flat:
 			var v = s.value
@@ -791,12 +791,12 @@ func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
 				var turn := expr(v.args[0])
 				var at := expr(v.args[1])
 				if turn[1] != "float" or at[1] != "Vector2":
-					err(v, "PGD0089", "a simulated 2D shape query is put at `Transform2D(angle, position)`: a float and a Vector2.")
+					err(v, "PGD0089", "Place the shape query with `Transform2D(angle, position)`, using a float and a Vector2.")
 					return true
 				q.rot = turn[0]
 				q.at = at[0]
 			else:
-				err(v, "PGD0089", "a simulated 2D shape query is put at `global_transform`, or `Transform2D(angle, position)`.")
+				err(v, "PGD0089", "Place the shape query with `global_transform` or `Transform2D(angle, position)`.")
 		"transform":
 			var v = s.value
 			if v.k == "name" and v.id == "global_transform":
@@ -810,19 +810,19 @@ func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
 				elif made and basis.args.size() == 1 and expr(basis.args[0])[1] == "Quaternion":
 					q.rot = expr(basis.args[0])[0]
 				else:
-					err(basis, "PGD0089", "a simulated shape query is turned by `Basis()` or `Basis(quaternion)`.")
+					err(basis, "PGD0089", "Rotate the shape query with `Basis()` or `Basis(quaternion)`.")
 					return true
 				var at := expr(v.args[1])
 				if at[1] != "Vector3":
-					err(v.args[1], "PGD0089", "a shape query's transform is at a Vector3.")
+					err(v.args[1], "PGD0089", "The position in a shape query's transform must be a Vector3.")
 					return true
 				q.at = at[0]
 			else:
-				err(v, "PGD0089", "a simulated shape query is put at `global_transform`, or `Transform3D(Basis(), position)`.")
+				err(v, "PGD0089", "Place the shape query with `global_transform` or `Transform3D(Basis(), position)`.")
 		"motion":
 			var m := expr(s.value)
 			if m[1] != _vec():
-				err(s.value, "PGD0089", "a shape query's motion is a %s." % _vec())
+				err(s.value, "PGD0089", "A shape query's motion must be a %s." % _vec())
 			else:
 				q.motion = m[0]
 		"collision_mask":
@@ -837,12 +837,12 @@ func _shape_assign(s: Dictionary, pad: String, out: Array) -> bool:
 			if s.value.k == "bool":
 				q.areas = s.value.value
 			else:
-				err(s.value, "PGD0089", "`collide_with_areas` is set to true or false here, as written.")
+				err(s.value, "PGD0089", "Set `collide_with_areas` to `true` or `false` directly.")
 		"collide_with_bodies":
 			if not (s.value.k == "bool" and s.value.value):
-				err(s.value, "PGD0089", "a simulated shape query always meets bodies: leave `collide_with_bodies` as it is.")
+				err(s.value, "PGD0089", "A simulated shape query always hits bodies. Remove the `collide_with_bodies` line.")
 		_:
-			err(t, "PGD0089", "a shape query's `%s` isn't lowered yet: a simulated one sets `shape`, `transform`, `motion`, `collision_mask`, `exclude = [self]` and `collide_with_areas`." % t.name)
+			err(t, "PGD0089", "A shape query's `%s` isn't supported. Use `shape`, `transform`, `motion`, `collision_mask`, `exclude = [self]` or `collide_with_areas`." % t.name)
 	return true
 
 
@@ -911,7 +911,7 @@ func _layer_call(s: Dictionary, pad: String, out: Array) -> bool:
 	var field := "layer" if name == "set_collision_layer_value" else "mask"
 	var n := _const_int(e.args[0]) if e.args.size() == 2 else -1
 	if n < 1 or n > 32 or e.args[1].k != "bool":
-		err(e, "PGD0090", "`%s` takes a layer's number and true or false, written there (`%s(3, true)`): the build works out from them every layer the body can be on." % [name, name])
+		err(e, "PGD0090", "`%s` needs a constant layer number and `true` or `false`, e.g. `%s(3, true)`." % [name, name])
 		return true
 	_layer_set(e, field, "on" if e.args[1].value else "off", 1 << (n - 1), pad, out)
 	return true
@@ -927,7 +927,7 @@ func _match(s: Dictionary, pad: String, depth: int, out: Array) -> void:
 	if s.subject.k != "name":
 		var t: String = subject[1]
 		if t == "" or (t != "PlayerID" and not TYPES.has(t) and not t.begins_with("Entity") and not t.begins_with("Enum:")):
-			err(s.subject, "PGD0041", "`match` here takes a value the match has (an int, a float, a bool, a vector, an enum, a node): this is a %s." % (t if t != "" else "value of no known type"))
+			err(s.subject, "PGD0041", "`match` can't use this %s. Use an int, float, bool, vector, enum or node." % (t if t != "" else "value of unknown type"))
 			return
 		value = "matched_%d" % s.line
 		out.append({"text": "%s%s %s = %s;" % [pad, lower.purr_of_ctx(t), value, subject[0]], "line": s.line})
@@ -1012,17 +1012,17 @@ func _match_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	if t.k != "attr" or t.obj.k != "name" or t.obj.id != "Match":
 		return false
 	if t.name != "time_scale":
-		err(t, "PGD0100", "`Match.%s` is read-only: only `Match.time_scale` can be set." % t.name)
+		err(t, "PGD0100", "`Match.%s` is read-only. Only `Match.time_scale` can be set." % t.name)
 		return true
 	if s.op == "=":
 		var lit := _const_float_lit(s.value)
 		if lit.size() == 1:
 			var val: float = lit[0]
 			if val < 0.0:
-				err(s.value, "PGD0100", "`Match.time_scale` can't be less than 0: 0 pauses the match, 1 is full speed, and a number between slows it.")
+				err(s.value, "PGD0100", "`Match.time_scale` can't be negative. Use 0 to pause and 1 for full speed.")
 				return true
 			if val > 1.0:
-				err(s.value, "PGD0100", "`Match.time_scale` is 1 at most in the match for now: 0 pauses it, 1 is full speed, and a number between slows it.")
+				err(s.value, "PGD0100", "`Match.time_scale` can't be above 1. Use 0 to pause and 1 for full speed.")
 				return true
 	var v := expr(s.value)
 	if v[0] == "":
@@ -1157,7 +1157,7 @@ func _spawn_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		return false
 	var sp: Dictionary = _spawns[t.obj.id]
 	if sp.done:
-		err(s, "PGD0065", "`%s` was added to the scene above: set its fields before `add_child`, as the match makes it then." % t.obj.id)
+		err(s, "PGD0065", "Set the fields of `%s` before adding it to the scene." % t.obj.id)
 		return true
 	var v := expr(s.value)
 	var name: String = t.name
@@ -1186,7 +1186,7 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 	if e.callee.k == "attr" and e.callee.obj.k == "name" and _spawns.has(e.callee.obj.id):
 		var sp: Dictionary = _spawns[e.callee.obj.id]
 		if name == "set_multiplayer_authority":
-			err(e, "PGD0100", "`set_multiplayer_authority` isn't used on a simulated node: write `give_ownership(player)` (or `remove_ownership()`).")
+			err(e, "PGD0100", "Use `give_ownership(player)` or `remove_ownership()` instead of `set_multiplayer_authority` on a simulated node.")
 			return true
 		if name == "give_ownership":
 			var pv := expr(e.args[0]) if not e.args.is_empty() else ["default", "PlayerID"]
@@ -1288,7 +1288,7 @@ func expr(e: Dictionary, target := false) -> Array:
 				if e.text == "-2147483648":
 					return ["(-2147483647 - 1)", "int"]
 				if e.text.to_int() < -2147483648 or e.text.to_int() > 2147483647:
-					err(e, "PGD0103", "A simulated int is between -2147483648 and 2147483647. Use a smaller value or a float for a larger magnitude.")
+					err(e, "PGD0103", "This number doesn't fit a simulated int (-2147483648 to 2147483647). Use a smaller value or a float.")
 			return [e.text, "float" if e.is_float else "int"]
 		"bool":
 			return ["true" if e.value else "false", "bool"]
@@ -1340,7 +1340,7 @@ func expr(e: Dictionary, target := false) -> Array:
 				return ["%s[%s]" % [o[0], idx[0]], g[2]]
 			if o[1] == "String":
 				if target:
-					err(e, "PGD0029", "a String's characters can't be assigned in place: build a new String instead.")
+					err(e, "PGD0029", "String characters can't be assigned. Build a new String instead.")
 					return ["", ""]
 				return ["%s.Substring(%s, 1)" % [o[0], idx[0]], "String"]
 		"array":
@@ -1361,7 +1361,7 @@ func expr(e: Dictionary, target := false) -> Array:
 		"dictionary":
 			if e.pairs.is_empty():
 				return ["[]", "EmptyDictionary"]
-			err(e, "PGD0029", "a non-empty Dictionary literal goes in a typed local (`var d: Dictionary[int, int] = { ... }`), or assign entries with `d[k] = v`.")
+			err(e, "PGD0029", "Put this Dictionary in a typed local (`var d: Dictionary[int, int] = { ... }`) or assign entries with `d[k] = v`.")
 			return ["", ""]
 	err(e, "PGD0013", "Unsupported simulated expression. Move local work to `Simulated.view(func(): ...)` or `_process`.")
 	return ["", ""]
@@ -1396,7 +1396,7 @@ func _binary(e: Dictionary) -> Array:
 			return ["%s.Has(%s)" % [r[0], l[0]], "bool"]
 		if r[1] == "String":
 			return ["%s.Contains(%s)" % [r[0], l[0]], "bool"]
-		err(e, "PGD0014", "`in` checks membership in an `Array[T]`, `Dictionary[K, V]`, or `String`: this is a %s." % r[1])
+		err(e, "PGD0014", "`in` needs an `Array[T]`, `Dictionary[K, V]` or `String`. This is a %s." % r[1])
 		return ["", ""]
 	if l[1] == "String" and r[1] == "String" and op in ["<", ">", "<=", ">="]:
 		return ["(%s.CompareTo(%s) %s 0)" % [l[0], r[0], op], "bool"]
@@ -1473,7 +1473,7 @@ func _is_as(e: Dictionary, op: String) -> Array:
 	var l := expr(e.l)
 	var r: Dictionary = e.r
 	if r.k != "name":
-		err(r, "PGD0067", "`%s` takes a class's name." % op)
+		err(r, "PGD0067", "`%s` needs a class name." % op)
 		return ["", ""]
 	var cls: String = r.id
 	if op == "as":
@@ -1484,7 +1484,7 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		return l
 	if not l[1].begins_with("Entity"):
 		if l[1] != "":
-			err(e, "PGD0067", "`is` asks what another node is: this is a %s." % l[1])
+			err(e, "PGD0067", "`is` only checks other nodes. This is a %s." % l[1])
 		return ["", ""]
 	needs.world = maxi(needs.world, 1)
 	if lower._classes.has(cls):
@@ -1500,7 +1500,7 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		return ["world.Has<GodotCharacter3D>(%s)" % l[0], "bool"]
 	if cls in PurrLower.NODE_TYPES:
 		return ["%s != default" % l[0], "bool"]
-	err(r, "PGD0067", "`is %s`: a simulated node is asked for a simulated class, %s." % [cls, "RigidBody2D, CharacterBody2D or PhysicsBody2D" if lower.flat else "RigidBody3D or PhysicsBody3D"])
+	err(r, "PGD0067", "`is %s` isn't supported. Check for a simulated class, %s." % [cls, "RigidBody2D, CharacterBody2D or PhysicsBody2D" if lower.flat else "RigidBody3D or PhysicsBody3D"])
 	return ["", ""]
 
 
@@ -1516,17 +1516,17 @@ func _name(e: Dictionary, target: bool) -> Array:
 		if t.begins_with("Row:"):
 			return [id + ".entity", "Entity:" + t.substr(4)]
 		if t.begins_with("Spawn:"):
-			err(e, "PGD0065", "`%s` is a scene being instantiated: set its fields, then add it with add_child(%s); after that it's the match's, and reached by a signal." % [id, id])
+			err(e, "PGD0065", "Set the fields of `%s` before `add_child(%s)`. After that, use a signal to reach it." % [id, id])
 			return ["", ""]
 		if t == "Ray":
 			return [id + "_found", "bool"]   # `if hit:`, as a Dictionary that isn't empty
 		if t == "RewindSpace":
 			return [id + "_ok", "bool"]   # `if space:` / `if not space:`
 		if t == "Space" or t == "RayQuery":
-			err(e, "PGD0077", "`%s` is used to cast a ray, `intersect_ray`, and nothing else in simulated code." % id)
+			err(e, "PGD0077", "`%s` can only be passed to `intersect_ray` in simulated code." % id)
 			return ["", ""]
 		if t == "ShapeQuery" or t.begins_with("Shape:") or t == "Motion":
-			err(e, "PGD0089", "Use `%s` only with `intersect_shape` or `cast_motion`%s." % [id, ", its fraction read as `%s[0]`" % id if t == "Motion" else ""])
+			err(e, "PGD0089", "Use `%s` only with `intersect_shape` or `cast_motion`%s." % [id, " and read its fraction as `%s[0]`" % id if t == "Motion" else ""])
 			return ["", ""]
 		if t == "ShapeHits":
 			return ["(%s.count > 0)" % id, "bool"]   # `if hits:`, as an Array that isn't empty
@@ -1571,7 +1571,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return [me(), "Signal:" + id]
 	if id == "owner_id" and not info.is_empty():
 		if target:
-			err(e, "PGD0100", "`owner_id` is read-only: call `give_ownership(player)` or `remove_ownership()`.")
+			err(e, "PGD0100", "`owner_id` is read-only. Call `give_ownership(player)` or `remove_ownership()`.")
 			return ["", ""]
 		needs.world = maxi(needs.world, 1)
 		lower._helpers_used["OwnerOf"] = true
@@ -1580,12 +1580,12 @@ func _name(e: Dictionary, target: bool) -> Array:
 		err(e, "PGD0100", "Read `is_owner` in a view. Compare `owner_id` in simulated code.")
 		return ["", ""]
 	if id == "mine" and not info.is_empty():
-		err(e, "PGD0100", "`mine` was renamed to `is_owner` (and belongs to this machine alone, in `Simulated.view(func(): ...)`, a function given to `Simulated.local(...)`, or `_process`).")
+		err(e, "PGD0100", "`mine` was renamed to `is_owner`. Read it in a view or `_process`.")
 		return ["", ""]
 	var layer := _is_layer_name(e)
 	if layer != "":
 		if target:
-			err(e, "PGD0090", "a simulated body's `collision_%s` is set alone, `collision_%s = 4`, or with `set_collision_%s_value(3, true)`." % [layer, layer, layer])
+			err(e, "PGD0090", "Set `collision_%s` on its own line (`collision_%s = 4`) or call `set_collision_%s_value(3, true)`." % [layer, layer, layer])
 			return ["", ""]
 		_layers_read(false)
 		return ["int(layers.%s)" % layer, "int"]   # Provisional: layer 32 doesn't fit a simulated int (Purr's is 32-bit)
@@ -1596,14 +1596,14 @@ func _name(e: Dictionary, target: bool) -> Array:
 		"PI", "TAU":
 			return ["Math." + id, "float"]
 		"INF", "NAN":
-			err(e, "PGD0016", "`%s` has no place in the match: an infinity or a NaN doesn't stay the same on every machine." % id)
+			err(e, "PGD0016", "`%s` isn't allowed in the match. Infinity and NaN can differ between machines." % id)
 			return ["", ""]
 		"self":
 			return [me(), "Entity:" + info.get("name", "")]
 		"multiplayer":
 			return ["", "Multiplayer"]
 	if kind == "const":
-		err(e, "PGD0017", "a field's first value is a literal (`= 2.0`, `= Vector3(0, 1, 0)`): `%s` can't be worked out before the match." % id)
+		err(e, "PGD0017", "`%s` can't be used in a field's initial value. Use a literal such as `2.0` or `Vector3(0, 1, 0)`." % id)
 		return ["", ""]
 	err(e, "PGD0018", "Unknown simulation value `%s`. Declare a field or read local values in a view." % id)
 	return ["", ""]
@@ -1619,7 +1619,7 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 			needs.character3d = 2 if target else maxi(needs.character3d, 1)
 			return ["character.velocity", "Vector3"]
 		if id in ["linear_velocity", "angular_velocity"]:
-			err(e, "PGD0015", "a CharacterBody3D moves by its `velocity` and move_and_slide(): `%s` is a RigidBody3D's." % id)
+			err(e, "PGD0015", "`%s` is only for a RigidBody3D. Move a CharacterBody3D with `velocity` and `move_and_slide()`." % id)
 			return ["", ""]
 	if info.get("base", "") == "SimulatedIdentity2D":
 		map = {"position": ["transform.localPosition.xy", "Vector2"], "global_position": ["transform.position.xy", "Vector2"],
@@ -1655,7 +1655,7 @@ func _transform_2d(id: String, e: Dictionary, target: bool) -> Array:
 			needs.character = 2 if target else maxi(needs.character, 1)
 			return ["character.velocity", "Vector2"]
 		if id in ["linear_velocity", "angular_velocity"]:
-			err(e, "PGD0015", "a CharacterBody2D moves by its `velocity` and move_and_slide(): `%s` is a RigidBody2D's." % id)
+			err(e, "PGD0015", "`%s` is only for a RigidBody2D. Move a CharacterBody2D with `velocity` and `move_and_slide()`." % id)
 			return ["", ""]
 	elif info.base != "SimulatedArea2D":
 		map["linear_velocity"] = ["body.velocity", "Vector2"]
@@ -1680,7 +1680,7 @@ func _other_place(e: Dictionary, entity: String, name: String, target: bool) -> 
 		if flat_helper == "":
 			return []
 		if target:
-			err(e, "PGD0060", "another node's `%s` is read here, not set: it moves by its own code, so emit a signal it handles and set it there." % name)
+			err(e, "PGD0060", "`%s` of another node is read-only here. Emit a signal and set it in that node's handler." % name)
 			return ["", ""]
 		lower._helpers_used[flat_helper] = true
 		needs.world = maxi(needs.world, 1)
@@ -1689,7 +1689,7 @@ func _other_place(e: Dictionary, entity: String, name: String, target: bool) -> 
 	if helper == "":
 		return []
 	if target:
-		err(e, "PGD0060", "another node's `%s` is read here, not set: it moves by its own code, so emit a signal it handles and set it there." % name)
+		err(e, "PGD0060", "`%s` of another node is read-only here. Emit a signal and set it in that node's handler." % name)
 		return ["", ""]
 	lower._helpers_used[helper] = true
 	needs.world = maxi(needs.world, 1)
@@ -1708,7 +1708,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		match name:
 			"time_scale":
 				if target:
-					err(e, "PGD0100", "`Match.time_scale` is set directly (`Match.time_scale = 0.5`).")
+					err(e, "PGD0100", "Set `Match.time_scale` with a plain assignment: `Match.time_scale = 0.5`.")
 					return ["", ""]
 				if lower._time_scaled:
 					needs.match_time = maxi(needs.match_time, 1)
@@ -1716,7 +1716,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["1.0", "float"]
 			"delta_time":
 				if target:
-					err(e, "PGD0100", "`Match.delta_time` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.delta_time` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				if lower._time_scaled and not fixed_side:
 					needs.match_time = maxi(needs.match_time, 1)
@@ -1725,13 +1725,13 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["time.dt", "float"]
 			"fixed_delta_time", "dt":
 				if target:
-					err(e, "PGD0100", "`Match.%s` is read-only: only `Match.time_scale` can be set." % name)
+					err(e, "PGD0100", "`Match.%s` is read-only. Only `Match.time_scale` can be set." % name)
 					return ["", ""]
 				needs.time = true
 				return ["time.dt", "float"]
 			"time":
 				if target:
-					err(e, "PGD0100", "`Match.time` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.time` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				if lower._time_scaled:
 					needs.match_time = maxi(needs.match_time, 1)
@@ -1740,7 +1740,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["time.t", "float"]
 			"fixed_time":
 				if target:
-					err(e, "PGD0100", "`Match.fixed_time` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.fixed_time` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				if lower._time_scaled:
 					needs.match_time = maxi(needs.match_time, 1)
@@ -1749,31 +1749,31 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["time.t", "float"]
 			"t":
 				if target:
-					err(e, "PGD0100", "`Match.t` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.t` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				needs.time = true
 				return ["time.t", "float"]
 			"unscaled_delta_time":
 				if target:
-					err(e, "PGD0100", "`Match.unscaled_delta_time` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.unscaled_delta_time` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				if not lower._time_scaled:
-					err(e, "PGD0100", "Use `Match.delta_time`. Unscaled time requires setting `Match.time_scale`.")
+					err(e, "PGD0100", "Use `Match.delta_time`. Unscaled time only exists in a match that sets `Match.time_scale`.")
 					return ["", ""]
 				needs.time = true
 				return ["time.dt", "float"]
 			"unscaled_time":
 				if target:
-					err(e, "PGD0100", "`Match.unscaled_time` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.unscaled_time` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				if not lower._time_scaled:
-					err(e, "PGD0100", "`Match.unscaled_time` only differs from `Match.time` in a match that sets `Match.time_scale`: write `Match.time` (the same every tick, on every machine).")
+					err(e, "PGD0100", "Use `Match.time`. Unscaled time only exists in a match that sets `Match.time_scale`.")
 					return ["", ""]
 				needs.time = true
 				return ["time.t", "float"]
 			"tick":
 				if target:
-					err(e, "PGD0100", "`Match.tick` is read-only: only `Match.time_scale` can be set.")
+					err(e, "PGD0100", "`Match.tick` is read-only. Only `Match.time_scale` can be set.")
 					return ["", ""]
 				needs.time = true
 				return ["time.tick", "int"]
@@ -1788,7 +1788,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return ["Audience.All", "Audience"]
 		if name == "none":
 			return ["Audience.None", "Audience"]
-		err(e, "PGD0022", "`Audience` has `all` and `none` constants (and `only(player)` / `from(players)` methods).")
+		err(e, "PGD0022", "`Audience` has no such constant. Use `all`, `none`, `only(player)` or `from(players)`.")
 		return ["", ""]
 	if obj.k == "name" and obj.id == "Chunks" and not locals.has("Chunks"):
 		if name == "size" or name == "linger":
@@ -1818,13 +1818,13 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	if obj.k == "name" and not locals.has(obj.id) and lower._autoloads.has(obj.id):
 		if lower._signals.get(name, {}).get("world", "") == obj.id:
 			return ["", "WorldSignal:" + name]
-		err(e, "PGD0083", "`%s.%s` isn't a signal %s declares: simulated code reaches an events autoload's signals, `%s.<signal>.emit(...)`, and nothing else of it." % [obj.id, name, obj.id, obj.id])
+		err(e, "PGD0083", "`%s.%s` isn't a signal of %s. Simulated code can only emit signals on an events autoload: `%s.<signal>.emit(...)`." % [obj.id, name, obj.id, obj.id])
 		return ["", ""]
 	# basis.x/y/z: the node's own axes, as Godot's Basis columns are (scaled, for a node that isn't a body)
 	if obj.k == "name" and obj.id == "basis" and not locals.has("basis") and not info.get("fields", {}).has("basis") \
 			and name in ["x", "y", "z"]:
 		if target:
-			err(e, "PGD0028", "`basis.%s` is read in simulated code, not set: set `quaternion`." % name)
+			err(e, "PGD0028", "`basis.%s` is read-only in simulated code. Set `quaternion`." % name)
 			return ["", ""]
 		needs.xf = maxi(needs.xf, 1)
 		var rot := "body.rotation" if body_class else "transform.localRotation"
@@ -1849,30 +1849,30 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var ek := lower.resolve_enum(obj.id, _ctx_cls())
 		if ek != "":
 			if target:
-				err(e, "PGD0031", "`%s.%s` is an enum value: it isn't set." % [obj.id, name])
+				err(e, "PGD0031", "`%s.%s` is an enum value and can't be set." % [obj.id, name])
 				return ["", ""]
 			var einfo: Dictionary = lower._enums[ek]
 			if einfo.members.has(name):
 				return ["%s.%s" % [einfo.purr, name], "Enum:" + ek]
-			err(e, "PGD0022", "enum `%s` has no member `%s`." % [obj.id, name])
+			err(e, "PGD0022", "Enum `%s` has no member `%s`." % [obj.id, name])
 			return ["", ""]
 	if obj.k == "attr" and obj.obj.k == "name" and not locals.has(obj.obj.id):
 		var qek := "%s.%s" % [obj.obj.id, obj.name]
 		if lower._enums.has(qek):
 			if target:
-				err(e, "PGD0031", "`%s.%s` is an enum value: it isn't set." % [qek, name])
+				err(e, "PGD0031", "`%s.%s` is an enum value and can't be set." % [qek, name])
 				return ["", ""]
 			var einfo: Dictionary = lower._enums[qek]
 			if einfo.members.has(name):
 				return ["%s.%s" % [einfo.purr, name], "Enum:" + qek]
-			err(e, "PGD0022", "enum `%s` has no member `%s`." % [qek, name])
+			err(e, "PGD0022", "Enum `%s` has no member `%s`." % [qek, name])
 			return ["", ""]
 	# Another script's const or simulated static var, `Target.SWAY` / `Coin.collected`
 	if obj.k == "name" and not locals.has(obj.id) and (lower._classes.has(obj.id) or lower._systems.has(obj.id)):
 		var k := _const(obj.id, name)
 		if not k.is_empty():
 			if target:
-				err(e, "PGD0031", "`%s.%s` is a constant: it isn't set." % [obj.id, name])
+				err(e, "PGD0031", "`%s.%s` is a constant and can't be set." % [obj.id, name])
 				return ["", ""]
 			return k
 		if lower._classes.has(obj.id):
@@ -1887,13 +1887,13 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				return ["", ""]
 	if obj.k == "name" and locals.get(obj.id, "") == "Ray":
 		if target:
-			err(e, "PGD0079", "what a ray hit is read, not set.")
+			err(e, "PGD0079", "A ray hit is read-only.")
 			return ["", ""]
 		return _ray_field(e, obj.id, name)
 	# What a shape overlapped, `for r in hits: r.collider`: the entity itself
 	if obj.k == "name" and locals.get(obj.id, "") == "ShapeHit":
 		if name != "collider" or target:
-			err(e, "PGD0089", "a simulated shape query's result has `collider` (the body it met), read: `%s` isn't lowered yet." % name)
+			err(e, "PGD0089", "A shape query result's `%s` isn't supported. Use `collider`." % name)
 			return ["", ""]
 		return [obj.id, "Entity"]
 	# A node found by Simulated.find_all: its fields read, its signals emitted
@@ -1902,7 +1902,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var ci: Dictionary = lower._classes[cls]
 		if name == "owner_id":
 			if target:
-				err(e, "PGD0100", "`owner_id` is read-only: call `give_ownership(player)` or `remove_ownership()`.")
+				err(e, "PGD0100", "`owner_id` is read-only. Call `give_ownership(player)` or `remove_ownership()`.")
 				return ["", ""]
 			needs.world = maxi(needs.world, 1)
 			lower._helpers_used["OwnerOf"] = true
@@ -1915,7 +1915,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return row_place
 		if ci.fields.has(name):
 			if target:
-				err(e, "PGD0059", "`%s.%s` is another node's field: a node found by find_all is read here; change it by emitting a signal it handles." % [obj.id, name])
+				err(e, "PGD0059", "`%s.%s` is read-only here. Emit a signal and change the field in that node's handler." % [obj.id, name])
 				return ["", ""]
 			needs.queries[cls] = true
 			return ["%s.%s.%s" % [obj.id, PurrLower._comp_name(cls), name], lower._ctx_type(ci.fields[name].type, cls)]
@@ -1987,7 +1987,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	if o[1].begins_with("Entity"):
 		if name == "owner_id":
 			if target:
-				err(e, "PGD0100", "`owner_id` is read-only: call `give_ownership(player)` or `remove_ownership()`.")
+				err(e, "PGD0100", "`owner_id` is read-only. Call `give_ownership(player)` or `remove_ownership()`.")
 				return ["", ""]
 			needs.world = maxi(needs.world, 1)
 			lower._helpers_used["OwnerOf"] = true
@@ -1996,7 +1996,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
 			return ["", ""]
 		if lower._signals.get(name, {}).has("world"):
-			err(e, "PGD0083", "`%s` is %s's signal, the whole match's, not a node's: emit it as `%s.%s.emit(...)`." % [name, lower._signals[name].world, lower._signals[name].world, name])
+			err(e, "PGD0083", "`%s` is a signal of %s. Emit it with `%s.%s.emit(...)`." % [name, lower._signals[name].world, lower._signals[name].world, name])
 			return ["", ""]
 		if lower._signals.has(name):
 			return [o[0], "Signal:" + name]
@@ -2008,16 +2008,16 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var owner := lower.declaring(other, "fields", name)   # its class or the ancestor that declares it
 		if owner != "":
 			if target:
-				err(e, "PGD0060", "another node's `%s` is set whole (`node.%s = ...`, `+=`), not a part of it: or change it in a signal's handler on that node." % [name, name])
+				err(e, "PGD0060", "Set the whole `%s` of another node (`node.%s = ...`), or change part of it in that node's signal handler." % [name, name])
 				return ["", ""]
 			needs.world = maxi(needs.world, 1)
 			return ["world.Get<%s>(%s).%s" % [owner, o[0], name], lower._ctx_type(lower._classes[owner].fields[name].type)]
 		if other == "":
-			err(e, "PGD0060", "`%s` of a node whose class isn't known here: say it, `(node as Target).%s`, or type the variable (`var t: Target`)." % [name, name])
+			err(e, "PGD0060", "Can't read `%s` without the node's class. Write `(node as Target).%s` or type the variable (`var t: Target`)." % [name, name])
 		else:
-			err(e, "PGD0060", "%s has no field `%s` the match holds: a field with `_` is that machine's own, and a node's place is read from its own script." % [other, name])
+			err(e, "PGD0060", "%s has no simulated field `%s`. Fields starting with `_` are local." % [other, name])
 		return ["", ""]
-	err(e, "PGD0019", "`%s` of a %s isn't lowered yet." % [name, o[1]])
+	err(e, "PGD0019", "`%s` of a %s isn't supported." % [name, o[1]])
 	return ["", ""]
 
 
@@ -2048,7 +2048,7 @@ func _call(e: Dictionary) -> Array:
 	if body_class and getter in ["get_collision_layer_value", "get_collision_mask_value"]:
 		var n := _const_int(e.args[0]) if e.args.size() == 1 else -1
 		if n < 1 or n > 32:
-			err(e, "PGD0090", "`%s` takes a layer's number written there, 1 to 32: `%s(3)`." % [getter, getter])
+			err(e, "PGD0090", "`%s` needs a constant layer number from 1 to 32, e.g. `%s(3)`." % [getter, getter])
 			return ["", ""]
 		_layers_read(false)
 		return ["((layers.%s & 0x%x) != 0)" % ["layer" if getter.contains("layer") else "mask", 1 << (n - 1)], "bool"]
@@ -2057,7 +2057,7 @@ func _call(e: Dictionary) -> Array:
 			return ["(%s.count == 0)" % callee.obj.id, "bool"]
 		if callee.name == "size":
 			return ["%s.count" % callee.obj.id, "int"]
-		err(e, "PGD0089", "what a simulated shape query found is counted, `size()` and `is_empty()`, and gone through, `for r in %s:`." % callee.obj.id)
+		err(e, "PGD0089", "Shape query results support `size()`, `is_empty()` and `for r in %s:`." % callee.obj.id)
 		return ["", ""]
 	if callee.k == "attr" and callee.obj.k == "name" and sys_params.has(callee.obj.id):
 		if sys_params[callee.obj.id].kind == "animator":
@@ -2070,7 +2070,7 @@ func _call(e: Dictionary) -> Array:
 			return _view_call(e, callee.name == "view_verified")
 		if callee.name == "snap":
 			if e.args.size() != 1:
-				err(e, "PGD0100", "`Simulated.snap` takes one target: `Simulated.snap(self)`, `Simulated.snap(other)`, or `Simulated.snap(field)`.")
+				err(e, "PGD0100", "`Simulated.snap` needs one target: `self`, another simulated node or a field.")
 				return ["", ""]
 			var targ: Dictionary = e.args[0]
 			if targ.k == "name" and targ.id == "self":
@@ -2105,17 +2105,17 @@ func _call(e: Dictionary) -> Array:
 				return ["", ""]
 			if v[1] == "Entity" or lower._classes.has(v[1]):
 				return ["%s.Snap()" % v[0], "void"]
-			err(e, "PGD0100", "`Simulated.snap(...)` snaps `self`, another simulated node, or a simulated field (got `%s`)." % v[1])
+			err(e, "PGD0100", "`Simulated.snap` can't snap `%s`. Use `self`, another simulated node or a simulated field." % v[1])
 			return ["", ""]
 		if callee.name in PurrGDParser.REG_KINDS:
-			err(e, "PGD0097", "`Simulated.%s(...)` goes at the top of `_ready()`, outside any `if`, loop, or other function." % callee.name)
+			err(e, "PGD0097", "Move `Simulated.%s(...)` to the top of `_ready()`, outside any branch or loop." % callee.name)
 			return ["", ""]
 		if callee.name == "send_command":
 			err(e, "PGD0097", "Call `Simulated.send_command` from local code. Send a signal inside the match.")
 			return ["", ""]
 		if callee.name == "find_all":
 			if e.args.size() != 1 or e.args[0].k != "name" or not lower._classes.has(e.args[0].id):
-				err(e, "PGD0068", "`Simulated.find_all` takes a simulated class: `Simulated.find_all(Enemy)`.")
+				err(e, "PGD0068", "`Simulated.find_all` needs a simulated class: `Simulated.find_all(Enemy)`.")
 				return ["", ""]
 			var cls: String = e.args[0].id
 			needs.queries[cls] = needs.queries.get(cls, false)
@@ -2171,11 +2171,11 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PurrAnimator" and not locals.has("PurrAnimator"):
 		if callee.name == "string_to_hash":
 			if e.args.size() != 1 or e.args[0].k != "str":
-				err(e, "PGD0022", "`PurrAnimator.string_to_hash` takes a constant string literal (`PurrAnimator.string_to_hash(\"Punch\")`).")
+				err(e, "PGD0022", "`PurrAnimator.string_to_hash` needs a string literal: `PurrAnimator.string_to_hash(\"Punch\")`.")
 				return ["", ""]
 			lower.uses_animator = true
 			return [_anim_hash_text(PurrLower.animator_hash(e.args[0].text)), "int"]
-		err(e, "PGD0022", "`PurrAnimator.%s(...)` isn't a static method of PurrAnimator (use `PurrAnimator.string_to_hash(\"...\")`)." % callee.name)
+		err(e, "PGD0022", "`PurrAnimator.%s` isn't a static method. Use `PurrAnimator.string_to_hash(\"...\")`." % callee.name)
 		return ["", ""]
 	# PurrMeshCollider.set_mesh / set_triangles / clear
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PurrMeshCollider" and not locals.has("PurrMeshCollider"):
@@ -2209,11 +2209,11 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "name" and callee.id == "str":
 		return _str_call(e)
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "RandomNumberGenerator" and not locals.has("RandomNumberGenerator"):
-		err(e, "PGD0020", "`RandomNumberGenerator` isn't used in simulated code (the match seeds its own deterministic random): use `randf()`, `randi()`, `randf_range()`, or `randi_range()` instead.")
+		err(e, "PGD0020", "Use `randf()`, `randi()`, `randf_range()` or `randi_range()` instead of `RandomNumberGenerator`. They give every machine the same values.")
 		return ["", ""]
 	if callee.k == "name" and callee.id in ["preload", "load"]:
 		if e.args.size() != 1 or e.args[0].k != "str" or not str(e.args[0].text).ends_with(".tscn") and not str(e.args[0].text).ends_with(".scn"):
-			err(e, "PGD0070", "`%s` in simulated code takes a scene's path: `preload(\"res://bullet.tscn\")`." % callee.id)
+			err(e, "PGD0070", "`%s` needs a scene path in simulated code: `preload(\"res://bullet.tscn\")`." % callee.id)
 			return ["", ""]
 		return [str(lower.scene_of(e.args[0].text)), "PackedScene"]
 	# Calls on a node: this one (a bare name or self.) or another
@@ -2285,29 +2285,29 @@ func _call(e: Dictionary) -> Array:
 			return ["Math.%s(%s)" % [MATH[name], joined], type]
 		if name in ["randf", "randi", "randf_range", "randi_range"]:
 			if kind == "const":
-				err(e, "PGD0017", "a field's first value is a literal (`= 2.0`, `= Vector3(0, 1, 0)`): `%s()` can't be worked out before the match." % name)
+				err(e, "PGD0017", "`%s()` can't be used in a field's initial value. Use a literal such as `2.0` or `Vector3(0, 1, 0)`." % name)
 				return ["", ""]
 			match name:
 				"randf":
 					if args.size() != 0:
-						err(e, "PGD0020", "`randf()` takes no arguments; for a range, use `randf_range(from, to)`.")
+						err(e, "PGD0020", "`randf()` takes no arguments. For a range, use `randf_range(from, to)`.")
 						return ["", ""]
 					return ["Random.NextFloat()", "float"]
 				"randi":
 					if args.size() != 0:
-						err(e, "PGD0020", "`randi()` takes no arguments; for a range, use `randi_range(from, to)`.")
+						err(e, "PGD0020", "`randi()` takes no arguments. For a range, use `randi_range(from, to)`.")
 						return ["", ""]
 					return ["Random.NextInt()", "int"]
 				"randf_range":
 					if args.size() != 2:
-						err(e, "PGD0020", "`randf_range(from, to)` takes two arguments: `randf_range(0.0, 1.0)`.")
+						err(e, "PGD0020", "`randf_range` takes two arguments, e.g. `randf_range(0.0, 1.0)`.")
 						return ["", ""]
 					if args[0][0] == "" or args[1][0] == "":
 						return ["", ""]
 					return ["Random.NextFloat(%s, %s)" % [args[0][0], args[1][0]], "float"]
 				"randi_range":
 					if args.size() != 2:
-						err(e, "PGD0020", "`randi_range(from, to)` takes two arguments: `randi_range(1, 6)`.")
+						err(e, "PGD0020", "`randi_range` takes two arguments, e.g. `randi_range(1, 6)`.")
 						return ["", ""]
 					if args[0][0] == "" or args[1][0] == "":
 						return ["", ""]
@@ -2315,13 +2315,13 @@ func _call(e: Dictionary) -> Array:
 					var hi: String = "%s + 1" % args[1][0] if e.args[1].k in ["num", "name", "attr", "call"] else "(%s) + 1" % args[1][0]
 					return ["Random.NextInt(%s, %s)" % [args[0][0], hi], "int"]
 		if name in ["randomize", "seed", "randfn", "rand_from_seed"]:
-			err(e, "PGD0020", "`%s` isn't used in simulated code (the match seeds its own deterministic random): use `randf()`, `randi()`, `randf_range()`, or `randi_range()` instead." % name)
+			err(e, "PGD0020", "`%s` isn't supported in simulated code. Use `randf()`, `randi()`, `randf_range()` or `randi_range()`." % name)
 			return ["", ""]
 		var extra_hint := ""
 		if name in ["get_node", "get_node_or_null"]:
-			extra_hint = " In simulated code, reach other nodes through `@export` fields, `Simulated.find_all(Class)`, or a `SimulatedSystem` multi-component query (for `SimulatedComponent` children); use `get_node(...)` in `_ready()`, `_process()`, or `Simulated.view(...)`."
+			extra_hint = " To reach other nodes in simulated code, use an `@export` field or `Simulated.find_all(Class)`."
 		elif name.begins_with("_") and not name in ["_ready", "_process", "_physics_process", "_input", "_unhandled_input", "_enter_tree", "_exit_tree"]:
-			extra_hint = " Functions starting with `_` (not bound with `Simulated.on`/`command`) are local-only; remove the leading `_` to make it a simulated helper."
+			extra_hint = " Functions starting with `_` are local. Remove the leading `_` to call it in simulated code."
 		err(e, "PGD0021", "Cannot call `%s` in simulation. Move local work to a view or `_process`.%s" % [name, extra_hint])
 		return ["", ""]
 	var mutating_recv: bool = name in PurrLower.MUTATING_METHODS
@@ -2378,7 +2378,7 @@ func _call(e: Dictionary) -> Array:
 				return ["Godot.Impulse(world, %s, %s)" % [o[0], joined], "void"]
 			"give_ownership":
 				if args.size() != 1:
-					err(e, "PGD0100", "`give_ownership(player)` takes one player argument.")
+					err(e, "PGD0100", "`give_ownership` takes one player: `give_ownership(player)`.")
 					return ["", ""]
 				return ["%s.Add(Owner { player = %s })" % [o[0], _as_player_id(args[0])], "void"]
 			"remove_ownership":
@@ -2387,19 +2387,19 @@ func _call(e: Dictionary) -> Array:
 					return ["", ""]
 				return ["%s.Remove(Owner)" % o[0], "void"]
 			"set_multiplayer_authority":
-				err(e, "PGD0100", "`set_multiplayer_authority` isn't used on a simulated node: write `give_ownership(player)` (or `remove_ownership()`).")
+				err(e, "PGD0100", "Use `give_ownership(player)` or `remove_ownership()` instead of `set_multiplayer_authority` on a simulated node.")
 				return ["", ""]
 			"get_multiplayer_authority":
-				err(e, "PGD0100", "`get_multiplayer_authority()` isn't used on a simulated node: read `owner_id`.")
+				err(e, "PGD0100", "Read `owner_id` instead of `get_multiplayer_authority()` on a simulated node.")
 				return ["", ""]
 		if o[1].begins_with("Entity:"):
 			var call := _other_call(e, o[0], o[1].substr(7), name, texts)
 			if not call.is_empty():
 				return call
 		elif lower._classes.values().any(func(c): return c.funcs.any(func(f): return f.name == name)):
-			err(e, "PGD0071", "`%s()` of a node whose class isn't known here: say it, `(node as Target).%s()`, or type the variable (`var t: Target`)." % [name, name])
+			err(e, "PGD0071", "Can't call `%s()` without the node's class. Write `(node as Target).%s()` or type the variable (`var t: Target`)." % [name, name])
 			return ["", ""]
-		err(e, "PGD0071", "`%s()` of another node isn't lowered yet: emit a signal it handles." % name)
+		err(e, "PGD0071", "`%s()` can't be called on another node. Emit a signal it handles." % name)
 		return ["", ""]
 	if o[1].begins_with("Vector") and VECTOR_METHODS.has(name):
 		var m: Array = VECTOR_METHODS[name]
@@ -2422,7 +2422,7 @@ func _call(e: Dictionary) -> Array:
 				return ["Math.Dot(%s, %s)" % [o[0], texts[0]], "float"]
 			"get_euler":
 				if args.size() > 1:
-					err(e, "PGD0022", "`Quaternion.get_euler()` takes no arguments (YXZ order) in simulated code.")
+					err(e, "PGD0022", "`Quaternion.get_euler()` takes no arguments in simulated code. Its order is YXZ.")
 					return ["", ""]
 				lower._extra_helpers["QuatToEuler"] = "    float3 QuatToEuler(quaternion q)\n    {\n        float4 v = Math.Normalize(q).value;\n        float sinx = Math.Clamp(2.0 * (v.w * v.x - v.y * v.z), -1.0, 1.0);\n        float ex = Math.Asin(sinx);\n        if (Math.Abs(sinx) >= 0.99999)\n        {\n            float m00 = 1.0 - 2.0 * (v.y * v.y + v.z * v.z);\n            float m20 = 2.0 * (v.x * v.z - v.w * v.y);\n            return float3(ex, Math.Atan2(-m20, m00), 0.0);\n        }\n        float m02 = 2.0 * (v.x * v.z + v.w * v.y);\n        float m22 = 1.0 - 2.0 * (v.x * v.x + v.y * v.y);\n        float m10 = 2.0 * (v.x * v.y + v.w * v.z);\n        float m11 = 1.0 - 2.0 * (v.x * v.x + v.z * v.z);\n        return float3(ex, Math.Atan2(m02, m22), Math.Atan2(m10, m11));\n    }"
 				return ["Godot.QuatToEuler(%s)" % o[0], "Vector3"]
@@ -2447,13 +2447,13 @@ func _own_call(e: Dictionary, name: String) -> Array:
 		}
 		if states3d.has(name):
 			if not e.args.is_empty():
-				err(e, "PGD0093", "`%s` takes nothing: a character moves by its `velocity`." % name)
+				err(e, "PGD0093", "`%s` takes no arguments. Set `velocity` to move the character." % name)
 				return ["", ""]
 			needs.character3d = maxi(needs.character3d, 1)
 			return states3d[name]
 		if name == "move_and_slide":
 			if not e.args.is_empty():
-				err(e, "PGD0093", "`move_and_slide` takes nothing: a character moves by its `velocity`.")
+				err(e, "PGD0093", "`move_and_slide` takes no arguments. Set `velocity` to move the character.")
 				return ["", ""]
 			needs.xf = 2
 			needs.character3d = 2
@@ -2478,7 +2478,7 @@ func _own_call(e: Dictionary, name: String) -> Array:
 			return ["body.impulse += %s" % expr(e.args[0])[0], "void"]
 		"give_ownership":
 			if e.args.size() != 1:
-				err(e, "PGD0100", "`give_ownership(player)` takes one player argument.")
+				err(e, "PGD0100", "`give_ownership` takes one player: `give_ownership(player)`.")
 				return ["", ""]
 			return ["%s.Add(Owner { player = %s })" % [me(), _as_player_id(expr(e.args[0]))], "void"]
 		"remove_ownership":
@@ -2487,10 +2487,10 @@ func _own_call(e: Dictionary, name: String) -> Array:
 				return ["", ""]
 			return ["%s.Remove(Owner)" % me(), "void"]
 		"set_multiplayer_authority":
-			err(e, "PGD0100", "`set_multiplayer_authority` isn't used on a simulated node: write `give_ownership(player)` (or `remove_ownership()`).")
+			err(e, "PGD0100", "Use `give_ownership(player)` or `remove_ownership()` instead of `set_multiplayer_authority` on a simulated node.")
 			return ["", ""]
 		"get_multiplayer_authority":
-			err(e, "PGD0100", "`get_multiplayer_authority()` isn't used on a simulated node: read `owner_id`.")
+			err(e, "PGD0100", "Read `owner_id` instead of `get_multiplayer_authority()` on a simulated node.")
 			return ["", ""]
 	# Its own functions, then those it inherits, nearest first; an ancestor's copied as a class's is that class's
 	var chain: Array = info.get("chain", [info.get("name", "")])
@@ -2505,7 +2505,7 @@ func _own_call(e: Dictionary, name: String) -> Array:
 			return _helper_call(e, copy, cls)
 		for f in ci.funcs:
 			if f.name == name and (ci.cmd_names.has(name) or f.get("rpc", false)):
-				err(e, "PGD0072", "`%s` is a command: this machine's code sends it with `Simulated.send_command(node.%s, [...])`; simulated code calls a helper." % [name, name])
+				err(e, "PGD0072", "Simulated code can't call command `%s`. Call a helper, or send it from local code with `Simulated.send_command(node.%s, [...])`." % [name, name])
 				return ["", ""]
 			if f.name == name and f.read and not name.begins_with("_") and not ci.bound_sim.has(name) and not ci.bound_local.has(name):
 				called[name] = true
@@ -2563,7 +2563,7 @@ func _physics_body_of(node_expr: Dictionary, ctx_type: String, is_self: bool) ->
 
 func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_self: bool, target_node: Dictionary = {}, pre_args = null) -> Array:
 	if e.args.size() < 1 or e.args.size() > 2:
-		err(e, "PGD0104", "`reparent` takes the new parent and an optional `keep_global_transform` bool (`reparent(parent)`, `reparent(parent, false)`, or `reparent(null)` to detach).")
+		err(e, "PGD0104", "`reparent` takes a parent and an optional bool: `reparent(parent)`, `reparent(parent, false)`, or `reparent(null)` to detach.")
 		return ["", ""]
 	var self_body := _physics_body_of(target_node, target_type, is_self)
 	if self_body != "":
@@ -2573,7 +2573,7 @@ func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_
 	if p[0] == "":
 		return ["", ""]
 	if p[1] != "Null" and not p[1].begins_with("Entity"):
-		err(e.args[0], "PGD0104", "`reparent` expects a simulated node or `null`: this is a %s." % p[1])
+		err(e.args[0], "PGD0104", "`reparent` needs a simulated node or `null`. This is a %s." % p[1])
 		return ["", ""]
 	if p[1] != "Null":
 		var parent_body := _physics_body_of(e.args[0], p[1], false)
@@ -2587,7 +2587,7 @@ func _reparent_call(e: Dictionary, target_expr: String, target_type: String, is_
 		if k[0] == "":
 			return ["", ""]
 		if k[1] != "bool":
-			err(e.args[1], "PGD0104", "`reparent`'s second argument (`keep_global_transform`) must be a bool: this is a %s." % k[1])
+			err(e.args[1], "PGD0104", "`keep_global_transform`, the second argument of `reparent`, must be a bool. This is a %s." % k[1])
 			return ["", ""]
 		if e.args[1].k == "bool":
 			if e.args[1].value:
@@ -2627,7 +2627,7 @@ func _hierarchy_call(e: Dictionary, target_expr: String, name: String, pre_args 
 			if idx[0] == "":
 				return ["", ""]
 			if idx[1] != "int":
-				err(e.args[0], "PGD0104", "`get_child(idx)` expects an int index: this is a %s." % idx[1])
+				err(e.args[0], "PGD0104", "`get_child(idx)` needs an int index. This is a %s." % idx[1])
 				return ["", ""]
 			needs.world = maxi(needs.world, 1)
 			return ["world.Child(%s, %s)" % [target_expr, idx[0]], "Entity"]
@@ -2653,18 +2653,18 @@ func _own_call_2d(e: Dictionary, name: String) -> Array:
 		"apply_torque_impulse": [1, 1, false, false], "apply_torque": [1, 1, false, true]}
 	if forces.has(name):
 		if not rigid:
-			err(e, "PGD0094", "`%s` is a RigidBody2D's: %s extends %s%s." % [name, info.name, info.base, ", which moves by its velocity and move_and_slide()" if character else ""])
+			err(e, "PGD0094", "`%s` is only for a RigidBody2D. %s extends %s%s." % [name, info.name, info.base, ", which moves with `velocity` and `move_and_slide()`" if character else ""])
 			return ["", ""]
 		var f: Array = forces[name]
 		if n < f[0] or n > f[1]:
-			err(e, "PGD0094", "`%s` takes %s." % [name, "a Vector2 and where on the body, from its middle (`%s(Vector2(0, -100), Vector2(8, 0))`)" % name if f[2] else ("an amount (float)" if "torque" in name else "a Vector2")])
+			err(e, "PGD0094", "`%s` needs %s." % [name, "a Vector2 and an offset from the body's center (`%s(Vector2(0, -100), Vector2(8, 0))`)" % name if f[2] else ("an amount (float)" if "torque" in name else "a Vector2")])
 			return ["", ""]
 		var a := expr(e.args[0])
 		if a[0] == "":
 			return ["", ""]
 		var torque := "torque" in name
 		if a[1] != ("float" if torque else "Vector2"):
-			err(e.args[0], "PGD0094", "`%s` takes %s: this is a %s." % [name, "a float" if torque else "a Vector2", a[1]])
+			err(e.args[0], "PGD0094", "`%s` needs %s. This is a %s." % [name, "a float" if torque else "a Vector2", a[1]])
 			return ["", ""]
 		needs.xf = 2
 		var amount: String = a[0]
@@ -2678,7 +2678,7 @@ func _own_call_2d(e: Dictionary, name: String) -> Array:
 			if at[0] == "":
 				return ["", ""]
 			if at[1] != "Vector2":
-				err(e.args[1], "PGD0094", "where `%s` pushes the body is a Vector2, from its middle: this is a %s." % [name, at[1]])
+				err(e.args[1], "PGD0094", "The position in `%s` must be a Vector2 offset from the body's center. This is a %s." % [name, at[1]])
 				return ["", ""]
 			# Its turn: where it pushes across the push (Godot's position is from the body's middle, in the world's axes)
 			var j := "(%s)" % amount
@@ -2691,10 +2691,10 @@ func _own_call_2d(e: Dictionary, name: String) -> Array:
 		"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"]}
 	if name == "move_and_slide" or states.has(name):
 		if not character:
-			err(e, "PGD0093", "`%s` is a CharacterBody2D's: %s extends %s." % [name, info.name, info.base])
+			err(e, "PGD0093", "`%s` is only for a CharacterBody2D. %s extends %s." % [name, info.name, info.base])
 			return ["", ""]
 		if n != 0:
-			err(e, "PGD0093", "`%s` takes nothing: a character moves by its `velocity`." % name)
+			err(e, "PGD0093", "`%s` takes no arguments. Set `velocity` to move the character." % name)
 			return ["", ""]
 		if states.has(name):
 			needs.character = maxi(needs.character, 1)
@@ -2734,7 +2734,7 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 	if found.is_empty():
 		return []
 	if lower._classes[cls].cmd_names.has(found.name) or found.get("rpc", false):
-		err(e, "PGD0072", "`%s` is a command: this machine's code sends it with `Simulated.send_command(node.%s, [...])`; simulated code calls a helper." % [name, name])
+		err(e, "PGD0072", "Simulated code can't call command `%s`. Call a helper, or send it from local code with `Simulated.send_command(node.%s, [...])`." % [name, name])
 		return ["", ""]
 	var key: String = "%s.%s" % [cls, found.name]
 	var n: Needs = lower._needs.get(key, Needs.new())
@@ -2979,7 +2979,7 @@ func _helper_call(e: Dictionary, f: Dictionary, cls: String, fn_name := "") -> A
 func _emit_signal(e: Dictionary, target: String, sig: String, args: Array) -> Array:
 	var s: Dictionary = lower._signals[sig]
 	if args.size() != s.params.size():
-		err(e, "PGD0073", "`%s` has %d parameter%s (%s): emit it with as many." % [sig, s.params.size(), "" if s.params.size() == 1 else "s", PurrLower._signature(s.params)])
+		err(e, "PGD0073", "`%s` has %d parameter%s (%s). Emit it with the same number." % [sig, s.params.size(), "" if s.params.size() == 1 else "s", PurrLower._signature(s.params)])
 		return ["", ""]
 	var fields := PackedStringArray()
 	for i in args.size():
@@ -3012,7 +3012,7 @@ func _input(e: Dictionary, name: String) -> Array:
 			var a: Dictionary = e.args[0] if not e.args.is_empty() else {}
 			var key := _key_of(a)
 			if key == "":
-				err(e, "PGD0024", "`Input.%s` takes a key Purr's keyboard has, written as Godot's constant: `Input.%s(KEY_W)`." % [name, name])
+				err(e, "PGD0024", "`Input.%s` needs a supported key constant, e.g. `Input.%s(KEY_W)`." % [name, name])
 				return ["", ""]
 			return ["devices.keyboard.%s.pressed" % key, "bool"]
 		"is_action_pressed", "is_action_just_pressed", "is_action_just_released", "get_action_strength":
@@ -3038,7 +3038,7 @@ func _input(e: Dictionary, name: String) -> Array:
 			if e.args.size() > 4:
 				var d: Dictionary = e.args[4]
 				if d.get("k", "") != "num":
-					err(d, "PGD0086", "`Input.get_vector`'s deadzone is a number written there (`Input.get_vector(\"left\", \"right\", \"up\", \"down\", 0.2)`): the match reads it as the build finds it.")
+					err(d, "PGD0086", "The deadzone of `Input.get_vector` must be a constant, e.g. `Input.get_vector(\"left\", \"right\", \"up\", \"down\", 0.2)`.")
 					return ["", ""]
 				deadzone = float(d.text)
 			if deadzone < 0.0 or e.args.size() <= 4:
@@ -3061,10 +3061,10 @@ func _key_of(a: Dictionary) -> String:
 func _action_of(e: Dictionary, i: int) -> String:
 	var a: Dictionary = e.args[i] if i < e.args.size() else {}
 	if a.get("k", "") != "str":
-		err(e, "PGD0026", "an action is named by a literal (`Input.is_action_pressed(\"jump\")`): the match reads the InputMap's actions as the build finds them.")
+		err(e, "PGD0026", "Name the action with a string literal, e.g. `Input.is_action_pressed(\"jump\")`.")
 		return ""
 	if not InputMap.has_action(a.text) and not ProjectSettings.has_setting("input/" + a.text):
-		err(a, "PGD0027", "the InputMap has no action \"%s\": add it in Project Settings > Input Map, or name one it has." % a.text)
+		err(a, "PGD0027", "The Input Map has no action \"%s\". Add it in Project Settings > Input Map." % a.text)
 		return ""
 	return lower.use_action(a.text)
 
@@ -3105,10 +3105,10 @@ func _is_sim_member(id: String) -> bool:
 func _view_call(e: Dictionary, verified: bool) -> Array:
 	var fn_label := "view_verified" if verified else "view"
 	if not verified and e.args.size() == 2 and e.args[0].k == "lambda":
-		err(e, "PGD0099", "`Simulated.view` takes only the lambda: for server-confirmed delivery, write `Simulated.view_verified(func(): ...)`.")
+		err(e, "PGD0099", "`Simulated.view` takes only a lambda. To wait for the server to confirm it, use `Simulated.view_verified(func(): ...)`.")
 		return ["", ""]
 	if e.args.size() != 1 or e.args[0].k != "lambda" or not e.args[0].params.is_empty():
-		err(e, "PGD0099", "`Simulated.%s` takes a zero-argument lambda: `Simulated.%s(func(): ...)`." % [fn_label, fn_label])
+		err(e, "PGD0099", "`Simulated.%s` needs a lambda without parameters: `Simulated.%s(func(): ...)`." % [fn_label, fn_label])
 		return ["", ""]
 	var lam: Dictionary = e.args[0]
 	var toks: Array = lam.toks
@@ -3129,7 +3129,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 		# Reject nested Simulated.view / Simulated.view_verified
 		if t.k == "ident" and t.text == "Simulated" and i + 2 < n and toks[i + 1].text == "." \
 				and toks[i + 2].text in ["view", "view_verified"]:
-			err(t, "PGD0099", "a `Simulated.view` can't be nested inside another `Simulated.view`.")
+			err(t, "PGD0099", "Don't nest `Simulated.view` calls. Put the code in the outer lambda.")
 			return ["", ""]
 		if t.k != "ident" and not (t.k == "kw" and t.text == "self"):
 			i += 1
@@ -3145,7 +3145,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 		# Case A: `Match.<member>`
 		if t.text == "Match" and i + 2 < n and toks[i + 1].text == "." and toks[i + 2].k == "ident":
 			if i + 3 < n and toks[i + 3].k == "op" and toks[i + 3].text in _VIEW_ASSIGN_OPS:
-				err(t, "PGD0099", "`Simulated.%s` runs on this machine alone and can't change `Match.%s`." % [fn_label, toks[i + 2].text])
+				err(t, "PGD0099", "`Simulated.%s` can't change `Match.%s`. Make the change before the view." % [fn_label, toks[i + 2].text])
 				return ["", ""]
 			var syn := {"k": "attr", "obj": {"k": "name", "id": "Match", "line": t.line, "col": t.col},
 				"name": toks[i + 2].text, "line": t.line, "col": t.col}
@@ -3163,7 +3163,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 			var mname: String = toks[i + 2].text
 			if lower.declaring(t.text, "statics", mname) != "" or lower.declaring(t.text, "consts", mname) != "":
 				if i + 3 < n and toks[i + 3].k == "op" and toks[i + 3].text in _VIEW_ASSIGN_OPS:
-					err(t, "PGD0099", "`Simulated.%s` runs on this machine alone and can't change `%s.%s`." % [fn_label, t.text, mname])
+					err(t, "PGD0099", "`Simulated.%s` can't change `%s.%s`. Make the change before the view." % [fn_label, t.text, mname])
 					return ["", ""]
 				var syn := {"k": "attr", "obj": {"k": "name", "id": t.text, "line": t.line, "col": t.col},
 					"name": mname, "line": t.line, "col": t.col}
@@ -3182,7 +3182,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 					and not (i + 3 < n and toks[i + 3].text == "(") and _is_sim_member(toks[i + 2].text):
 				var mname: String = toks[i + 2].text
 				if i + 3 < n and toks[i + 3].k == "op" and toks[i + 3].text in _VIEW_ASSIGN_OPS:
-					err(t, "PGD0099", "`Simulated.%s` runs on this machine alone and can't change simulated state `%s`." % [fn_label, mname])
+					err(t, "PGD0099", "`Simulated.%s` can't change simulated state `%s`. Make the change before the view." % [fn_label, mname])
 					return ["", ""]
 				var r := expr({"k": "name", "id": mname, "line": t.line, "col": t.col})
 				if r[0] == "":
@@ -3235,7 +3235,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 			continue
 		if renamed.has(id) or locals.has(id) or _is_sim_member(id):
 			if i + 1 < n and toks[i + 1].k == "op" and toks[i + 1].text in _VIEW_ASSIGN_OPS:
-				err(t, "PGD0099", "`Simulated.%s` runs on this machine alone and can't change simulated state `%s`." % [fn_label, id])
+				err(t, "PGD0099", "`Simulated.%s` can't change simulated state `%s`. Make the change before the view." % [fn_label, id])
 				return ["", ""]
 			var r := expr({"k": "name", "id": id, "line": t.line, "col": t.col})
 			if r[0] == "":
@@ -3280,7 +3280,7 @@ func _add_view_capture(captures: Array, cap_by_key: Dictionary, key: String, r: 
 		return cap_by_key[key]
 	var pt := lower.purr_of_ctx(r[1])
 	if pt == "":
-		err(tok, "PGD0099", "can't capture `%s` (%s) in `Simulated.view`: capture a plain value, String, Array, Dictionary, or simulated node." % [tok.text, r[1]])
+		err(tok, "PGD0099", "`Simulated.view` can't capture `%s` (%s). Capture a value, String, Array, Dictionary or simulated node." % [tok.text, r[1]])
 		return ""
 	var pname := "a%d" % captures.size()
 	cap_by_key[key] = pname
@@ -3421,7 +3421,7 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 				return ["%s.Sort(a, b) { return a.CompareTo(b) < 0; }" % recv, "void"]
 			if elem_ctx in ["int", "float"]:
 				return ["%s.Sort(a, b) { return a < b; }" % recv, "void"]
-			err(e, "PGD0022", "`sort()` orders `Array[int]`, `Array[float]`, and `Array[String]`: this is `%s`." % arr_type)
+			err(e, "PGD0022", "`sort()` needs an `Array[int]`, `Array[float]` or `Array[String]`. This is `%s`." % arr_type)
 			return ["", ""]
 		"pop_back":
 			var hname := "PopBack_" + _mangle_type(elem_purr)
@@ -3498,7 +3498,7 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 	var sp: Dictionary = sys_params[pid]
 	if name == "owner_id":
 		if target:
-			err(e, "PGD0100", "`owner_id` is read-only: call `give_ownership(player)` or `remove_ownership()`.")
+			err(e, "PGD0100", "`owner_id` is read-only. Call `give_ownership(player)` or `remove_ownership()`.")
 			return ["", ""]
 		needs.world = maxi(needs.world, 1)
 		lower._helpers_used["OwnerOf"] = true
@@ -3528,12 +3528,12 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 		var xf := _sys_transform(sp.base, name, e, target)
 		if not xf.is_empty():
 			return xf
-		err(e, "PGD0060", "%s has no field `%s` the match holds: a field with `_` is that machine's own, and a node's place is read from its own script." % [cls, name])
+		err(e, "PGD0060", "%s has no simulated field `%s`. Fields starting with `_` are local." % [cls, name])
 		return ["", ""]
 	var xf := _sys_transform(sp.base, name, e, target, pid)
 	if not xf.is_empty():
 		return xf
-	err(e, "PGD0019", "`%s` of a %s isn't lowered yet." % [name, sp.base])
+	err(e, "PGD0019", "`%s` of a %s isn't supported." % [name, sp.base])
 	return ["", ""]
 
 
@@ -3556,7 +3556,7 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 				needs.character = 2 if target else maxi(needs.character, 1)
 				return ["character.velocity", "Vector2"]
 			if id in ["linear_velocity", "angular_velocity"]:
-				err(e, "PGD0015", "a CharacterBody2D moves by its `velocity` and move_and_slide(): `%s` is a RigidBody2D's." % id)
+				err(e, "PGD0015", "`%s` is only for a RigidBody2D. Move a CharacterBody2D with `velocity` and `move_and_slide()`." % id)
 				return ["", ""]
 		var map := {"position": [bvar + ".position", "Vector2"], "global_position": [bvar + ".position", "Vector2"],
 			"rotation": [bvar + ".angle", "float"], "global_rotation": [bvar + ".angle", "float"],
@@ -3568,7 +3568,7 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 			_mark_sys_body(bvar, base, target)
 			return map[id]
 		if id in ["rotation_degrees", "global_rotation_degrees", "transform", "global_transform", "scale", "global_scale", "skew"]:
-			err(e, "PGD0015", "`%s` isn't lowered yet: a simulated 2D body's turn is `rotation` (radians), its place `position` or `global_position`." % id)
+			err(e, "PGD0015", "`%s` isn't supported. Use `rotation` (radians), `position` or `global_position`." % id)
 			return ["", ""]
 		return []
 	if is_body:
@@ -3580,7 +3580,7 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 			_mark_sys_body(bvar, base, target)
 			return map[id]
 		if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis", "scale"]:
-			err(e, "PGD0015", "`%s` isn't lowered yet: a simulated node's rotation is `quaternion` (a Quaternion), its place `position` or `global_position`." % id)
+			err(e, "PGD0015", "`%s` isn't supported. Use `quaternion`, `position` or `global_position`." % id)
 			return ["", ""]
 		return []
 	if base != "SimulatedComponent":
@@ -3593,7 +3593,7 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 			needs.xf = 2 if target else maxi(needs.xf, 1)
 			return map[id]
 		if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis"]:
-			err(e, "PGD0015", "`%s` isn't lowered yet: a simulated node's rotation is `quaternion` (a Quaternion), its place `position` or `global_position`." % id)
+			err(e, "PGD0015", "`%s` isn't supported. Use `quaternion`, `position` or `global_position`." % id)
 			return ["", ""]
 	return []
 
@@ -3613,7 +3613,7 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 			return _hierarchy_call(e, "this", "get_child")
 		"give_ownership":
 			if e.args.size() != 1:
-				err(e, "PGD0100", "`give_ownership(player)` takes one player argument.")
+				err(e, "PGD0100", "`give_ownership` takes one player: `give_ownership(player)`.")
 				return ["", ""]
 			return ["this.Add(Owner { player = %s })" % _as_player_id(expr(e.args[0])), "void"]
 		"remove_ownership":
@@ -3622,10 +3622,10 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 				return ["", ""]
 			return ["this.Remove(Owner)", "void"]
 		"set_multiplayer_authority":
-			err(e, "PGD0100", "`set_multiplayer_authority` isn't used on a simulated node: write `give_ownership(player)` (or `remove_ownership()`).")
+			err(e, "PGD0100", "Use `give_ownership(player)` or `remove_ownership()` instead of `set_multiplayer_authority` on a simulated node.")
 			return ["", ""]
 		"get_multiplayer_authority":
-			err(e, "PGD0100", "`get_multiplayer_authority()` isn't used on a simulated node: read `owner_id`.")
+			err(e, "PGD0100", "Read `owner_id` instead of `get_multiplayer_authority()` on a simulated node.")
 			return ["", ""]
 	var is_body: bool = PurrLower.BASES.get(sp.base, "") != ""
 	var is_flat: bool = sp.base in PurrLower.FLAT_BASES
@@ -3645,12 +3645,12 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 			"apply_torque_impulse": [1, 1, false, false], "apply_torque": [1, 1, false, true]}
 		if forces.has(name):
 			if not rigid:
-				err(e, "PGD0094", "`%s` is a RigidBody2D's: `%s` is %s." % [name, pid, sp.base])
+				err(e, "PGD0094", "`%s` is only for a RigidBody2D. `%s` is %s." % [name, pid, sp.base])
 				return ["", ""]
 			var f: Array = forces[name]
 			var n_args: int = e.args.size()
 			if n_args < f[0] or n_args > f[1]:
-				err(e, "PGD0094", "`%s` takes wrong number of arguments." % name)
+				err(e, "PGD0094", "`%s` takes %s." % [name, "one or two arguments" if f[2] else "one argument"])
 				return ["", ""]
 			var a := expr(e.args[0])
 			if a[0] == "":
@@ -3677,7 +3677,7 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 			"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"]}
 		if name == "move_and_slide" or states.has(name):
 			if not character:
-				err(e, "PGD0093", "`%s` is a CharacterBody2D's: `%s` is %s." % [name, pid, sp.base])
+				err(e, "PGD0093", "`%s` is only for a CharacterBody2D. `%s` is %s." % [name, pid, sp.base])
 				return ["", ""]
 			if states.has(name):
 				needs.character = maxi(needs.character, 1)
@@ -3701,7 +3701,7 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 				return _sys_helper_call(e, pid, sp, copy, hcls)
 			for f in hci.funcs:
 				if f.name == name and (hci.cmd_names.has(name) or f.get("rpc", false)):
-					err(e, "PGD0072", "`%s` is a command: this machine's code sends it with `Simulated.send_command(node.%s, [...])`; simulated code calls a helper." % [name, name])
+					err(e, "PGD0072", "Simulated code can't call command `%s`. Call a helper, or send it from local code with `Simulated.send_command(node.%s, [...])`." % [name, name])
 					return ["", ""]
 				if f.name == name and f.read and not hci.bound_sim.has(name) and not hci.bound_local.has(name):
 					return _sys_helper_call(e, pid, sp, f, hcls)
@@ -3829,7 +3829,7 @@ func _geometry_mesh_method(e: Dictionary, recv: String, name: String, args: Arra
 			return ["%s.GetBounds()" % recv, "Geometry.Bounds"]
 		"valid":
 			return ["%s.Valid()" % recv, "bool"]
-	err(e, "PGD0022", "`Geometry.MeshData.%s(...)` isn't a method of Geometry.MeshData." % name)
+	err(e, "PGD0022", "`Geometry.MeshData` has no method `%s`." % name)
 	return ["", ""]
 
 
@@ -3839,7 +3839,7 @@ func _geometry_bounds_method(e: Dictionary, recv: String, name: String, args: Ar
 		return ["%s.Center()" % recv, "Vector3"]
 	if name == "extents" and args.is_empty():
 		return ["%s.Extents()" % recv, "Vector3"]
-	err(e, "PGD0022", "`Geometry.Bounds.%s(...)` isn't a method of Geometry.Bounds (use `center()` or `extents()`)." % name)
+	err(e, "PGD0022", "`Geometry.Bounds` has no method `%s`. Use `center()` or `extents()`." % name)
 	return ["", ""]
 
 
@@ -3880,7 +3880,7 @@ func _nav_mesh_method(e: Dictionary, recv: String, name: String, args: Array) ->
 			lower._extra_helpers["NavHit_struct"] = "    struct NavHit { bool hit; float3 point; }"
 			lower._extra_helpers["NavHit_fn"] = "    NavHit NavRaycast(Navigation.NavMesh nav, float3 from, float3 to, int mask)\n    {\n        bool blocked = nav.Raycast(from, to, mask, out var pt);\n        return NavHit { hit = blocked, point = pt };\n    }"
 			return ["Godot.NavRaycast(%s, %s, %s, %s)" % [recv, args[0][0], args[1][0], mask], "Navigation.Hit"]
-	err(e, "PGD0022", "`Navigation.NavMesh.%s(...)` isn't a method of Navigation.NavMesh (use `triangle_count`, `build`, `nearest`, `find_path`, or `raycast`)." % name)
+	err(e, "PGD0022", "`Navigation.NavMesh` has no method `%s`. Use `triangle_count`, `build`, `nearest`, `find_path` or `raycast`." % name)
 	return ["", ""]
 
 
@@ -3903,7 +3903,7 @@ func _mesh_collider_call(e: Dictionary, name: String) -> Array:
 			if args.size() != 1:
 				return _bad_arity(e, "PurrMeshCollider.clear", 1)
 			return ["%s.Remove(Box3D.MeshCollider)" % args[0][0], "void"]
-	err(e, "PGD0022", "`PurrMeshCollider.%s(...)` isn't a method of PurrMeshCollider (use `set_mesh`, `set_triangles`, or `clear`)." % name)
+	err(e, "PGD0022", "`PurrMeshCollider` has no method `%s`. Use `set_mesh`, `set_triangles` or `clear`." % name)
 	return ["", ""]
 
 
@@ -3935,7 +3935,7 @@ func _chunks_call(e: Dictionary, name: String) -> Array:
 			if args.size() != 2:
 				return _bad_arity(e, "Chunks.attach", 2)
 			return ["%s.Add(Visibility { group = %s.group })" % [args[0][0], args[1][0]], "void"]
-	err(e, "PGD0022", "`Chunks.%s(...)` isn't a method of Chunks (use `chunk_at`, `set_viewer`, `remove_viewer`, or `attach`)." % name)
+	err(e, "PGD0022", "`Chunks` has no method `%s`. Use `chunk_at`, `set_viewer`, `remove_viewer` or `attach`." % name)
 	return ["", ""]
 
 
@@ -3955,7 +3955,7 @@ func _audience_static_call(e: Dictionary, name: String) -> Array:
 				lower._extra_helpers["AudienceFromInts"] = "    Audience AudienceFromInts(List<int> ids)\n    {\n        mut Audience a = Audience.None;\n        for (var i = 0; i < ids.count; i++)\n            if (ids[i] > 0) a.Add(PlayerID(ids[i] - 1));\n        return a;\n    }"
 				return ["Godot.AudienceFromInts(%s)" % args[0][0], "Audience"]
 			return ["Audience.From(%s)" % args[0][0], "Audience"]
-	err(e, "PGD0022", "`Audience.%s(...)` isn't a static method of Audience (use `Audience.only(player)` or `Audience.from(players)`)." % name)
+	err(e, "PGD0022", "`Audience` has no static method `%s`. Use `Audience.only(player)` or `Audience.from(players)`." % name)
 	return ["", ""]
 
 
@@ -3973,7 +3973,7 @@ func _audience_method(e: Dictionary, recv: String, name: String, args: Array) ->
 			if args.size() != 1:
 				return _bad_arity(e, "Audience.contains", 1)
 			return ["%s.Contains(%s)" % [recv, _as_player_id(args[0])], "bool"]
-	err(e, "PGD0022", "`Audience.%s(...)` isn't a method of Audience (use `add`, `remove`, or `contains`)." % name)
+	err(e, "PGD0022", "`Audience` has no method `%s`. Use `add`, `remove` or `contains`." % name)
 	return ["", ""]
 
 
@@ -4017,14 +4017,14 @@ func _visibility_call(e: Dictionary, name: String) -> Array:
 				return _bad_arity(e, "Visibility.set_component", 3)
 			var target_e := expr(e.args[0])
 			if e.args[1].k != "name" or not lower._classes.has(e.args[1].id):
-				err(e.args[1], "PGD0022", "`Visibility.set_component`'s second argument must be a simulated class name (for example `Visibility.set_component(self, SecretVault, Audience.only(owner_id))`).")
+				err(e.args[1], "PGD0022", "The second argument must be a simulated class, e.g. `Visibility.set_component(self, SecretVault, Audience.only(owner_id))`.")
 				return ["", ""]
 			var cls: String = e.args[1].id
 			var val := expr(e.args[2])
 			if target_e[0] == "" or val[0] == "":
 				return ["", ""]
 			if val[1] != "Audience" and val[1] != "VisibilityGroup":
-				err(e.args[2], "PGD0022", "`Visibility.set_component`'s third argument must be an `Audience` or `VisibilityGroup`, not `%s`." % val[1])
+				err(e.args[2], "PGD0022", "The third argument of `Visibility.set_component` must be an `Audience` or `VisibilityGroup`, not `%s`." % val[1])
 				return ["", ""]
 			needs.world = 2
 			var suffix := "Aud" if val[1] == "Audience" else "Grp"
@@ -4036,7 +4036,7 @@ func _visibility_call(e: Dictionary, name: String) -> Array:
 				return _bad_arity(e, "Visibility.reset_component", 2)
 			var target_e := expr(e.args[0])
 			if e.args[1].k != "name" or not lower._classes.has(e.args[1].id):
-				err(e.args[1], "PGD0022", "`Visibility.reset_component`'s second argument must be a simulated class name (for example `Visibility.reset_component(self, SecretVault)`).")
+				err(e.args[1], "PGD0022", "The second argument must be a simulated class, e.g. `Visibility.reset_component(self, SecretVault)`.")
 				return ["", ""]
 			var cls: String = e.args[1].id
 			if target_e[0] == "":
@@ -4045,7 +4045,7 @@ func _visibility_call(e: Dictionary, name: String) -> Array:
 			var hname := "VisResetComp_%s" % cls
 			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Reset<%s>(); }\n        }\n    }" % [hname, cls]
 			return ["Godot.%s(world, %s)" % [hname, target_e[0]], "void"]
-	err(e, "PGD0022", "`Visibility.%s(...)` isn't a method of Visibility (use `create_group`, `update_group`, `destroy_group`, `set_group`, `set_component`, or `reset_component`)." % name)
+	err(e, "PGD0022", "`Visibility` has no method `%s`. Use `create_group`, `update_group`, `destroy_group`, `set_group`, `set_component` or `reset_component`." % name)
 	return ["", ""]
 
 
@@ -4071,7 +4071,7 @@ func _behavior_tree_call(e: Dictionary, bt_key: String, name: String) -> Array:
 		var call_args := ["purrAgent", bti.param, "time"]
 		call_args.append_array(lower._args(lower._classes[bti.cls], u_no_time, me()))
 		return ["%s(%s)" % [bti.run, ", ".join(call_args)], "BehaviorStatus"]
-	err(e, "PGD0101", "`BehaviorTree.%s(...)` isn't a method (use `run(self)` or `reset(self)`)." % name)
+	err(e, "PGD0101", "`BehaviorTree` has no method `%s` here. Use `run(self)` or `reset(self)`." % name)
 	return ["", ""]
 
 
@@ -4140,7 +4140,7 @@ func _animator_attr(e: Dictionary, a: String, name: String, target: bool) -> Arr
 				return ["", ""]
 			_mark_animator(sys_pid, false)
 			return ["true", "bool"]
-	err(e, "PGD0022", "`PurrAnimator.%s` isn't a simulated property of PurrAnimator." % name)
+	err(e, "PGD0022", "`PurrAnimator` has no simulated property `%s`." % name)
 	return ["", ""]
 
 
@@ -4182,13 +4182,13 @@ func _animator_state_method(e: Dictionary, s: String, name: String) -> Array:
 	lower.uses_animator = true
 	if name in ["is_name", "is_tag"]:
 		if e.args.size() != 1 or e.args[0].k != "str":
-			err(e, "PGD0022", "`%s` takes a constant string literal (`state.%s(\"Jab\")`)." % [name, name])
+			err(e, "PGD0022", "`%s` needs a string literal: `state.%s(\"Jab\")`." % [name, name])
 			return ["", ""]
 		var h := _anim_hash_text(PurrLower.animator_hash(e.args[0].text))
 		if name == "is_name":
 			return ["(%s.shortNameHash == %s || %s.fullPathHash == %s)" % [s, h, s, h], "bool"]
 		return ["(%s.tagHash == %s)" % [s, h], "bool"]
-	err(e, "PGD0022", "`PurrAnimatorStateInfo.%s(...)` isn't a method (use `is_name` or `is_tag`)." % name)
+	err(e, "PGD0022", "`PurrAnimatorStateInfo` has no method `%s`. Use `is_name` or `is_tag`." % name)
 	return ["", ""]
 
 
@@ -4196,10 +4196,10 @@ func _animator_transition_method(e: Dictionary, tr: String, name: String) -> Arr
 	lower.uses_animator = true
 	if name == "is_user_name":
 		if e.args.size() != 1 or e.args[0].k != "str":
-			err(e, "PGD0022", "`is_user_name` takes a constant string literal (`tr.is_user_name(\"Dodge\")`).")
+			err(e, "PGD0022", "`is_user_name` needs a string literal: `tr.is_user_name(\"Dodge\")`.")
 			return ["", ""]
 		return ["(%s.nameHash == %s)" % [tr, _anim_hash_text(PurrLower.animator_hash(e.args[0].text))], "bool"]
-	err(e, "PGD0022", "`PurrAnimatorTransitionInfo.%s(...)` isn't a method (use `is_user_name`)." % name)
+	err(e, "PGD0022", "`PurrAnimatorTransitionInfo` has no method `%s`. Use `is_user_name`." % name)
 	return ["", ""]
 
 
@@ -4316,5 +4316,5 @@ func _animator_method(e: Dictionary, a: String, name: String, sys_pid: String) -
 			if n != 0: return _bad_arity(e, "PurrAnimator.rebind", 0)
 			_mark_animator(sys_pid, true)
 			return ["Animator.Rebind(%s)" % a, "void"]
-	err(e, "PGD0022", "`PurrAnimator.%s(...)` isn't a simulated method of PurrAnimator." % name)
+	err(e, "PGD0022", "`PurrAnimator` has no simulated method `%s`." % name)
 	return ["", ""]

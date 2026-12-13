@@ -1,4 +1,4 @@
-## Procedural geometry built in simulated code: meshes (shapes, welding, normals, tangents, bounds).
+## Meshes built in simulated code.
 ##   var mesh := Geometry.MeshData.new()
 ##   mesh.add_box(Vector3.ZERO, Vector3(2, 1, 2))
 ##   mesh.weld(0.001)

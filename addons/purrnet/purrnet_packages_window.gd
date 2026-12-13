@@ -205,7 +205,7 @@ func _show_account() -> void:
 	for child in _account.get_children():
 		child.queue_free()
 	if auth.signing_in():
-		_account.add_child(_small_label("Finish signing in in the browser..."))
+		_account.add_child(_small_label("Finish signing in in your browser..."))
 		_account.add_child(_small_button("Cancel", func() -> void: auth.cancel(); _show_account()))
 	elif PurrNetAuth.api_key() != "":
 		if not _user.is_empty():
@@ -289,20 +289,20 @@ func ask_key() -> void:
 func paste_key(key: String) -> String:
 	key = key.strip_edges()
 	if key == "":
-		return "No API key was pasted: copy it from %s and paste it" % _PROFILE
+		return "Paste an API key first. Copy it from %s." % _PROFILE
 	var why := PurrNetAuth.keep(key)
 	if why != "":
 		return why
 	var me := await _client.fetch_me()
 	if me.get("refused", false):
 		PurrNetAuth.clear()
-		return "That API key isn't valid (purrnet.dev refused it): copy it again from %s" % _PROFILE
+		return "This API key isn't valid. Copy it again from %s." % _PROFILE
 	auth.cancel()
 	_user = me.user
 	_show_account()
 	refresh()
 	if me.error != "":
-		return "The key is kept, but who it is couldn't be asked: " + me.error
+		return "The key was saved, but the account couldn't be checked. " + me.error
 	return ""
 
 
@@ -451,12 +451,12 @@ func _show_detail() -> void:
 	if p.get("has_access", true) == false:
 		var tier := str(p.get("required_tier", "")).capitalize()
 		var page := _WEBSITE + str(p.get("slug", ""))
-		_detail.add_child(_text(("Your account doesn't have the %s membership this package needs: see %s" if PurrNetAuth.api_key() != ""
-			else "This package needs the %s membership: Sign In (at the top) with an account that has it, or see %s") % [tier, page], _update()))
+		_detail.add_child(_text(("This package needs the %s membership, which your account doesn't have. See %s." if PurrNetAuth.api_key() != ""
+			else "This package needs the %s membership. Sign in with an account that has it, or see %s.") % [tier, page], _update()))
 	else:
 		_detail.add_child(HSeparator.new())
 		if release.is_empty() and dev.is_empty():
-			_detail.add_child(_text("No version of it is released yet.", _muted()))
+			_detail.add_child(_text("This package has no released version yet.", _muted()))
 		for channel in ["release", "dev"]:
 			var versions := PurrNetCatalog.channel_versions(p, channel)
 			if versions.is_empty():
@@ -598,7 +598,7 @@ func _on_install(p: Dictionary, version: Dictionary) -> void:
 			var dv := PurrNetCatalog.newest(d, "release")
 			if dv.is_empty():
 				dv = PurrNetCatalog.newest(d, "dev")
-			why = await _client.install(d, dv, addons) if not dv.is_empty() else "%s, which %s needs, has no version released" % [d.get("display_name", d.addon), p.get("display_name", p.addon)]
+			why = await _client.install(d, dv, addons) if not dv.is_empty() else "%s has no released version, and %s needs it." % [d.get("display_name", d.addon), p.get("display_name", p.addon)]
 			if why != "":
 				break
 			did.append(d)
@@ -660,7 +660,7 @@ func _finish(did: Array, why: String, what: String) -> void:
 		var names := ", ".join(did.map(func(p) -> String: return str(p.get("display_name", p.addon))))
 		var ask := ConfirmationDialog.new()
 		ask.title = "Restart Godot"
-		ask.dialog_text = "%s %s. Godot loads a package's library when it starts: restart now to use it?" % [names, "is " + what if did.size() == 1 else "are " + what]
+		ask.dialog_text = "%s %s. Restart Godot now to finish?" % [names, "is " + what if did.size() == 1 else "are " + what]
 		ask.ok_button_text = "Restart"
 		ask.cancel_button_text = "Later"
 		ask.confirmed.connect(func() -> void: editor.restart())

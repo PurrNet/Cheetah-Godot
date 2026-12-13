@@ -12,23 +12,23 @@ namespace PurrNet.Simulation
 
         public static float Size
         {
-            get => throw new InvalidOperationException("Chunks.Size is simulated only.");
-            set => throw new InvalidOperationException("Chunks.Size is simulated only.");
+            get => throw new InvalidOperationException("Chunks.Size only works in simulated code.");
+            set => throw new InvalidOperationException("Chunks.Size only works in simulated code.");
         }
 
         public static int Linger
         {
-            get => throw new InvalidOperationException("Chunks.Linger is simulated only.");
-            set => throw new InvalidOperationException("Chunks.Linger is simulated only.");
+            get => throw new InvalidOperationException("Chunks.Linger only works in simulated code.");
+            set => throw new InvalidOperationException("Chunks.Linger only works in simulated code.");
         }
 
-        public static Vector3I ChunkAt(Vector3 position, float size) => throw new InvalidOperationException("Chunks.ChunkAt is simulated only.");
+        public static Vector3I ChunkAt(Vector3 position, float size) => throw new InvalidOperationException("Chunks.ChunkAt only works in simulated code.");
 
-        /// <summary>Scopes <paramref name="target"/>'s network visibility to <paramref name="chunk"/>'s audience.</summary>
-        public static void Attach(Node target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach is simulated only.");
+        /// <summary>Shows <paramref name="target"/> only to players who receive <paramref name="chunk"/>.</summary>
+        public static void Attach(Node target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach only works in simulated code.");
 
-        /// <summary>Scopes <paramref name="target"/>'s network visibility to <paramref name="chunk"/>'s audience.</summary>
-        public static void Attach(Entity target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach is simulated only.");
+        /// <summary>Shows <paramref name="target"/> only to players who receive <paramref name="chunk"/>.</summary>
+        public static void Attach(Entity target, Chunk chunk) => throw new InvalidOperationException("Chunks.Attach only works in simulated code.");
     }
 
     public struct Chunk
@@ -40,7 +40,7 @@ namespace PurrNet.Simulation
         public int Seen;
         public bool Unloading;
 
-        public Vector3 Center => throw new InvalidOperationException("Chunk.Center is simulated only.");
-        public string Key => throw new InvalidOperationException("Chunk.Key is simulated only.");
+        public Vector3 Center => throw new InvalidOperationException("Chunk.Center only works in simulated code.");
+        public string Key => throw new InvalidOperationException("Chunk.Key only works in simulated code.");
     }
 }

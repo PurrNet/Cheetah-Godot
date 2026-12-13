@@ -24,7 +24,7 @@ func start(address: String, game: String) -> String:
 	var err := _socket.bind(PORT, address)
 	if err != OK:
 		_socket = null
-		return "Purr: Godot can't listen for hosts on UDP port %d at %s (%s): another program has it. Close it, or join by the host's address." % [PORT, address, error_string(err)]
+		return "Purr: can't listen for hosts on UDP port %d at %s (%s). Close the program using that port, or join by the host's address." % [PORT, address, error_string(err)]
 	return ""
 
 

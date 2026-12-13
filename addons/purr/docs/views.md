@@ -87,7 +87,7 @@ For a teleport, call `Simulated.snap(self)` (or `Simulated.snap(other)` / `Simul
 
 ## Reacting when a field changes
 
-To run code automatically whenever a simulated field changes — either in the match or on this machine when it hears the change — bind a field-change handler directly instead of polling the previous value yourself.
+To run code when a simulated field changes, bind a field-change handler instead of polling the previous value. It runs in the match, or on this machine when it hears the change.
 
 ```gdscript
 class_name Forge

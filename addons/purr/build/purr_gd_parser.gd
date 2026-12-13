@@ -52,7 +52,7 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 				rpc_tok = t
 			_skip_parens()
 			if t.text == "@tool":
-				_error(t, "PGD0030", "a simulated script isn't a tool script: take `@tool` off (the editor never runs the simulation's code).")
+				_error(t, "PGD0030", "Remove `@tool`. The editor never runs simulated code.")
 		elif _is(t, "class_name"):
 			_i += 1
 			c.name = _expect_ident().text
@@ -127,10 +127,10 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 		elif _is(t, "enum"):
 			_parse_enum(c)
 		elif _is(t, "class"):
-			_error(t, "PGD0032", "`%s` in a simulated script isn't lowered yet: the simulation's state is its typed fields." % t.text)
+			_error(t, "PGD0032", "`%s` isn't supported in a simulated script. Use typed fields for match state." % t.text)
 			return c
 		else:
-			_error(t, "PGD0033", "`%s` wasn't expected here." % t.text)
+			_error(t, "PGD0033", "Unexpected `%s`." % t.text)
 			return c
 	if c.name == "":
 		c.name = _pascal(file.get_file().get_basename())
@@ -161,7 +161,7 @@ func _parse_enum(c: Dictionary) -> void:
 				return
 			var ev := _eval_enum_int(vexpr, member_vals)
 			if not ev.ok:
-				_error(m, "PGD0032", "enum value for `%s` must be an integer constant." % m.text)
+				_error(m, "PGD0032", "The value of `%s` must be an integer constant." % m.text)
 				return
 			val = ev.val
 		member_vals[m.text] = val
@@ -418,7 +418,7 @@ func _tokens(s: String) -> Array:
 				indents.pop_back()
 				out.append({"k": "dedent", "text": "", "line": line, "col": 1, "pos": i, "end": i})
 			if width != indents.back():
-				_error({"line": line, "col": width + 1}, "PGD0034", "this line's indentation matches no block above it.")
+				_error({"line": line, "col": width + 1}, "PGD0034", "This line's indentation matches no block above it.")
 				return out + [{"k": "eof", "text": "", "line": line, "col": 1, "pos": n, "end": n}]
 		var ch := s[i]
 		var col := _col(s, i)
@@ -500,7 +500,7 @@ func _tokens(s: String) -> Array:
 					out.append({"k": "op", "text": "$", "line": line, "col": col, "pos": i, "end": i + 1})
 					i += 1
 					continue
-				_error({"line": line, "col": col}, "PGD0035", "`%s` isn't GDScript this reads." % ch)
+				_error({"line": line, "col": col}, "PGD0035", "Unexpected character `%s`." % ch)
 				return out + [{"k": "eof", "text": "", "line": line, "col": col, "pos": i, "end": i}]
 			if found in ["(", "[", "{"]:
 				depth += 1
@@ -556,7 +556,7 @@ func _accept(word: String) -> bool:
 func _expect(word: String) -> Dictionary:
 	var t: Dictionary = _peek()
 	if not _is(t, word):
-		_error(t, "PGD0036", "expected `%s` here, not `%s`." % [word, t.text if t.text != "" else t.k])
+		_error(t, "PGD0036", "Expected `%s`, found `%s`." % [word, t.text if t.text != "" else t.k])
 		return t
 	return _next()
 
@@ -564,7 +564,7 @@ func _expect(word: String) -> Dictionary:
 func _expect_ident() -> Dictionary:
 	var t: Dictionary = _peek()
 	if t.k != "ident":
-		_error(t, "PGD0037", "expected a name here, not `%s`." % (t.text if t.text != "" else t.k))
+		_error(t, "PGD0037", "Expected a name, found `%s`." % (t.text if t.text != "" else t.k))
 		return {"k": "ident", "text": "", "line": t.line, "col": t.col}
 	return _next()
 
@@ -622,7 +622,7 @@ func _var_decl(class_level := false) -> Dictionary:
 		if _accept("="):
 			v.value = _expr()
 	if _is(_peek(), ":") and v.value == null:
-		_error(_peek(), "PGD0038", "a property's getter and setter aren't lowered in a simulated script.")
+		_error(_peek(), "PGD0038", "Property getters and setters aren't supported in a simulated script. Use a plain field.")
 	_end_line()
 	if v.type == "" and v.get("inferred", false) and v.value != null:
 		v.type = _literal_type(v.value)
@@ -652,7 +652,7 @@ func _end_line() -> void:
 	if t.k == "newline":
 		_i += 1
 	elif t.k != "eof" and t.k != "dedent":
-		_error(t, "PGD0039", "`%s` wasn't expected after this statement." % t.text)
+		_error(t, "PGD0039", "Unexpected `%s` after this statement." % t.text)
 		while _peek().k != "newline" and _peek().k != "eof":
 			_i += 1
 
@@ -730,7 +730,7 @@ func _suite() -> Array:
 		return [one] if not one.is_empty() else []
 	_i += 1
 	if _peek().k != "indent":
-		_error(_peek(), "PGD0040", "a block is indented under the line that opens it.")
+		_error(_peek(), "PGD0040", "Indent the block under the line that opens it.")
 		return []
 	_i += 1
 	var body := []
@@ -810,10 +810,10 @@ func _statement() -> Dictionary:
 		var value := _expr()
 		_end_line()
 		if not (e.k in ["name", "attr", "index"]):
-			_error(op, "PGD0042", "only a field, a local or a member of one is assigned.")
+			_error(op, "PGD0042", "Only a field, a local or one of their members can be assigned.")
 		return {"k": "assign", "target": e, "op": op.text, "value": value, "line": t.line, "col": t.col}
 	if op.k == "op" and op.text == "**=":
-		_error(op, "PGD0043", "`**=` isn't lowered: write `x = x ** y`.")
+		_error(op, "PGD0043", "`**=` isn't supported. Write `x = x ** y`.")
 	_end_line()
 	return {"k": "expr", "e": e, "line": t.line, "col": t.col}
 
@@ -826,7 +826,7 @@ func _match() -> Dictionary:
 	_expect(":")
 	_accept_kind("newline")
 	if not _accept_kind("indent"):
-		_error(_peek(), "PGD0040", "a `match`'s branches are indented under it.")
+		_error(_peek(), "PGD0040", "Indent the branches under their `match`.")
 		return {}
 	while _peek().k != "dedent" and _peek().k != "eof" and errors.is_empty():
 		if _accept_kind("newline"):
@@ -835,7 +835,7 @@ func _match() -> Dictionary:
 		while errors.is_empty():
 			var p: Dictionary = _peek()
 			if _is(p, "var") or _is(p, "[") or _is(p, "{"):
-				_error(p, "PGD0041", "a `match` pattern that binds a name, an array's or a dictionary's isn't lowered: match values (`1, 2:`), constants and `_`, with `when` for the rest.")
+				_error(p, "PGD0041", "This `match` pattern isn't supported. Match values (`1, 2:`), constants or `_`, with `when` for conditions.")
 				return {}
 			b.patterns.append(_expr())
 			if not _accept(","):
@@ -975,7 +975,7 @@ func _primary() -> Dictionary:
 				return _lambda(t)
 		"op":
 			if t.text == "$":
-				_error(t, "PGD0035", "`$` isn't GDScript this reads: write `get_node(\"Node\") as T`.")
+				_error(t, "PGD0035", "`$` isn't supported here. Write `get_node(\"Node\") as T`.")
 				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "(":
 				var e := _expr()
@@ -1008,7 +1008,7 @@ func _primary() -> Dictionary:
 				for k in range(from, _i):
 					raw += str(_toks[k].get("text", ""))
 				return {"k": "dictionary", "pairs": pairs, "text": raw, "line": t.line, "col": t.col}
-	_error(t, "PGD0046", "`%s` wasn't expected here." % (t.text if t.text != "" else t.k))
+	_error(t, "PGD0046", "Unexpected `%s`." % (t.text if t.text != "" else t.k))
 	return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 
 

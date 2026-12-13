@@ -10,7 +10,7 @@ const CS_SETTING := "purr/purr_cs_path"
 
 var _dock: PurrDock
 var _checking := false
-var _share := preload("res://addons/purr/build/purr_shared_play.gd").new()
+var _edits: RefCounted   # the host's edits in every editor of its match (notes/shared-play.md)
 
 
 func _enter_tree() -> void:
@@ -31,6 +31,12 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.HOST_MIGRATION, false)
 	ProjectSettings.set_as_basic(PurrBuild.HOST_MIGRATION, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.HOST_MIGRATION, "type": TYPE_BOOL})
+	# Who may join: none named, and anyone may
+	if not ProjectSettings.has_setting(PurrAuthentication.SETTING):
+		ProjectSettings.set_setting(PurrAuthentication.SETTING, "")
+	ProjectSettings.set_initial_value(PurrAuthentication.SETTING, "")
+	ProjectSettings.set_as_basic(PurrAuthentication.SETTING, true)
+	ProjectSettings.add_property_info({"name": PurrAuthentication.SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_FILE, "hint_string": "*.gd"})
 	if not ProjectSettings.has_setting(PurrBuild.MAX_PLAYERS):
 		ProjectSettings.set_setting(PurrBuild.MAX_PLAYERS, 4)
 	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, 4)
@@ -53,7 +59,6 @@ func _enter_tree() -> void:
 	add_control_to_bottom_panel(_dock, "Purr")
 	add_tool_menu_item("Purr: Build", _build_now)
 	add_tool_menu_item("Purr: Check", _check_now)
-	add_tool_menu_item("Purr: Shared Play...", func() -> void: _share.show(EditorInterface.get_base_control()))
 	add_tool_menu_item("Purr: Build Dedicated Server...", _build_server)
 	resource_saved.connect(_saved)
 	_actions = _input_map()
@@ -62,6 +67,8 @@ func _enter_tree() -> void:
 	_export = PurrExport.new()
 	add_export_plugin(_export)
 	_debugger = PurrDebugger.new()
+	_edits = preload("res://addons/purr/build/purr_edits.gd").new(_debugger, _dock.show_note)
+	_debugger.edits = _edits
 	add_debugger_plugin(_debugger)   # the debugger's Purr tab: where the match's time goes
 	# A released addon's own purr, fetched the first time it's needed on this machine, without asking
 	PurrToolchain.the().begin()
@@ -94,8 +101,7 @@ var _scanning: PurrBuild.Shared.Watch
 
 # The addon's own purr on its way, and any background save/hot-reload build: polled without blocking the editor thread
 func _process(_delta: float) -> void:
-	if not _share.watch.is_empty():
-		_share.poll(EditorInterface.is_playing_scene(), _dock)
+	_edits.poll()
 	if _bg_thread != null and not _bg_thread.is_alive():
 		var result: Variant = _bg_thread.wait_to_finish()
 		_bg_thread = null
@@ -119,8 +125,8 @@ func _process(_delta: float) -> void:
 			var now := snappedf(own.progress(), 0.01)
 			if now != _fetching_shown and _dock:
 				_fetching_shown = now
-				_dock.show_note("Purr: fetching purr %s, which builds the game (%d%%)%s" % [own.version, int(now * 100.0),
-					": the game plays when it's here" if _play_when_fetched else ""])
+				_dock.show_note("Purr: downloading purr %s, which builds the game (%d%%)%s" % [own.version, int(now * 100.0),
+					". Play starts when it's done" if _play_when_fetched else ""])
 		PurrToolchain.Phase.READY, PurrToolchain.Phase.FAILED:
 			if not _watching:
 				return
@@ -142,7 +148,6 @@ func _exit_tree() -> void:
 	if _scan_task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_scan_task)
 		_scan_task = -1
-	_share.stop()
 	_join_bg()
 	PurrToolchain.the().stop()
 	resource_saved.disconnect(_saved)
@@ -151,12 +156,13 @@ func _exit_tree() -> void:
 	if _export:
 		remove_export_plugin(_export)
 		_export = null
+	_edits.stop()
 	if _debugger:
 		remove_debugger_plugin(_debugger)
+		_debugger.edits = null
 		_debugger = null
 	remove_tool_menu_item("Purr: Build")
 	remove_tool_menu_item("Purr: Check")
-	remove_tool_menu_item("Purr: Shared Play...")
 	remove_tool_menu_item("Purr: Build Dedicated Server...")
 	if _dock:
 		remove_control_from_bottom_panel(_dock)
@@ -176,7 +182,7 @@ func _build() -> bool:
 	# The addon's own purr on its way: no error; the main scene plays when it's here (Provisional: Godot doesn't say
 	# which Play was pressed)
 	_play_when_fetched = not ok and _last_waiting
-	return ok and _share.start()
+	return ok
 
 
 # Project > Tools > Purr: Build, pressed: its answer is a line (a Play's build says nothing when it works)
@@ -199,11 +205,17 @@ func _build_server() -> void:
 	dialog.current_file = (name if name != "" else "game") + "-server" + (".exe" if OS.get_name() == "Windows" else "")
 	# A server is joined by games built as it is: an export's release build, or the editor's Play (DEBUG)
 	dialog.add_option("Joined by", PackedStringArray(["Exported games (release)", "The editor's Play (debug)"]), 0)
+	# Linux's server is built on every system
+	if OS.get_name() != "Linux":
+		dialog.add_option("Runs on", PackedStringArray([OS.get_name(), "Linux (x86_64)"]), 0)
 	dialog.file_selected.connect(func(path: String) -> void:
 		var release: bool = dialog.get_selected_options().get("Joined by", 0) == 0
+		var linux: bool = dialog.get_selected_options().get("Runs on", 0) == 1
 		dialog.queue_free()
-		if _run(true, path.get_basename() if path.get_extension() == "exe" else path, release):
-			EditorInterface.get_editor_toaster().push_toast("Purr: the dedicated server is %s" % path))
+		var program := path.get_basename() if path.get_extension() == "exe" else path
+		if _run(true, program, release, "linux" if linux else ""):
+			EditorInterface.get_editor_toaster().push_toast(
+				"Purr: the dedicated server is %s%s" % [program if linux else path, ". On the Linux machine, run chmod +x on it" if linux and OS.get_name() == "Windows" else ""]))
 	dialog.canceled.connect(dialog.queue_free)
 	EditorInterface.get_base_control().add_child(dialog)
 	dialog.popup_file_dialog()
@@ -274,7 +286,9 @@ static func _input_map() -> String:
 # the same staging folder first. An editor save never waits for a compiler here.
 func _join_bg() -> void:
 	if _bg_thread != null:
-		_bg_thread.wait_to_finish()
+		var said: Variant = _bg_thread.wait_to_finish()
+		if _phase == SavePhase.BUILD and _bg_full and said.code == 0:
+			_built(_bg_build)
 		_bg_thread = null
 		_bg_build = null
 		_bg_plan = {}
@@ -287,13 +301,11 @@ func _work(phase: SavePhase, job: Callable) -> void:
 	_bg_thread = Thread.new()
 	if _bg_thread.start(job) != OK:
 		_bg_thread = null
-		_bg_build._general("Purr: could not start a build worker. Try Purr: Check again.")
+		_bg_build._general("Purr: couldn't start a build. Try Purr: Check again.")
 		_done(false)
 
 
 func _run_async(full: bool) -> void:
-	if not _share.watch.is_empty() and not _share.host:
-		return
 	if _bg_thread != null:
 		_bg_queued = true
 		_bg_queued_full = _bg_queued_full or full
@@ -315,6 +327,8 @@ func _run_async(full: bool) -> void:
 # A new save supersedes the pending diagnostics. Only publish checked declarations,
 # and only touch the script cache or instantiate a scene back on the main thread.
 func _advance(result: Variant) -> void:
+	if _phase == SavePhase.BUILD and _bg_full and result.code == 0:
+		_built(_bg_build)   # superseded or not, a running game can have it
 	if _bg_queued:
 		_done(false)
 		return
@@ -354,11 +368,11 @@ func _done(ok: bool) -> void:
 		_run_async(full)
 
 
-func _run(full: bool, server := "", release := false) -> bool:
+func _run(full: bool, server := "", release := false, system := "") -> bool:
 	_join_bg()
 	_checking = true
 	var build := PurrBuild.new()
-	var ok := build.run(full, release, server)
+	var ok := build.run(full, release, server, system)
 	_checking = false
 	_libraries = build.shared.watch
 	_last_waiting = build.waiting
@@ -367,13 +381,18 @@ func _run(full: bool, server := "", release := false) -> bool:
 		_watching = true
 		make_bottom_panel_item_visible(_dock)
 		return false
+	if ok and full and server == "" and not release:
+		_built(build)
 	_present_result(build, full, ok)
 	return ok
 
 
+# The project's build, which the editor's games take, changed
+func _built(build: PurrBuild) -> void:
+	_edits.built(build.purr_path, build.shared.project_args())
+
+
 func _present_result(build: PurrBuild, full: bool, ok: bool) -> void:
-	if ok and full and not _share.watch.is_empty():
-		_share.saved()
 	_dock.show_result(build, full)
 	_diagnostics = build.diagnostics
 	_highlight()

@@ -10,7 +10,7 @@ const SECONDS := 0.25   # how often the numbers go to the editor while it record
 const TICK_MONITOR := "Purr/Tick (ms)"
 const SYSTEMS_MONITOR := "Purr/Systems (ms)"
 ## ...and the milliseconds a second spent running ticks again after a correction (a client's rollbacks)
-const AGAIN_MONITOR := "Purr/Run again (ms a second)"
+const AGAIN_MONITOR := "Purr/Rerun (ms a second)"
 
 
 ## The measurement as a Dictionary, or {} for none or bytes that aren't one: ticks, systems_ms, after_ms (structural

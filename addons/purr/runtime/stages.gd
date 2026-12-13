@@ -1,4 +1,4 @@
-## Execution stages for ordering simulated tick functions with `Simulated.on(tick, fn).before(...)` / `.after(...)`.
+## Points in a tick to order functions around: the tick itself or the physics step.
 ##   Simulated.on(tick, _prep).before(Stages.TICK)
 ##   Simulated.on(tick, _after_phys).after(Stages.PHYSICS)
 class_name Stages

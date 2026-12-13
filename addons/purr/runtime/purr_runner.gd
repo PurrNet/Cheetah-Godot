@@ -1,6 +1,5 @@
-## Runs the game's simulation in this scene: loads what purr built for the project (its .godot/purr), runs a frame of
-## it each of Godot's frames with what Godot's input said, says what the game logged where Godot's messages go, and
-## shows each simulated entity through the node that stands for it. One a scene: the embed is one per process.
+## Runs the game's simulation, as the `Purr` autoload. It loads the built game, runs it every frame and updates each
+## simulated node. Only one can run at a time.
 class_name PurrRunner
 extends Node
 
@@ -10,22 +9,21 @@ enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, PL
 ## purr_session_request_kind
 enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6, KICK = 7, KICK_ALL = 8, END = 9, BAN = 13, UNBAN = 14 }
 
-## The game's command line, as purr run's (--host, --join <room>, --seed <n>)
+## The game's command line, like `--host`, `--join <room>` or `--seed <n>`.
 @export var arguments: PackedStringArray = []
-## Ticks a second over the game's own setting; 0 keeps the game's
+## Ticks per second. 0 uses the game's own setting.
 @export var tick_rate := 0
-## Where purr builds the game; empty for the project's (res://.godot/purr)
+## The folder with the built game. Empty uses the project's (res://.godot/purr).
 @export var build_folder := ""
-## Off (the default): Purr's rooms, through PurrLay, PurrNet's relay, counted for the project linked on this
-## inspector (or the relay PURR_RELAY names: a ws:// one is Purr's own, with the players on WebRTC); Open gives a
-## room's code to Join by. On: the match goes on Godot's own UDP (PurrUdpNetwork): Open listens on a port, Join takes "<address>:<port>", and find_hosts finds it on the LAN. Set
-## from code, it's what the next match opened or joined goes on
+## Off (the default): matches use Purr's rooms. Open gives a room code to join with.
+## On: matches use Godot's own UDP. Open listens on a port, Join takes "<address>:<port>" and find_hosts finds
+## matches on the LAN. A change applies to the next match opened or joined.
 @export var godot_network := false:
 	set(value):
 		godot_network = value
 		if simulation:
 			_supply()
-## Where Godot's network listens and binds: "*" every address, "127.0.0.1" this machine alone
+## The address Godot's UDP listens on: "*" for every address, "127.0.0.1" for this machine only.
 @export var bind_address := "*":
 	set(value):
 		bind_address = value
@@ -33,24 +31,29 @@ enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6,
 			_network.bind_address = value
 var _network: PurrUdpNetwork   # while godot_network is on: before_frame, after_frame, close
 
-## Each frame, after the packet was read
+## Emitted every frame, after the match's state was read.
 signal frame_shown(packet: PurrPacket)
-## What the game logged (Debug.Log) and what the host said
+## Emitted for each line the game logs (Debug.Log) and each message from Purr.
 signal logged(kind: int, text: String)
-## The game couldn't start: `error` says why and what to do
+## Emitted when this machine leaves a match, is removed from it, or can't join it. `reason` is a Session.Reason.
+## Same as Session.disconnected.
+signal disconnected(reason: int, message: String)
+## Emitted when the game can't start. `error` says why.
 signal failed(error: String)
-## While find_hosts listens: a match of this game opened on the LAN, and what to Join it by ("<address>:<port>")
+## Emitted when find_hosts finds a match on the LAN. Join it with "<address>:<port>".
 signal host_found(room: String)
-## ...and one not heard from for a few seconds: closed, or gone from the network
+## Emitted when a found match closed or left the network.
 signal host_gone(room: String)
 
-## The rooms find_hosts heard and still hears, each "<address>:<port>"
+## The matches find_hosts can see now, each as "<address>:<port>".
 var hosts_found: Array[String]:
 	get:
 		var rooms: Array[String] = []
 		rooms.assign(_finder.hosts.keys())
 		return rooms
 
+var _authentication := PurrAuthentication.new()
+var _disconnects := 0   # The status' count, as last heard
 var _finder := PurrLanFinder.new()
 var _monitors: PurrProfile.Monitors   # a debug build's Debugger > Monitors (purr_profile.gd)
 
@@ -68,7 +71,7 @@ var status: Dictionary:
 	set(value):
 		_status_cache = value
 		_status_dirty = false
-## Why the game isn't running, "" while it is
+## Why the game isn't running, or "" while it is.
 var error := ""
 
 const DEFAULT_FOLDER := "res://.godot/purr"
@@ -83,26 +86,23 @@ const DESYNC_CHECK_SETTING := "purr/debug/desync_check"
 const TIME_TRAVEL_SETTING := "purr/debug/time_travel_seconds"
 
 
-## The linked project's public key, "" when none is linked (PurrLay's anonymous test relay then)
+## The linked project's public key, or "" when none is linked.
 static func project_key() -> String:
 	return str(ProjectSettings.get_setting(PROJECT_KEY_SETTING, "")).strip_edges()
 
 
 func _ready() -> void:
-	if Engine.is_editor_hint():
-		return
+	if Engine.is_editor_hint() or Engine.get_main_loop() is PurrAuthenticatorServer:
+		return   # ...or beside a dedicated server, where the project runs to check who joins, and is in no match
 	if OS.has_feature("web"):
 		Match._reset()
 		simulation = PurrWebSimulation.new()
 	else:
 		if not ClassDB.class_exists("PurrSimulation"):
-			_fail("Purr: the Purr extension isn't loaded, so the game can't run: res://addons/purr/purr.gdextension names its library for this system (bin/purr_godot.<system>), and it isn't there or didn't load. Build it (cmake --build --preset release --target purr_godot_addon in PurrFramework-Core) or copy the addon again, then restart the editor.")
+			_fail("Purr: the Purr extension isn't loaded, so the game can't run. Install the addon again (res://addons/purr), then restart the editor.")
 			return
 		Match._reset()
 		simulation = ClassDB.instantiate("PurrSimulation")
-	if OS.has_feature("editor") and OS.has_environment("PURR_EDITOR_PLAY"):
-		build_folder = OS.get_environment("PURR_EDITOR_PLAY")
-		load("res://addons/purr/build/purr_play_watch.gd").new().follow(self, build_folder)
 	var folder := game_folder()
 	if not simulation.open(folder, arguments, tick_rate, project_key()):
 		_fail(simulation.last_error())
@@ -112,10 +112,10 @@ func _ready() -> void:
 	if schema_text != "":
 		schema = PurrSchema.parse(schema_text)
 		if schema == null:
-			_fail("Purr: the game's schema isn't JSON this addon reads: build the game again with the purr this addon came with.")
+			_fail("Purr: can't read the game's schema. Build the game again.")
 			return
 	elif not OS.has_feature("web"):
-		_fail("Purr: the game's schema isn't JSON this addon reads: build the game again with the purr this addon came with.")
+		_fail("Purr: can't read the game's schema. Build the game again.")
 		return
 	_folder = folder
 	Input.joy_connection_changed.connect(func(device: int, connected: bool) -> void: _pad_connection(device, connected))
@@ -123,6 +123,9 @@ func _ready() -> void:
 	if EngineDebugger.is_active() and not EngineDebugger.has_profiler(PurrProfile.NAME):
 		EngineDebugger.register_profiler(PurrProfile.NAME, PurrProfile.Profiler.new(self))
 		EngineDebugger.send_message(PurrProfile.NAME + ":ready", [])   # the tab answers with its Record
+	# The host's edits in every editor of its match (notes/shared-play.md): the editor's own Play of the project's build
+	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
+		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
 	if OS.is_debug_build() and _monitors == null:
 		_monitors = PurrProfile.Monitors.new(self)
 		_monitors.add()
@@ -132,6 +135,7 @@ func _ready() -> void:
 	if keep_s > 0.0:
 		simulation.travel_keep(keep_s)
 	_supply()
+	_authentication.start(simulation)
 
 
 # What carries the next match: Godot's UDP (godot_network), or Purr's rooms
@@ -147,9 +151,8 @@ func _supply() -> void:
 		simulation.network_supply(false, 0)
 
 
-## Listens for matches of this game opened on the LAN on Godot's UDP (each host says its room once a second):
-## host_found and host_gone say what's heard, hosts_found what is now. At bind_address, as a hosted match listens.
-## False, with the error pushed, when the port can't be listened on; find_hosts(false) stops.
+## Looks for matches of this game on the LAN that use Godot's UDP. host_found and host_gone report changes, and
+## hosts_found lists them all. Returns false if it can't listen. find_hosts(false) stops.
 func find_hosts(listen := true) -> bool:
 	if not listen:
 		_finder.stop()
@@ -168,11 +171,15 @@ func _game_name() -> String:
 
 
 var _folder := ""
+## Where a match that takes only its host's edits has its build (purr_edits_game.gd), "" for the project's
+var held_folder := ""
 
 
 ## Where the game's files are: `build_folder` where it's set; `--purr-folder <path>` after Godot's `--` on the command
 ## line; an exported game's `purr` folder beside its executable (PurrExport); else the editor's build of the project
 func game_folder() -> String:
+	if held_folder != "":
+		return held_folder
 	if build_folder != "":
 		return ProjectSettings.globalize_path(build_folder)
 	var args := OS.get_cmdline_user_args()
@@ -262,12 +269,12 @@ func _find_nodes(folder: String) -> void:
 		return
 	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(data) != TYPE_DICTIONARY:
-		push_error("Purr: %s isn't JSON: build the game again (Project > Tools > Purr: Build, or Play)." % path)
+		push_error("Purr: can't read %s. Build the game again (Project > Tools > Purr: Build)." % path)
 		return
 	var scene := get_tree().current_scene if get_tree().current_scene else get_parent()
 	var built: String = data.get("scene", "")
 	if scene and built != "" and scene.scene_file_path != "" and scene.scene_file_path != built:
-		push_warning("Purr: the game was built from %s, the project's main scene, and this is %s: only the main scene's simulated nodes are the match's, so this scene's won't move. Run the main scene, or make this one the main scene and build again." % [built, scene.scene_file_path])
+		push_warning("Purr: the game was built for the main scene %s, but this is %s. Run the main scene, or make this one the main scene and build again." % [built, scene.scene_file_path])
 		return
 	_scene_root = scene
 	_nodes.clear()
@@ -286,7 +293,7 @@ func _find_nodes(folder: String) -> void:
 		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
 		_keep_scale(node, n)
 		if node == null:
-			push_warning("Purr: the build had a simulated node at %s, and this scene has none there: build the game again after changing the scene." % n.path)
+			push_warning("Purr: this scene has no simulated node at %s. Build the game again after changing the scene." % n.path)
 		elif node is RigidBody3D or node is RigidBody2D:
 			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
 			_freeze(node)
@@ -306,7 +313,7 @@ func _find_nodes(folder: String) -> void:
 		var ccls: String = str(c.get("class", ""))
 		var cnode: Node = scene.get_node_or_null(NodePath(cpath)) if scene and cpath != "" else null
 		if cnode == null:
-			push_warning("Purr: the build had a simulated component at %s, and this scene has none there: build the game again after changing the scene." % cpath)
+			push_warning("Purr: this scene has no simulated component at %s. Build the game again after changing the scene." % cpath)
 			continue
 		if not _node_components.has(owner_idx):
 			_node_components[owner_idx] = []
@@ -314,7 +321,7 @@ func _find_nodes(folder: String) -> void:
 	for s in data.get("scenes", []):
 		var packed := load(s.path) as PackedScene if ResourceLoader.exists(s.path) else null
 		if packed == null:
-			push_error("Purr: the build instantiates %s, and it can't be loaded: build the game again after moving or renaming a scene." % s.path)
+			push_error("Purr: can't load %s. Build the game again after moving or renaming a scene." % s.path)
 		_scenes.append({
 			"path": s.path,
 			"class": s["class"],
@@ -403,7 +410,7 @@ func _load_views(views: Dictionary) -> void:
 	if gd.reload() == OK:
 		_views_script = gd
 	else:
-		push_error("Purr: couldn't compile view lambdas from godot.json: build the game again.")
+		push_error("Purr: can't compile the view lambdas in godot.json. Build the game again.")
 
 
 func _collect_watched_classes() -> void:
@@ -1549,7 +1556,7 @@ func _write_script_static(script: Script, fname: StringName, v) -> void:
 ## Sends a pre-resolved command by its Purr name and entity identity (used by C# PurrGodotBridge)
 func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = []) -> bool:
 	if simulation == null or schema == null:
-		push_error("Purr: the game isn't running, so `%s` can't be sent: %s" % [cmd_name, error if error != "" else "it hasn't started yet"])
+		push_error("Purr: can't send `%s`. The game isn't running: %s" % [cmd_name, error if error != "" else "it hasn't started yet"])
 		return false
 	if not simulation.send_command(cmd_name, birth, lineage, values):
 		push_error(simulation.last_error())
@@ -1557,14 +1564,13 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 	return true
 
 
-## Sends a node's simulated command (`Simulated.send_command`): run on every machine at one tick, with
-## `values` as its payload parameters, in order
+## Sends a simulated command to a node, with `values` as its parameters in order. Prefer `Simulated.send_command`.
 func command(node: Node, method: StringName, values: Array = []) -> bool:
 	if simulation == null or schema == null:
-		push_error("Purr: the game isn't running, so `%s` can't be sent: %s" % [method, error if error != "" else "it hasn't started yet"])
+		push_error("Purr: can't send `%s`. The game isn't running: %s" % [method, error if error != "" else "it hasn't started yet"])
 		return false
 	if not ("entity" in node) or node.entity.is_empty():
-		push_error("Purr: %s isn't an entity of the match (yet), so its `%s` can't be sent: send a command to a simulated node the match has." % [node.name, method])
+		push_error("Purr: can't send %s's `%s`. The node isn't in the match yet." % [node.name, method])
 		return false
 	# The script's own command, or the nearest one it inherits (`extends Enemy`)
 	var script := node.get_script() as Script
@@ -1580,7 +1586,7 @@ func command(node: Node, method: StringName, values: Array = []) -> bool:
 			cmd_name = candidate
 		script = script.get_base_script()
 	if cmd_name == "":
-		push_error("Purr: %s has no command `%s`: declare it in `_ready` with `Simulated.command(%s).with_sender()` or `.with_ownership()`, and build again." % [cls, method, method])
+		push_error("Purr: %s has no command `%s`. Declare it in `_ready` with `Simulated.command(%s).with_sender()` or `.with_ownership()`, then build again." % [cls, method, method])
 		return false
 	var encoded_values := []
 	encoded_values.resize(values.size())
@@ -1600,7 +1606,7 @@ func _encode_cmd_val(v, cls: String, method: StringName):
 	if v is Node:
 		if "entity" in v and v.alive:
 			return v.entity
-		push_error("Purr: %s's command `%s` was given %s, which has no entity (not simulated, or gone)." % [cls, method, v.name])
+		push_error("Purr: can't send %s's `%s` with %s. That node isn't in the match." % [cls, method, v.name])
 		return {"_purr_err": true}
 	if v is Array:
 		var out := []
@@ -1654,6 +1660,7 @@ func _process(delta: float) -> void:
 	simulation.frame(delta, size.x, size.y)
 	if _network:
 		_network.after_frame(simulation)
+	_authentication.frame()
 	_status_dirty = true
 	var step: Array = simulation.view_step()
 	if step.is_empty() or not bool(step[0]):
@@ -1667,6 +1674,8 @@ func _process(delta: float) -> void:
 	packet._set_header(simulation, schema, int(step[2]), int(step[3]), float(step[4]), bool(step[5]))
 	if bool(step[1]):
 		_apply_step(step)
+	if int(step[23]) != _disconnects:
+		_hear_disconnects(int(step[23]))
 	for slot in _frame_views:
 		for view in _frame_views[slot]:
 			if view[1]:
@@ -1677,6 +1686,17 @@ func _process(delta: float) -> void:
 		frame_shown.emit(packet)
 	if bool(step[7]):
 		get_tree().quit()
+
+
+# Each match gone from since the last frame. Only one it left for another is there beside a later one, in a frame
+func _hear_disconnects(count: int) -> void:
+	for left in count - _disconnects - 1:
+		disconnected.emit(Session.Reason.LEFT, "")
+	_disconnects = count
+	if count > 0:
+		var now := status
+		var out: bool = int(now.get("state", 0)) == 0
+		disconnected.emit(int(now.get("reason", 0)) if out else int(Session.Reason.LEFT), str(now.get("message", "")) if out else "")
 
 
 # The gamepad the match has: the first device Godot's joypad events came from, its axes raw (an action's deadzone is
@@ -1790,39 +1810,39 @@ func request(kind: Request, text := "", number := 0) -> bool:
 	return true
 
 
-## Turns the deterministic desync self-check on or off at runtime.
+## Turns the desync check on or off.
 func set_desync_check(on: bool) -> void:
 	if simulation != null:
 		simulation.desync_check(on)
 
 
-## Packs the current match world and data layout into in-memory checkpoint bytes, or empty if unavailable.
+## Saves the match in memory and returns its bytes, or nothing if it can't.
 func save_checkpoint() -> PackedByteArray:
 	return simulation.save_checkpoint() if simulation != null else PackedByteArray()
 
 
-## Restores the match from in-memory checkpoint bytes (from `save_checkpoint()`), migrating state by name if the layout changed.
+## Restores the match from the bytes of `save_checkpoint()`. Works after code changes too.
 func load_checkpoint(bytes: PackedByteArray) -> bool:
 	return simulation != null and not bytes.is_empty() and simulation.load_checkpoint(bytes)
 
 
-## Keeps the worlds of the last `seconds` of ticks for time travel and recording (0 turns it off).
+## Keeps the last `seconds` of ticks for time travel and recording. 0 turns it off.
 func set_time_travel(seconds: float) -> void:
 	if simulation != null:
 		simulation.travel_keep(seconds)
 
 
-## Pauses the match (or active recording) to inspect or scrub ticks.
+## Pauses the match or recording, to look at earlier ticks.
 func pause() -> bool:
 	return simulation != null and simulation.pause(true)
 
 
-## Resumes the match from its latest tick (or resumes playback of an active recording).
+## Resumes the match from its latest tick, or the recording.
 func resume() -> bool:
 	return simulation != null and simulation.pause(false)
 
 
-## While paused, advances one tick (or shows the next kept/recorded tick).
+## While paused, moves one tick forward.
 func step() -> bool:
 	return simulation != null and simulation.step_tick()
 
@@ -1832,12 +1852,12 @@ func show_tick(tick: int) -> bool:
 	return simulation != null and simulation.show_tick(tick)
 
 
-## While paused on an earlier tick, rewinds the match to that tick and continues from there.
+## While paused on an earlier tick, continues the match from there.
 func continue_from_here() -> bool:
 	return simulation != null and simulation.continue_from_here()
 
 
-## Returns the match recording bytes (`.purrrec` format), or empty when nothing is recorded.
+## Returns the match recording (`.purrrec`), or nothing if there is none.
 func recording() -> PackedByteArray:
 	return simulation.recording() if simulation != null else PackedByteArray()
 
@@ -1859,18 +1879,18 @@ func replay(bytes: PackedByteArray) -> bool:
 	return simulation != null and simulation.replay(bytes)
 
 
-## Ends replay mode and returns to the match.
+## Stops the replay and returns to the match.
 func end_replay() -> void:
 	if simulation != null:
 		simulation.replay_end()
 
 
-## Current time-travel state: `{ state, first, kept, last, shown, tick_rate, paused, replaying, playing, hash, ... }`.
+## The time travel state: `{ state, first, kept, last, shown, tick_rate, paused, replaying, playing, hash, ... }`.
 func travel() -> Dictionary:
 	return simulation.travel_status() if simulation != null else {}
 
 
-## Full unblended inspect snapshot packet of the currently shown tick (for debuggers/inspectors).
+## The full state at the shown tick, for debuggers and inspectors.
 func inspect_packet() -> PackedByteArray:
 	return simulation.inspect_packet() if simulation != null else PackedByteArray()
 

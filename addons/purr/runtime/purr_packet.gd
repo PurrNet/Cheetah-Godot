@@ -92,10 +92,10 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 	if bytes.is_empty():
 		return p
 	if bytes.size() < HEADER or bytes.decode_u32(0) != MAGIC:
-		p.error = "Purr: the view packet isn't one (its first bytes aren't TIDV): the embed and this addon are of two purrs. Build the game again with this addon's purr."
+		p.error = "Purr: the game sent invalid view data. Build the game again."
 		return p
 	if bytes.decode_u32(4) != VERSION:
-		p.error = "Purr: the view packet is version %d and this addon reads %d: update the addon and purr together." % [bytes.decode_u32(4), VERSION]
+		p.error = "Purr: the game sends view data version %d, and this addon reads %d. Update the addon and build the game again." % [bytes.decode_u32(4), VERSION]
 		return p
 	p.in_match = (bytes.decode_u32(20) & 1) != 0
 	p.tick = bytes.decode_u32(24)
@@ -104,7 +104,7 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 	var count := bytes.decode_u32(36)
 	var sections := bytes.decode_u32(40)
 	if HEADER + count * ENTITY > bytes.size():
-		p.error = "Purr: the view packet says %d entities and hasn't room for them." % count
+		p.error = "Purr: the view data is too short for its %d entities. Build the game again." % count
 		return p
 	p.entities.resize(count)
 	for i in count:
@@ -116,7 +116,7 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 	var at := _align8(HEADER + count * ENTITY)
 	for s in sections:
 		if at + SECTION > bytes.size():
-			p.error = "Purr: the view packet ends inside its section %d." % s
+			p.error = "Purr: the view data ends inside section %d. Build the game again." % s
 			return p
 		var kind := bytes.decode_u32(at)
 		var type := bytes.decode_u32(at + 4)
@@ -150,7 +150,7 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 			var r := body
 			for i in n:
 				if r + EVENT > body + size:
-					p.error = "Purr: the view packet's events end inside their record %d." % i
+					p.error = "Purr: the view data ends inside event %d. Build the game again." % i
 					return p
 				var record := bytes.decode_u32(r)
 				var et: Dictionary = schema.type_at(bytes.decode_u32(r + 4))
@@ -159,7 +159,7 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 						"tick": bytes.decode_u32(r + 12), "birth": bytes.decode_u64(r + 16),
 						"lineage": bytes.decode_u64(r + 24), "fields": schema.decode(bytes, r + EVENT, et)})
 				if record < EVENT:
-					p.error = "Purr: the view packet has an event record of %d bytes, shorter than its header." % record
+					p.error = "Purr: the view data has an event of only %d bytes. Build the game again." % record
 					return p
 				r += record
 		at = _align8(body + size)

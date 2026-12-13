@@ -101,7 +101,7 @@ func _start(sim: Object, n: Dictionary) -> void:
 		var err := _socket.bind(port, bind_address)
 		if err != OK:
 			_socket = null
-			sim.network_failed(_serial, FAILED, "Godot can't listen on UDP port %d at %s (%s): another program has it, or the address isn't this machine's. Open on another port." % [port, bind_address, error_string(err)])
+			sim.network_failed(_serial, FAILED, "Godot can't listen on UDP port %d at %s (%s). Open on another port." % [port, bind_address, error_string(err)])
 			return
 		_room = "%s:%d" % [_shown_address(), port]
 		sim.network_address(_serial, _room)
@@ -115,7 +115,7 @@ func _start(sim: Object, n: Dictionary) -> void:
 			port = text.substr(colon + 1).to_int()
 		var ip := host if host.is_valid_ip_address() else IP.resolve_hostname(host, IP.TYPE_IPV4)
 		if ip == "" or port <= 0 or port > 65535:
-			sim.network_failed(_serial, FAILED, "\"%s\" isn't an address Godot can reach: join with <address>:<port>, as the host's Session.room says (127.0.0.1:7777)." % text)
+			sim.network_failed(_serial, FAILED, "Can't join \"%s\". Use <address>:<port> from the host's Session.room, e.g. 127.0.0.1:7777." % text)
 			return
 		_socket = PacketPeerUDP.new()
 		var err := _socket.bind(0, bind_address)

@@ -30,7 +30,7 @@ func _init() -> void:
 	_note.visible = false
 	add_child(_note)
 	_summary = Label.new()
-	_summary.text = "Purr: the game is built before Play, and checked as a simulated script is saved."
+	_summary.text = "Purr: builds the game before Play and checks simulated scripts when you save."
 	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_summary)
 	_list = Tree.new()
@@ -83,11 +83,11 @@ func show_result(build: PurrBuild, full: bool) -> void:
 			sub.set_text(1, n)
 			sub.set_metadata(0, d)
 	if errors == 0 and warnings == 0:
-		_summary.text = "Purr: %s, no problems." % ("built the game" if full else "the simulated scripts check")
+		_summary.text = "Purr: %s. No problems." % ("game built" if full else "simulated scripts checked")
 	else:
-		_summary.text = "Purr: %d error%s, %d warning%s%s. Double-click one to open its script at the line." % [
+		_summary.text = "Purr: %d error%s, %d warning%s.%s Double-click one to open its script." % [
 			errors, "" if errors == 1 else "s", warnings, "" if warnings == 1 else "s",
-			": Play waits until they're fixed" if full and errors > 0 else ""]
+			" Fix the errors to play." if full and errors > 0 else ""]
 
 
 func _open() -> void:

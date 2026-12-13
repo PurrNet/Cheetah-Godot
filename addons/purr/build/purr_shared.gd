@@ -121,7 +121,7 @@ func _write(path: String, text: String) -> bool:
 			if script != null and script.source_code != text:
 				script.source_code = text
 				if script.reload(true) != OK:
-					error = "Purr: could not refresh " + path + ". Check the shared names and types."
+					error = "Purr: can't refresh " + path + ". Check the shared names and types."
 					return false
 		EditorInterface.get_resource_filesystem().update_file(path)
 	return true
@@ -191,7 +191,7 @@ func check(exe: String, csharp: bool, inputs: Dictionary) -> bool:
 		return false
 	for key in staged:
 		if not inputs.has(key) and DirAccess.remove_absolute(ProjectSettings.globalize_path(staged[key])) != OK:
-			error = "Purr: can't remove the old copy of " + key
+			error = "Purr: can't delete the old copy of " + key
 			return false
 	for key in inputs:
 		var source := FileAccess.get_file_as_string(inputs[key])
@@ -232,7 +232,7 @@ func check(exe: String, csharp: bool, inputs: Dictionary) -> bool:
 						return false
 					break
 				if attempt == 1:
-					error = "Purr: library sources changed during both checks. Save again when the files settle."
+					error = "Purr: library files changed during the check. Save again."
 					return false
 				before = after
 		var text := FileAccess.get_file_as_string(out)
@@ -269,7 +269,7 @@ func publish() -> bool:
 	# Delete obsolete names first for case-only renames on case-insensitive filesystems.
 	for path in obsolete:
 		if DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) != OK:
-			error = "Purr: can't remove " + path
+			error = "Purr: can't delete " + path
 			return false
 		if Engine.is_editor_hint() and path.ends_with(".gd"):
 			EditorInterface.get_resource_filesystem().update_file(path)
@@ -315,18 +315,18 @@ func _declare(declarations: Array) -> bool:
 		if d.kind not in ["struct", "component", "enum", "function"]:
 			continue
 		if d.name.count(".") != 1:
-			return _reject(d, "give shared declarations one namespace, for example 'namespace Combat;'.")
+			return _reject(d, "put shared declarations in a namespace, for example 'namespace Combat;'.")
 		if d.has("generic") or d.has("methods"):
-			return _reject(d, "use a concrete type and move shared methods into free functions for GDScript.")
+			return _reject(d, "use concrete types and free functions. GDScript can't use generic declarations or methods.")
 		var ns: String = d.name.get_slice(".", 0)
 		var lower := ns.to_lower()
 		if not spaces.has(lower):
 			if not _identifier(ns) or ClassDB.class_exists(ns) or Engine.has_singleton(ns) or ProjectSettings.has_setting("autoload/" + ns) \
 					or ns in PurrLower.TYPES or (globals.has(ns) and globals[ns] != GENERATED.path_join(ns + ".purr.gd")):
-				return _reject(d, "rename the namespace '%s'. GDScript needs an unused global class name." % ns)
+				return _reject(d, "rename the namespace '%s'. A GDScript class already has this name." % ns)
 			spaces[lower] = ns
 		elif spaces[lower] != ns:
-			return _reject(d, "rename the namespace. '%s' and '%s' would write the same file on some systems." % [ns, spaces[lower]])
+			return _reject(d, "rename the namespace. '%s' and '%s' use the same file name on some systems." % [ns, spaces[lower]])
 		var name: String = d.name.get_slice(".", 1)
 		if d.kind == "function":
 			name = name.to_snake_case()
@@ -335,7 +335,7 @@ func _declare(declarations: Array) -> bool:
 				or (d.kind != "function" and (ClassDB.class_exists(name) or name in PurrLower.TYPES)):
 			return _reject(d, "rename '%s'. GDScript reserves this name." % name)
 		if names.has(key):
-			return _reject(d, "both this declaration and %s map to '%s'. Give each a distinct GDScript name." % [names[key], key])
+			return _reject(d, "this and %s both map to '%s'. Give them different names." % [names[key], key])
 		names[key] = d.name
 		if d.kind != "function":
 			types[d.name] = {"fields": {}, "members": d.get("members", [])}
@@ -347,17 +347,17 @@ func _declare(declarations: Array) -> bool:
 		var body := ""
 		if d.kind == "function":
 			if d.has("async") or d.has("fails"):
-				return _reject(d, "use a synchronous helper without 'fails' for GDScript.")
+				return _reject(d, "GDScript can't call async or 'fails' functions. Use a plain function.")
 			var result := _type(d.result)
 			if result.is_empty():
-				return _reject(d, "GDScript cannot bind the result '%s'. Return a scalar, vector or shared value type." % d.result)
+				return _reject(d, "GDScript can't use the result type '%s'. Return a scalar, vector or shared value type." % d.result)
 			var method := name.to_snake_case()
 			var key := ns + "." + method
 			var params := PackedStringArray()
 			for p in d.params:
 				var t := _type(p.type)
 				if t.is_empty() or p.has("mut") or p.has("default"):
-					return _reject(d, "pass '%s' by value without a default, using a scalar, vector or shared type. Found '%s'." % [p.name, p.type], p)
+					return _reject(d, "pass '%s' by value without a default, as a scalar, vector or shared type. Found '%s'." % [p.name, p.type], p)
 				params.append("_%s: %s" % [p.name, t])
 			helpers[key] = {"name": d.name, "result": result, "count": params.size()}
 			body = "static func %s(%s) -> %s:\n\tpush_error(\"%s runs only in simulated code.\")\n" % [method, ", ".join(params), result, key]
@@ -378,7 +378,7 @@ func _declare(declarations: Array) -> bool:
 					return _reject(d, "rename the field '%s'. GDScript reserves this name." % f.name, f)
 				var t := _type(f.type)
 				if t.is_empty():
-					return _reject(d, "GDScript cannot bind field '%s' of type '%s'. Use a scalar, vector or shared value type." % [f.name, f.type], f)
+					return _reject(d, "GDScript can't use field '%s' of type '%s'. Use a scalar, vector or shared value type." % [f.name, f.type], f)
 				types[d.name].fields[f.name] = t
 				body += "\tvar %s: %s\n" % [f.name, t]
 			if types[d.name].fields.is_empty():

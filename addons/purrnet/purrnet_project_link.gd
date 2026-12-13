@@ -85,7 +85,7 @@ static func keep(project: Dictionary) -> String:
 	ProjectSettings.set_setting(NAME_SETTING, str(project.get("name", "")))
 	var error := ProjectSettings.save()
 	if error != OK:
-		return "The project was made on purrnet.dev but project.godot couldn't be saved (error %d): check it can be written, then link again" % error
+		return "The project was created, but project.godot couldn't be saved (error %d). Check that it can be written and link again." % error
 	return ""
 
 
@@ -95,15 +95,15 @@ static func unlink() -> String:
 		if ProjectSettings.has_setting(setting):
 			ProjectSettings.set_setting(setting, null)
 	var error := ProjectSettings.save()
-	return "" if error == OK else "project.godot couldn't be saved (error %d): check it can be written" % error
+	return "" if error == OK else "Couldn't save project.godot (error %d). Check that it can be written." % error
 
 
 ## What the link's button says now, as Unity's
 func label() -> String:
 	if _busy:
-		return "Linking…"
+		return "Linking..."
 	if _waiting:
-		return "Waiting for sign-in…"
+		return "Waiting for sign-in..."
 	return "Link Free Project" if PurrNetAuth.api_key() != "" else "Sign In & Link Free Project"
 
 
@@ -135,7 +135,7 @@ func _signed_in() -> void:
 	if PurrNetAuth.api_key() != "":
 		_link()
 		return
-	problem = _auth.problem if _auth.problem != "" else "The sign-in stopped: link again to try once more"
+	problem = _auth.problem if _auth.problem != "" else "The sign-in stopped. Link again to retry."
 	changed.emit()
 
 

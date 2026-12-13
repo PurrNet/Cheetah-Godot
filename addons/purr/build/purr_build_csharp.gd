@@ -93,7 +93,7 @@ func compile_scripts(purr_cs: String, out_dir: String, src_dir: String) -> bool:
 	output = ""
 	if purr_cs == "":
 		diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
-			"message": "Purr: can't find purr-cs for C# simulated scripts. Set Editor Settings > Purr > Purr CS Path or the PURR_CS environment variable to purr-cs (or purr-cs.dll).", "notes": []})
+			"message": "Purr: can't find purr-cs, which compiles C# simulated scripts. Set Editor Settings > Purr > Purr CS Path to purr-cs.", "notes": []})
 		return false
 	var root := ProjectSettings.globalize_path("res://")
 	var src_abs := ProjectSettings.globalize_path(src_dir)
@@ -129,7 +129,7 @@ func compile_scripts(purr_cs: String, out_dir: String, src_dir: String) -> bool:
 	_parse_diagnostics(output, root)
 	if code == -1:
 		diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
-			"message": "Purr: couldn't start %s to lower C# scripts." % cmd, "notes": []})
+			"message": "Purr: couldn't start %s to compile C# scripts." % cmd, "notes": []})
 		return false
 	if code != 0:
 		if diagnostics.is_empty():

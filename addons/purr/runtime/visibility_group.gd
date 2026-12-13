@@ -1,4 +1,4 @@
-## A shared visibility audience handle created by [method Visibility.create_group].
-## Updating the group with [method Visibility.update_group] updates every entity and component using it.
+## A group of players made by [method Visibility.create_group].
+## Change it with [method Visibility.update_group] to update everything that uses it.
 class_name VisibilityGroup
 extends RefCounted

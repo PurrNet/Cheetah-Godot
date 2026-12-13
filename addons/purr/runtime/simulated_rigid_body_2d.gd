@@ -1,17 +1,16 @@
-## A RigidBody2D the match simulates (Box2D's dynamic body, the same on every machine): SimulatedIdentity's rules,
-## with `linear_velocity`, `angular_velocity`, `apply_impulse`, `apply_force` and the like in simulated code, and the
-## node's CollisionShape2D and CollisionPolygon2D children as the body's shapes. Godot's own physics never moves it:
-## the runner does. See addons/purr/docs/getting-started.md.
+## A RigidBody2D simulated in the match, the same on every machine. Godot's own physics never moves it.
+## In simulated code, use `linear_velocity`, `angular_velocity`, `apply_impulse`, `apply_force` and similar.
+## Its CollisionShape2D and CollisionPolygon2D children are its shapes. See addons/purr/docs/getting-started.md.
 class_name SimulatedRigidBody2D
 extends RigidBody2D
 
-## Keep this body's collider history for lag-compensated Simulated.rewind_2d() queries (requires purr/max_rewind > 0)
+## Records this body for `Simulated.rewind_2d()`. Needs `purr/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false
-## Whether this machine's player owns the entity
+## Whether this machine's player owns the entity.
 var is_owner := false
-## The player ID that owns the entity, or 0 if unowned
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
 @warning_ignore("unused_signal")
 signal tick(delta: float)

@@ -1,15 +1,14 @@
-## A pure data component attached as a child of a simulated entity node (SimulatedIdentity, SimulatedRigidBody3D, etc.).
-## Its script is lowered to a Purr ECS component on the same entity as its parent node, letting multiple components
-## compose onto one entity without inheritance. While the game runs, PurrRunner syncs its typed fields and the entity
-## metadata below from the match every frame so this machine's code (_process, _ready, view lambdas) can read them.
+## Simulated data added to an entity by a child node of a simulated node.
+## Its typed fields belong to the same entity as its parent, so you can combine several without inheritance.
+## This machine's code (`_process`, `_ready`, view lambdas) can read them every frame.
 class_name SimulatedComponent
 extends Node
 
-## The entity this component belongs to: {birth, lineage}, empty before the match has it
+## The entity this component belongs to: {birth, lineage}. Empty until the match creates it.
 var entity: Dictionary = {}
-## Whether the match still has the entity
+## Whether the entity is still in the match.
 var alive := false
-## The player ID that owns the entity (0 when unowned)
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
-## Whether this machine's player owns the entity (this machine's code only)
+## Whether this machine's player owns the entity. Not for simulated code.
 var is_owner := false

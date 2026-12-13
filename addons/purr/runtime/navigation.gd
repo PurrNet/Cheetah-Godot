@@ -1,5 +1,5 @@
-## Deterministic navigation mesh over walkable triangles (packages/navigation).
-## Builds and queries paths, nearest points, and surface raycasts identically on every machine.
+## A navigation mesh over walkable triangles.
+## Finds paths, nearest points and surface raycasts with the same result on every machine.
 class_name Navigation
 extends RefCounted
 
@@ -25,7 +25,7 @@ class NearestPoint extends RefCounted:
 	## Closest point on the walkable surface.
 	var point: Vector3 = Vector3.ZERO
 
-## A deterministic triangle navigation mesh (up is +Y, triangles face up).
+## A navigation mesh of triangles. Up is +Y and triangles face up.
 class NavMesh extends RefCounted:
 	var vertices: Array[Vector3] = []
 	var indices: Array[int] = []
@@ -33,7 +33,7 @@ class NavMesh extends RefCounted:
 	var costs: Array[float] = []
 	var built: bool = false
 
-	## Builds a ready-to-query NavMesh from a [Geometry.MeshData] surface.
+	## Builds a NavMesh from a [Geometry.MeshData] surface.
 	static func from_mesh(_mesh: Geometry.MeshData) -> NavMesh:
 		return NavMesh.new()
 
@@ -41,15 +41,15 @@ class NavMesh extends RefCounted:
 	func triangle_count() -> int:
 		return 0
 
-	## Builds triangle adjacency and spatial buckets. Returns false if invalid.
+	## Prepares the mesh for queries. Returns false if its triangles are invalid.
 	func build() -> bool:
 		return false
 
-	## Nearest point on a walkable triangle matching [param mask] (default -1 = all areas).
+	## Nearest point on a walkable triangle matching [param mask] (-1 matches every area).
 	func nearest(_point: Vector3, _mask: int = -1) -> NearestPoint:
 		return NearestPoint.new()
 
-	## Computes the shortest funneled path from [param from] to [param to] into [param corners].
+	## Finds the shortest path from [param from] to [param to] and writes it into [param corners].
 	func find_path(_from: Vector3, _to: Vector3, _corners: Array[Vector3], _mask: int = -1) -> PathStatus:
 		return PathStatus.INVALID
 

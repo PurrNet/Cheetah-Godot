@@ -1,16 +1,16 @@
-## A RigidBody3D the match simulates (Box3D's dynamic body, the same on every machine): SimulatedIdentity's rules,
-## with `linear_velocity`, `angular_velocity` and `apply_central_impulse` in simulated code, and the node's
-## CollisionShape3D children as the body's shapes. Godot's own physics never moves it: the runner does.
+## A RigidBody3D simulated in the match, the same on every machine. Godot's own physics never moves it.
+## In simulated code, use `linear_velocity`, `angular_velocity` and `apply_central_impulse`.
+## Its CollisionShape3D children are its shapes.
 class_name SimulatedRigidBody3D
 extends RigidBody3D
 
-## Keep this body's collider history for lag-compensated Simulated.rewind_3d() queries (requires purr/max_rewind > 0)
+## Records this body for `Simulated.rewind_3d()`. Needs `purr/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false
-## Whether this machine's player owns the entity
+## Whether this machine's player owns the entity.
 var is_owner := false
-## The player ID that owns the entity, or 0 if unowned
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
 @warning_ignore("unused_signal")
 signal tick(delta: float)

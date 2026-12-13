@@ -1,14 +1,14 @@
-## An Area2D the match simulates (Box2D's kinematic body with sensor shapes): connect `body_entered` and `body_exited`
-## in `_ready` with `Simulated.on(body_entered, _touched)` for deterministic touches across every machine.
+## An Area2D simulated in the match. Connect `body_entered` and `body_exited` in `_ready` with
+## `Simulated.on(body_entered, _touched)`.
 ## See addons/purr/docs/getting-started.md.
 class_name SimulatedArea2D
 extends Area2D
 
 var entity: Dictionary = {}
 var alive := false
-## Whether this machine's player owns the entity
+## Whether this machine's player owns the entity.
 var is_owner := false
-## The player ID that owns the entity, or 0 if unowned
+## The ID of the player who owns the entity, or 0 for none.
 var owner_id := 0
 @warning_ignore("unused_signal")
 signal tick(delta: float)

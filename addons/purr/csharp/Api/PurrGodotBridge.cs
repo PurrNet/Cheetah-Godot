@@ -81,10 +81,27 @@ namespace PurrNet.Simulation
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError("Purr: Session needs the Purr autoload (turn the Purr plugin on in Project Settings > Plugins).");
+                GD.PushError("Purr: Session needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.");
                 return false;
             }
             return runner.Call("request", kind, text ?? "", number).AsBool();
+        }
+
+        static Action<DisconnectReason, string> gone;
+        static Node heardFrom;   // The runner whose signal `gone` hears
+
+        internal static void HearDisconnects(Action<DisconnectReason, string> handler, bool on)
+        {
+            gone = on ? gone + handler : gone - handler;
+            var runner = Runner();
+            if (!on || runner == heardFrom) return;
+            if (runner == null)
+            {
+                GD.PushError("Purr: Session.Disconnected needs the Purr autoload. Turn on the Purr plugin in Project Settings > Plugins.");
+                return;
+            }
+            heardFrom = runner;
+            runner.Connect("disconnected", Callable.From<int, string>((reason, message) => gone?.Invoke((DisconnectReason)reason, message)));
         }
 
         internal static void SetDesyncCheck(bool on) => Runner()?.Call("set_desync_check", on);
@@ -148,7 +165,7 @@ namespace PurrNet.Simulation
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError($"Purr: can't send command `{command}` without the Purr autoload.");
+                GD.PushError($"Purr: can't send command `{command}` without the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.");
                 return;
             }
             var arr = new Godot.Collections.Array();

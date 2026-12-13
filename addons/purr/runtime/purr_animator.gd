@@ -1,19 +1,19 @@
 class_name PurrAnimator
 extends Node
 
-## Deterministic match animator (`packages/animator`, `Animator.Animated`).
-## Place as a child of a simulated node and bind via `@onready var anim: PurrAnimator = $PurrAnimator`
-## (or pass `anim: PurrAnimator` to a `SimulatedSystem` static function).
+## The match's animator, the same on every machine.
+## Add it as a child of a simulated node and read it with `@onready var anim: PurrAnimator = $PurrAnimator`,
+## or take an `anim: PurrAnimator` parameter in a `SimulatedSystem` function.
 
-## Optional path to the `AnimationTree` whose `AnimationNodeStateMachine` is baked into this animator.
-## Leave empty to auto-discover a child or sibling `AnimationTree` on the same simulated entity.
+## The `AnimationTree` to use. It needs an `AnimationNodeStateMachine`.
+## Leave it empty to use a child or sibling `AnimationTree`.
 @export var animation_tree: NodePath
 @export var apply_root_motion := false
 @export var speed := 1.0
-## Optional parameter names treated as one-shot triggers (auto-consumed when a transition fires).
-## Any parameter passed to `set_trigger("...")` in simulated code is also promoted to a trigger automatically.
+## Parameters to treat as triggers, which reset when a transition uses them.
+## Parameters passed to `set_trigger("...")` in simulated code are added automatically.
 @export var triggers: PackedStringArray = []
-## Optional map of BlendSpace1D/2D state names to parameter names (e.g. `{"Move": "Speed"}`).
+## Maps BlendSpace1D/2D state names to parameter names, e.g. `{"Move": "Speed"}`.
 @export var blend_parameters: Dictionary = {}
 
 var layer_count: int = 0

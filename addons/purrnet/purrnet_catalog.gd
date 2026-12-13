@@ -26,7 +26,7 @@ static func api() -> String:
 static func parse(text: String) -> Dictionary:
 	var answer = JSON.parse_string(text)
 	if typeof(answer) != TYPE_DICTIONARY or typeof(answer.get("packages")) != TYPE_ARRAY:
-		return {"packages": [], "error": "purrnet.dev answered with something that isn't its list of packages; try Refresh, and if it stays so, update the PurrNet addon."}
+		return {"packages": [], "error": "Couldn't read the package list from purrnet.dev. Press Refresh. If it stays, update the PurrNet addon."}
 	var packages: Array[Dictionary] = []
 	for p in answer.packages:
 		if typeof(p) != TYPE_DICTIONARY or p.get("engine") != "godot" or p.get("is_hidden", false):
@@ -98,10 +98,10 @@ static func update_of(package: Dictionary, addons := ADDONS) -> Dictionary:
 ## GDExtension's library) is renamed aside first and removed at the next start (clean_old). "" or why it failed.
 static func install_zip(zip_path: String, addon: String, addons := ADDONS) -> String:
 	if not _addon_name(addon):
-		return "the package's addon folder \"%s\" isn't a folder name: purrnet.dev lists it wrong; tell PurrNet" % addon
+		return "\"%s\" isn't a valid addon folder name. Report this to PurrNet." % addon
 	var zip := ZIPReader.new()
 	if zip.open(zip_path) != OK:
-		return "the download isn't a zip Godot can open (%s): try again, and if it stays so, tell PurrNet" % zip_path.get_file()
+		return "Godot can't open the downloaded zip %s. Try again." % zip_path.get_file()
 	var prefix := "addons/%s/" % addon
 	var files := PackedStringArray()
 	for entry in zip.get_files():
@@ -112,11 +112,11 @@ static func install_zip(zip_path: String, addon: String, addons := ADDONS) -> St
 			bad = bad or part == ".." or part == "."
 		if bad:
 			zip.close()
-			return "the package's zip has \"%s\", which isn't inside addons/%s/, so nothing was installed: tell PurrNet" % [entry, addon]
+			return "\"%s\" isn't inside addons/%s/ in the zip. Nothing was installed. Report this to PurrNet." % [entry, addon]
 		files.append(entry)
 	if files.is_empty() or not files.has(prefix + "plugin.cfg"):
 		zip.close()
-		return "the package's zip has no addons/%s/plugin.cfg, so it isn't the addon it says; nothing was installed: tell PurrNet" % addon
+		return "The zip has no addons/%s/plugin.cfg. Nothing was installed. Report this to PurrNet." % addon
 	var target := addons.path_join(addon)
 	var keep := {}
 	for entry in files:
@@ -137,7 +137,7 @@ static func install_zip(zip_path: String, addon: String, addons := ADDONS) -> St
 ## Removes addons/<addon>: what Godot holds open is renamed aside, and removed at the next start. "" or why.
 static func remove(addon: String, addons := ADDONS) -> String:
 	if not _addon_name(addon):
-		return "\"%s\" isn't an addon's folder" % addon
+		return "\"%s\" isn't an addon folder." % addon
 	var target := addons.path_join(addon)
 	if not DirAccess.dir_exists_absolute(target):
 		return ""
@@ -165,10 +165,10 @@ static func _write(path: String, bytes: PackedByteArray) -> String:
 		if DirAccess.rename_absolute(path, path + OLD) != OK:
 			DirAccess.remove_absolute(path + OLD)
 			if DirAccess.rename_absolute(path, path + OLD) != OK:
-				return "%s couldn't be replaced (%s): close what has it open (another Godot on this project?) and install again" % [path, error_string(FileAccess.get_open_error())]
+				return "Couldn't replace %s (%s). Close other programs using it and install again." % [path, error_string(FileAccess.get_open_error())]
 		file = FileAccess.open(path, FileAccess.WRITE)
 		if file == null:
-			return "%s couldn't be written (%s): check the project folder can be written to, and install again" % [path, error_string(FileAccess.get_open_error())]
+			return "Couldn't write %s (%s). Check that the project folder can be written and install again." % [path, error_string(FileAccess.get_open_error())]
 	file.store_buffer(bytes)
 	file.close()
 	return ""

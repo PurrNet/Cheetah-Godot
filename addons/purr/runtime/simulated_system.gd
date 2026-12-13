@@ -1,6 +1,4 @@
-## An external static ECS system lowered to Purr without attaching a node to the scene.
-## Extend SimulatedSystem to write standalone deterministic systems that query components, react to signals, and
-## declare execution order in `static func _ready()`:
+## Match code that isn't attached to a node. Its static functions run on every node with the components they take:
 ##
 ##   class_name CrateSystems
 ##   extends SimulatedSystem
@@ -15,10 +13,9 @@
 ##   static func _hit(other: Node3D, crate: Crate) -> void:
 ##       ...
 ##
-## Connect match handlers in `static func _ready()` with `Simulated.on(...)` (and optional
-## `.before(...)` / `.after(...)` against other system functions, classes, `Stages.TICK`, or `Stages.PHYSICS`).
-## Use the same typed selector with `Simulated.local` and `Simulated.verified`. Signal arguments come before components.
-## A static _process(delta: float, crate: Crate) reads each matching node every frame.
-## Other unconnected static functions are helpers.
+## Order handlers with `.before(...)` or `.after(...)` and a function, a class, `Stages.TICK` or `Stages.PHYSICS`.
+## `Simulated.local` and `Simulated.verified` take the same selector. Signal values come before components.
+## `static func _process(delta: float, crate: Crate)` runs on this machine for each matching node every frame.
+## Other static functions are helpers.
 class_name SimulatedSystem
 extends Object
