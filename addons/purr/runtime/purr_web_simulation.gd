@@ -141,7 +141,8 @@ const _JS_BRIDGE := """
 				room: cstr(u8, at + 60, 64),
 				message: cstr(u8, at + 124, 256),
 				quit: u8[at + 380] !== 0,
-				disconnects: dv.getUint32(at + 384, true)
+				disconnects: dv.getUint32(at + 384, true),
+				again_ticks: dv.getUint32(at + 388, true)
 			});
 		},
 		request: function (kind, text, number) {
