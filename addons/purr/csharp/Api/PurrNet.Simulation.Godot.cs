@@ -20,18 +20,6 @@ namespace PurrNet.Simulation
     public interface IScene { }
     public interface IRow { }
 
-    /// <summary>Implemented by every simulated node base class.</summary>
-    public interface ISimulatedNode : IComponent
-    {
-        Entity Entity { get; set; }
-        bool Alive { get; set; }
-        PlayerID OwnerId { get; set; }
-        bool IsOwner { get; set; }
-        void GiveOwnership(PlayerID player);
-        void RemoveOwnership();
-        void Send<T>(T value) where T : struct, IEvent;
-    }
-
     // ---- Attributes ----
 
     [AttributeUsage(AttributeTargets.Assembly)]

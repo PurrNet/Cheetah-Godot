@@ -10,7 +10,8 @@
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GodotSharpVersion Condition="'$(GodotSharpVersion)' == ''">4.4.0</GodotSharpVersion>
-    <GodotProjectDir Condition="'$(GodotProjectDir)' == ''">$(MSBuildProjectDirectory)</GodotProjectDir>
+    <!-- The game's folder, which holds addons/purr/csharp: a simulated base's script path is counted from it. -->
+    <GodotProjectDir Condition="'$(GodotProjectDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)/../../..'))</GodotProjectDir>
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="GodotProjectDir" />
