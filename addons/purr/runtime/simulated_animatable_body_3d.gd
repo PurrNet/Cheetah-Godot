@@ -3,7 +3,7 @@
 class_name SimulatedAnimatableBody3D
 extends AnimatableBody3D
 
-## Records this body for `Simulated.rewind_3d()`. Needs `purr/max_rewind` above 0.
+## Records this body for `Simulated.rewind_3d()`. Needs `cheetah/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false

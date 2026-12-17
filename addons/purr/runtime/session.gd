@@ -31,7 +31,7 @@ static var disconnected: Signal:
 	get:
 		var runner := _runner()
 		if runner == null:
-			push_error("Purr: Session.disconnected needs the Purr autoload. Turn on the Purr plugin in Project Settings > Plugins.")
+			push_error("Purr: Session.disconnected needs the Purr autoload. Turn on the Cheetah plugin in Project Settings > Plugins.")
 			return Signal()
 		return runner.disconnected
 
@@ -180,6 +180,6 @@ static func _runner() -> PurrRunner:
 static func _ask(kind: PurrRunner.Request, text := "", number := 0) -> bool:
 	var runner := _runner()
 	if runner == null:
-		push_error("Purr: Session needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.")
+		push_error("Purr: Session needs the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.")
 		return false
 	return runner.request(kind, text, number)

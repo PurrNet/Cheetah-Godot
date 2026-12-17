@@ -1,4 +1,4 @@
-## The editor's Purr panel: what the last build or check found, a row a problem, at its script's line. Double-click a
+## The editor's Cheetah panel: what the last build or check found, a row a problem, at its script's line. Double-click a
 ## row to open the script there.
 @tool
 class_name PurrDock

@@ -43,7 +43,7 @@ its declarations can be generated before the game compiles.
 
 ## Get completions and errors
 
-Open the project with the Purr plugin enabled and the compiler available. Keep the editor open while
+Open the project with the Cheetah plugin enabled and the compiler available. Keep the editor open while
 editing libraries. On a build machine, import the project first with `godot --headless --import`.
 
 Save the library to refresh the names your editor offers. Renaming a function leaves the old call in

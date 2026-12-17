@@ -216,7 +216,7 @@ func block(stmts: Array, depth: int) -> Array:
 				var spawned := _spawn_assign(s, pad, out)
 				if spawned:
 					continue
-				if _other_assign(s, pad, out):
+				if _angles_assign(s, pad, out) or _other_assign(s, pad, out):
 					continue
 				var t := expr(s.target, true)
 				var v := expr(s.value)
@@ -274,7 +274,7 @@ func block(stmts: Array, depth: int) -> Array:
 				var after_keep := before_keep.duplicate()
 				for b in s.branches.size():
 					var br: Array = s.branches[b]
-					var c := expr(br[0])
+					var c := _truth(expr(br[0]))
 					out.append({"text": "%s%sif (%s)" % [pad, "else " if b > 0 else "", c[0]], "line": br[0].line})
 					out.append({"text": pad + "{", "line": br[0].line})
 					_reparented_keep = before_keep.duplicate()
@@ -292,7 +292,7 @@ func block(stmts: Array, depth: int) -> Array:
 					out.append({"text": pad + "}", "line": s.line})
 				_reparented_keep = after_keep
 			"while":
-				var c := expr(s.cond)
+				var c := _truth(expr(s.cond))
 				out.append({"text": "%swhile (%s)" % [pad, c[0]], "line": s.line})
 				out.append({"text": pad + "{", "line": s.line})
 				out.append_array(block(s.body, depth + 1))
@@ -302,10 +302,16 @@ func block(stmts: Array, depth: int) -> Array:
 				if _emitting():
 					needs.local_sites[s.name] = s
 				var it: Dictionary = s.iter
-				if it.k == "call" and it.callee.k == "name" and it.callee.id == "range" and it.args.size() >= 1 and it.args.size() <= 2:
+				var ranged: bool = it.k == "call" and it.callee.k == "name" and it.callee.id == "range"
+				var counted: Array = ["", ""]   # `for i in 3:`, as range(3)
+				if it.k == "num" or (it.k == "call" and it.callee.k == "name" and it.callee.id == "get_slide_collision_count"):
+					counted = expr(it)
+				if counted[1] == "int" or (ranged and it.args.size() >= 1 and it.args.size() <= 2):
 					var from := "0"
 					var to := ""
-					if it.args.size() == 1:
+					if not ranged:
+						to = counted[0]
+					elif it.args.size() == 1:
 						to = expr(it.args[0])[0]
 					else:
 						from = expr(it.args[0])[0]
@@ -1120,8 +1126,8 @@ func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: S
 		return
 	if _emitting() and not lower._spawned.has(cls):
 		lower._spawned[cls] = {"file": lower._file, "line": s.line, "col": s.col}
-	# A 2D body is put at a Vector2 and turned by its rotation, a float
-	var flat: bool = lower._classes[cls].base in PurrLower.FLAT_BASES
+	# A 2D node is put at a Vector2 and turned by its rotation, a float
+	var flat := PurrLower.put_flat(lower._classes[cls].base)
 	var sp := {"cls": cls, "scene": scene, "position": "", "rotation": "", "owner": "", "has_owner": false, "fields": false,
 		"chunk": "", "viewer": "", "needs_ent": false, "ent": "%s__ent" % s.name,
 		"line": s.line, "col": s.col, "done": false, "flat": flat}
@@ -1132,6 +1138,7 @@ func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: S
 				"position", "global_position": sp.position = "%s__position" % s.name
 				"quaternion" when not flat: sp.rotation = "%s__rotation" % s.name
 				"rotation", "global_rotation" when flat: sp.rotation = "%s__rotation" % s.name
+				"rotation", "rotation_degrees" when not flat: sp.rotation = "%s__rotation" % s.name
 				_: sp.fields = true
 		elif r.k == "expr" and r.e.k == "call" and r.e.callee.k == "attr" and r.e.callee.obj.k == "name" \
 				and r.e.callee.obj.id == s.name and r.e.callee.name == "give_ownership":
@@ -1166,6 +1173,9 @@ func _spawn_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		target = sp.position
 	elif (name == "quaternion" and not sp.flat) or (name in ["rotation", "global_rotation"] and sp.flat):
 		target = sp.rotation
+	elif name in ["rotation", "rotation_degrees"] and s.op == "=":
+		target = sp.rotation
+		v[0] = "quaternion.Euler(%s)" % ("(%s) * 0.017453292519943295" % v[0] if name == "rotation_degrees" else v[0])
 	elif lower._classes[sp.cls].fields.has(name):
 		target = "%s.%s" % [t.obj.id, name]
 	elif lower.declaring(sp.cls, "fields", name) != "":
@@ -1300,8 +1310,8 @@ func expr(e: Dictionary, target := false) -> Array:
 			var r := expr(e.e)
 			return ["(" + r[0] + ")", r[1]]
 		"unary":
-			var r := expr(e.e)
 			var op: String = {"not": "!", "!": "!", "-": "-", "+": "+"}.get(e.op, e.op)
+			var r := _truth(expr(e.e), true) if op == "!" else _there(expr(e.e))
 			if op == "+":
 				return r
 			if op == "-" and r[0].begins_with("-"):
@@ -1312,7 +1322,7 @@ func expr(e: Dictionary, target := false) -> Array:
 		"binary":
 			return _binary(e)
 		"ternary":
-			var c := expr(e.cond)
+			var c := _truth(expr(e.cond))
 			var a := expr(e.a)
 			var b := expr(e.b)
 			return ["(%s ? %s : %s)" % [c[0], a[0], b[0]], a[1]]
@@ -1383,10 +1393,17 @@ func _binary(e: Dictionary) -> Array:
 			if other[1] == "String":
 				var lit := "\"%s\"" % PurrLower._escape((e.l if str_left else e.r).text)
 				return ["%s %s %s" % [lit if str_left else other[0], op, other[0] if str_left else lit], "bool"]
-	var l := expr(e.l)
-	var r := expr(e.r)
+	if op == "*":
+		var placed := _placed(e)
+		if not placed.is_empty():
+			return placed
+	var truth: bool = op in ["&&", "||"]
+	var l := _truth(expr(e.l), true) if truth else _there(expr(e.l))
+	var r := _truth(expr(e.r), true) if truth else _there(expr(e.r))
 	if l[0] == "" or r[0] == "":
 		return ["", ""]
+	if op in ["==", "!="] and l[0].ends_with(".there") and r[1] == "Null":
+		return [("!" if op == "==" else "") + l[0], "bool"]
 	if op == "**":
 		return ["Math.Pow(%s, %s)" % [l[0], r[0]], "float"]
 	if op == "in":
@@ -1428,16 +1445,35 @@ func _binary(e: Dictionary) -> Array:
 # when it's gone, as GDScript's would fail on a freed node.
 func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 	var t: Dictionary = s.target
-	if t.k != "attr" or t.obj.k != "name" or t.obj.id == "self":
+	var part := ""   # One axis of it, `other.position.y = v`
+	if t.k == "attr" and t.obj.k == "attr" and t.name in ["x", "y", "z", "w"]:
+		part = "." + t.name
+		t = t.obj
+	if t.k != "attr":
 		return false
-	var id: String = t.obj.id
-	if sys_params.has(id):
+	var holder: Dictionary = t.obj
+	while holder.k == "paren":
+		holder = holder.e
+	var id := "node"
+	var o := []
+	if holder.k == "binary" and holder.op == "as":   # `(body as Player).score += 1`
+		o = expr(holder)
+		if o[0] == "":
+			return true
+	elif holder.k != "name" or holder.id == "self":
 		return false
-	if not (renamed.has(id) or locals.has(id) or (not info.is_empty() and lower.declaring(info.name, "fields", id) != "")):
-		return false
-	var o := _name(t.obj, false)
+	else:
+		id = holder.id
+		if sys_params.has(id):
+			return false
+		if not (renamed.has(id) or locals.has(id) or (not info.is_empty() and lower.declaring(info.name, "fields", id) != "")):
+			return false
+		o = _name(holder, false)
 	# Its place, `other.global_position = v`: its body's or its Transform's, set through the World
-	var place: String = {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}.get(t.name, "")
+	var places := {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}
+	if lower.flat:
+		places = {"global_position": "PositionOf2D", "position": "PositionOf2D", "rotation": "AngleOf2D", "global_rotation": "AngleOf2D"}
+	var place: String = places.get(t.name, "")
 	if (place != "" or t.name in ["rotation", "scale"]) and o[1].begins_with("Entity") and not lower.declaring(o[1].substr(7), "fields", t.name) and o[0] != me():
 		if t.name in ["position", "quaternion", "rotation", "scale"] and _reparented_keep.has(o[0]):
 			err(t, "PGD0105", "Reparenting overwrites `%s.%s`. Use `%s.reparent(parent, false)` to keep local coordinates." % [id, t.name, id])
@@ -1448,24 +1484,67 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		if v[0] == "":
 			return true
 		var value: String = v[0]
+		lower._helpers_used["Set" + place] = true
+		needs.world = 2
+		if part != "":
+			lower._helpers_used[place] = true
+			var at := "placed_%d_%d" % [t.line, t.col]
+			out.append({"text": "%s{ mut var %s = Godot.%s(world, %s); %s%s %s %s; Godot.Set%s(world, %s, %s); }" % [
+				pad, at, place, o[0], at, part, s.op, v[0], place, o[0], at], "line": s.line})
+			return true
 		if s.op != "=":
 			lower._helpers_used[place] = true
 			value = "Godot.%s(world, %s) %s (%s)" % [place, o[0], s.op.substr(0, s.op.length() - 1), v[0]]
-		lower._helpers_used["Set" + place] = true
-		needs.world = 2
 		out.append({"text": "%sGodot.Set%s(world, %s, %s);" % [pad, place, o[0], value], "line": s.line})
+		return true
+	var of_body := _other_body(o[1], t.name)
+	if not of_body.is_empty() and o[0] != me():
+		var given := expr(s.value)
+		if given[0] != "":
+			needs.world = 2
+			out.append({"text": pad + _edited(lower.box() + ".Body", o[0], "edited.%s%s %s %%s;" % [of_body[0], part, s.op], [given[0]]), "line": s.line})
 		return true
 	if not o[1].begins_with("Entity:") or lower.declaring(o[1].substr(7), "fields", t.name) == "":
 		return false
 	if o[1].substr(7) == info.get("name", "") and o[0] == me():
 		return false
 	var cls: String = lower.declaring(o[1].substr(7), "fields", t.name)
+	if part != "" and lower._ctx_type(lower._classes[cls].fields[t.name].type, cls).begins_with("Entity"):
+		return false   # `other.target.x = v`: a field of the node that one holds
 	var v := expr(s.value)
 	if v[0] == "":
 		return true
 	needs.world = 2
-	out.append({"text": "%sworld.Edit<%s>(%s, edited) { edited.%s %s %s; }" % [pad, cls, o[0], t.name, s.op, v[0]], "line": s.line})
+	out.append({"text": pad + _edited(cls, o[0], "edited.%s%s %s %%s;" % [t.name, part, s.op], [v[0]]), "line": s.line})
 	return true
+
+
+# Another node's component edited where it is: `change` with each %s one of `values`. A value that reads the World is
+# worked out first, as the edit would read the component it is changing (`other.hp -= other.poison`).
+func _edited(component: String, entity: String, change: String, values: Array) -> String:
+	var before := ""
+	var named := []
+	for value: String in values:
+		if "world." in value or "(world" in value:
+			before += "var given%d = %s; " % [named.size(), value]
+			named.append("given%d" % named.size())
+		else:
+			named.append(value)
+	var edit := "world.Edit<%s>(%s, edited) { %s }" % [component, entity, change % named]
+	return "{ %s%s }" % [before, edit] if before != "" else edit
+
+
+# What another node's rigid body has beside its place, by Godot's name: [the Body's field, its type], [] for anything
+# else. A field the class itself declares by that name isn't there to mix up: Godot refuses the script.
+func _other_body(type: String, name: String) -> Array:
+	if not type.begins_with("Entity:") or not lower._classes.has(type.substr(7)):
+		return []
+	match lower._classes[type.substr(7)].base:
+		"SimulatedRigidBody3D":
+			return {"linear_velocity": ["velocity", "Vector3"], "angular_velocity": ["angularVelocity", "Vector3"], "mass": ["mass", "float"]}.get(name, [])
+		"SimulatedRigidBody2D":
+			return {"linear_velocity": ["velocity", "Vector2"], "angular_velocity": ["spin", "float"]}.get(name, [])
+	return []
 
 
 # `x is Player`: whether the entity has the class; `x as Bullet`: the same value, of that class
@@ -1520,6 +1599,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 			return ["", ""]
 		if t == "Ray":
 			return [id + "_found", "bool"]   # `if hit:`, as a Dictionary that isn't empty
+		if t == "Collision" and not target:
+			return [id + ".there", "bool"]   # `if hit:`, and `hit != null`; its methods are read in _call
 		if t == "RewindSpace":
 			return [id + "_ok", "bool"]   # `if space:` / `if not space:`
 		if t == "Space" or t == "RayQuery":
@@ -1628,6 +1709,8 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 		map = {"position": ["body.position", "Vector3"], "global_position": ["body.position", "Vector3"],
 			"quaternion": ["body.rotation", "Quaternion"], "linear_velocity": ["body.velocity", "Vector3"],
 			"angular_velocity": ["body.angularVelocity", "Vector3"], "rewind": ["body.rewind", "bool"]}
+		if info.get("base", "") == "SimulatedRigidBody3D":
+			map["mass"] = ["body.mass", "float"]
 	else:
 		map = {"position": ["transform.localPosition", "Vector3"], "global_position": ["transform.position", "Vector3"],
 			"quaternion": ["transform.localRotation", "Quaternion"], "scale": ["transform.localScale", "Vector3"]}
@@ -1639,7 +1722,13 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 			return ["", ""]
 		needs.xf = 2 if target else maxi(needs.xf, 1)
 		return map[id]
-	if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis", "scale"]:
+	if ANGLES.has(id) and not info.is_empty():
+		if target:
+			err(e, "PGD0015", "Set `%s` on its own line: `%s = ...`." % [id, id])
+			return ["", ""]
+		needs.xf = maxi(needs.xf, 1)
+		return _angles(id, "body.rotation" if body_class else "transform.localRotation", body_class, info.get("base", "") == "SimulatedIdentity2D")
+	if id in ["transform", "global_transform", "basis", "scale"]:
 		err(e, "PGD0015", "Use position or quaternion instead of `%s`.%s" % [id, " Resize the collision shapes to scale a body." if body_class and id == "scale" else ""])
 		return ["", ""]
 	return []
@@ -1670,8 +1759,7 @@ func _transform_2d(id: String, e: Dictionary, target: bool) -> Array:
 
 
 # Another node's place, `other.global_position`, `.position`, `.quaternion`: its body's, or its Transform's, as the
-# match has it now (zero once it's gone). Read, not set: it moves by its own code, or a signal it handles. [] for a
-# name that isn't one of these.
+# match has it now (zero once it's gone). Read: _other_assign sets it. [] for a name that isn't one of these.
 func _other_place(e: Dictionary, entity: String, name: String, target: bool) -> Array:
 	if lower.flat:
 		# A 2D node's: its body's, in the world (Godot.PositionOf2D, AngleOf2D)
@@ -1686,6 +1774,11 @@ func _other_place(e: Dictionary, entity: String, name: String, target: bool) -> 
 		needs.world = maxi(needs.world, 1)
 		return ["Godot.%s(world, %s)" % [flat_helper, entity], "float" if flat_helper == "AngleOf2D" else "Vector2"]
 	var helper: String = {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}.get(name, "")
+	if ANGLES.has(name) and not target:
+		var turned := "GlobalRotationOf" if ANGLES[name][0] else "RotationOf"
+		lower._helpers_used[turned] = true
+		needs.world = maxi(needs.world, 1)
+		return _angles(name, "Godot.%s(world, %s)" % [turned, entity], true, false)
 	if helper == "":
 		return []
 	if target:
@@ -1696,11 +1789,232 @@ func _other_place(e: Dictionary, entity: String, name: String, target: bool) -> 
 	return ["Godot.%s(world, %s)" % [helper, entity], "Quaternion" if name == "quaternion" else "Vector3"]
 
 
+# A node's angles, Godot's `rotation` and the ones beside it: whether in the world, and whether in degrees
+const ANGLES := {"rotation": [false, false], "rotation_degrees": [false, true], "global_rotation": [true, false],
+	"global_rotation_degrees": [true, true]}
+const QUAT_TO_EULER := "    float3 QuatToEuler(quaternion q)\n    {\n        float4 v = Math.Normalize(q).value;\n        float sinx = Math.Clamp(2.0 * (v.w * v.x - v.y * v.z), -1.0, 1.0);\n        float ex = Math.Asin(sinx);\n        if (Math.Abs(sinx) >= 0.99999)\n        {\n            float m00 = 1.0 - 2.0 * (v.y * v.y + v.z * v.z);\n            float m20 = 2.0 * (v.x * v.z - v.w * v.y);\n            return float3(ex, Math.Atan2(-m20, m00), 0.0);\n        }\n        float m02 = 2.0 * (v.x * v.z + v.w * v.y);\n        float m22 = 1.0 - 2.0 * (v.x * v.x + v.y * v.y);\n        float m10 = 2.0 * (v.x * v.y + v.w * v.z);\n        float m11 = 1.0 - 2.0 * (v.x * v.x + v.z * v.z);\n        return float3(ex, Math.Atan2(m02, m22), Math.Atan2(m10, m11));\n    }"
+
+
+# The angles of a node whose own rotation is the quaternion `q`, read: about x, y and z in Godot's order (its z alone
+# for a 2D node). `in_world`: `q` is under parents of its own, which `id` may want undone.
+func _angles(id: String, q: String, in_world: bool, flat: bool) -> Array:
+	if ANGLES[id][0] and not in_world:
+		q = "(Math.Inverse(%s) * %s)" % [_turn_back(), q]
+	var text: String
+	if flat:
+		lower._extra_helpers["QuatToAngle"] = "    float QuatToAngle(quaternion q)\n    {\n        float4 v = q.value;\n        return Math.Atan2(2.0 * (v.w * v.z + v.x * v.y), 1.0 - 2.0 * (v.y * v.y + v.z * v.z));\n    }"
+		text = "Godot.QuatToAngle(%s)" % q
+	else:
+		lower._extra_helpers["QuatToEuler"] = QUAT_TO_EULER
+		text = "Godot.QuatToEuler(%s)" % q
+	if ANGLES[id][1]:
+		text = "(%s * 57.29577951308232)" % text
+	return [text, "float" if flat else "Vector3"]
+
+
+# `rotation = v`, `rotation.y += v`, `other.rotation_degrees.x = v`: the node's quaternion made again from its angles.
+# A 2D body keeps its angle itself, so its `rotation` is a place like any other (_transform_2d).
+func _angles_assign(s: Dictionary, pad: String, out: Array) -> bool:
+	var t: Dictionary = s.target
+	var part := ""
+	if t.k == "attr" and t.name in ["x", "y", "z"]:
+		part = "." + t.name
+		t = t.obj
+	var id: String = t.name if t.k == "attr" else (t.id if t.k == "name" else "")
+	if not ANGLES.has(id) or (t.k == "name" and (locals.has(id) or renamed.has(id))) or (t.k == "attr" and t.obj.k != "name"):
+		return false
+	var of: String = t.obj.id if t.k == "attr" else "self"
+	var base: String = sys_params[of].base if sys_params.has(of) else info.get("base", "")
+	var other := ""
+	if of != "self" and not sys_params.has(of):
+		if not (renamed.has(of) or locals.has(of) or (not info.is_empty() and lower.declaring(info.name, "fields", of) != "")) or lower.flat:
+			return false
+		var o := _name(t.obj, false)
+		if not o[1].begins_with("Entity"):
+			return false
+		if o[0] != me():
+			other = o[0]
+	if other == "" and (base in PurrLower.FLAT_BASES or base in ["", "SimulatedComponent"]):
+		return false
+	var flat: bool = other == "" and base == "SimulatedIdentity2D"
+	var q: Array
+	var reads := "GlobalRotationOf" if ANGLES[id][0] else "RotationOf"
+	var in_world := true
+	if other != "":
+		if _reparented_keep.has(other):
+			err(t, "PGD0105", "Reparenting overwrites `%s.%s`. Use `%s.reparent(parent, false)` to keep local coordinates." % [of, id, of])
+			return true
+		q = ["Godot.%s(world, %s)" % [reads, other], "Quaternion"]
+	elif flat:
+		if _reparented_keep.has(me()):
+			err(t, "PGD0105", "Reparenting overwrites `%s`. Use `reparent(parent, false)` to keep local coordinates." % id)
+			return true
+		needs.xf = 2
+		q = ["transform.localRotation", "Quaternion"]
+		in_world = false
+	else:
+		var at := {"line": t.line, "col": t.col}
+		at.merge({"k": "attr", "obj": t.obj, "name": "quaternion"} if t.k == "attr" else {"k": "name", "id": "quaternion"})
+		q = expr(at, true)
+		in_world = q[0] != "transform.localRotation"
+	var v := expr(s.value)
+	if q[0] == "" or v[0] == "":
+		return true
+	var number: bool = flat or part != ""
+	var scales: bool = s.op in ["*=", "/="] and v[1] in ["int", "float"]
+	if not (v[1] in ["int", "float"] if number else v[1] == "Vector3" or scales):
+		err(s.value, "PGD0021", "`%s%s` takes a %s. This is a %s." % [id, part, "float" if number else "Vector3", v[1]])
+		return true
+	var degrees: bool = ANGLES[id][1]
+	var value: String = v[0]
+	var before := pad
+	var after := ""
+	if s.op != "=" or part != "":
+		var held := "turned_%d_%d" % [t.line, t.col]
+		if other != "":
+			lower._helpers_used[reads] = true
+		before = "%s{ mut var %s = %s; %s%s %s %s; " % [pad, held, _angles(id, q[0], in_world, flat)[0], held, part, s.op, v[0]]
+		value = held
+		after = " }"
+	if degrees:
+		value = "(%s) * 0.017453292519943295" % value
+	var turn := "quaternion.AxisAngle(float3(0.0, 0.0, 1.0), %s)" % value if flat else "quaternion.Euler(%s)" % value
+	if ANGLES[id][0] and not in_world:
+		turn = "%s * %s" % [_turn_back(), turn]
+	if other != "":
+		var sets := "SetGlobalRotationOf" if ANGLES[id][0] else "SetRotationOf"
+		lower._helpers_used[sets] = true
+		if ANGLES[id][0]:
+			lower._helpers_used["TurnBack"] = true
+		needs.world = 2
+		out.append({"text": "%sGodot.%s(world, %s, %s);%s" % [before, sets, other, turn, after], "line": s.line})
+	else:
+		out.append({"text": "%s%s = %s;%s" % [before, q[0], turn, after], "line": s.line})
+	return true
+
+
+const AXES := {"x": "float3(1.0, 0.0, 0.0)", "y": "float3(0.0, 1.0, 0.0)", "z": "float3(0.0, 0.0, 1.0)"}
+
+
+# The node a basis or a transform is of, as an expression of its place: `name` under what `e` names. {} where it has none
+func _place_under(e: Dictionary, name: String) -> Dictionary:
+	var at := {"line": e.line, "col": e.col}
+	if e.k == "name" and not locals.has(e.id) and not renamed.has(e.id) and not info.get("fields", {}).has(e.id):
+		at.merge({"k": "name", "id": name})
+	elif e.k == "attr":
+		at.merge({"k": "attr", "obj": e.obj, "name": name})
+	else:
+		return {}
+	return at
+
+
+# `transform` or `global_transform`, this node's or another's: {"global": whether in the world}, or {}
+func _is_transform(e: Dictionary) -> Dictionary:
+	var id: String = e.name if e.k == "attr" else (e.id if e.k == "name" else "")
+	if lower.flat or not id in ["transform", "global_transform"] or _place_under(e, "quaternion").is_empty():
+		return {}
+	return {"global": id == "global_transform"}
+
+
+# A vector turned (and scaled) by a node's basis, as Godot's `basis * v` is: `basis`, `global_basis`, and a transform's
+# `basis`, this node's or another's. [] where `e` is none of these. `v` "" is for its rotation, a Quaternion
+func _basis(e: Dictionary, v: String) -> Array:
+	var id: String = e.name if e.k == "attr" else (e.id if e.k == "name" else "")
+	if lower.flat or not id in ["basis", "global_basis"]:
+		return []
+	var of := e
+	var global: bool = id == "global_basis"
+	if e.k == "attr":
+		var through := _is_transform(e.obj)
+		if not through.is_empty():
+			if global:
+				return []
+			of = e.obj
+			global = through.global
+	var place := _place_under(of, "quaternion")
+	if place.is_empty() or (info.is_empty() and sys_params.is_empty()):
+		return []
+	var other := ""
+	if place.k == "attr" and not (place.obj.k == "name" and (place.obj.id == "self" or sys_params.has(place.obj.id))):
+		other = "%s.entity" % place.obj.id if place.obj.k == "name" and str(locals.get(place.obj.id, "")).begins_with("Row:") else ""
+		if other == "":
+			var o := expr(place.obj)
+			if o[0] == "" or not o[1].begins_with("Entity"):
+				return []
+			other = o[0]
+	if other != "":
+		needs.world = maxi(needs.world, 1)
+		var helper: String = ("GlobalRotationOf" if global else "RotationOf") if v == "" else ("GlobalBasisOf" if global else "BasisOf")
+		lower._helpers_used[helper] = true
+		if v == "":
+			return ["Godot.%s(world, %s)" % [helper, other], "Quaternion"]
+		return ["Godot.%s(world, %s, %s)" % [helper, other, v], "Vector3"]
+	if info.get("base", "") in ["SimulatedIdentity2D", "SimulatedComponent"]:
+		return []
+	var q := expr(place)
+	if q[1] != "Quaternion":
+		return ["", ""]
+	var own: bool = q[0] == "transform.localRotation"   # Else its body's, which is in the world and has no scale
+	if v == "":
+		return ["(Math.Inverse(%s) * %s)" % [_turn_back(), q[0]] if own and global else q[0], "Quaternion"]
+	var scaled := "(transform.localScale * %s)" % v
+	for axis: String in AXES:
+		if v == AXES[axis]:
+			scaled = v.replace("1.0", "transform.localScale.%s" % axis).replace("0.0", "0")
+	var text := "(%s * %s)" % [q[0], scaled if own else v]
+	if own and global:
+		lower._helpers_used["Above"] = true
+		needs.world = maxi(needs.world, 1)
+		text = "Godot.Above(world, %s, %s)" % [me(), text]
+	return [text, "Vector3"]
+
+
+# `basis * v`, and `transform * v`, a point under the node. [] where the left side is neither
+func _placed(e: Dictionary) -> Array:
+	var moves := _is_transform(e.l)
+	var of: Dictionary = e.l
+	if not moves.is_empty():
+		of = {"k": "attr", "obj": e.l, "name": "basis", "line": e.l.line, "col": e.l.col}
+	elif not (e.l.k in ["name", "attr"] and (e.l.id if e.l.k == "name" else e.l.name) in ["basis", "global_basis"]):
+		return []
+	var v := expr(e.r)
+	if v[0] == "":
+		return ["", ""]
+	if v[1] != "Vector3":
+		return []
+	var turned := _basis(of, v[0] if e.r.k in ["name", "num", "call", "paren"] else "(%s)" % v[0])
+	if turned.is_empty() or turned[0] == "" or moves.is_empty():
+		return turned
+	var from := expr(_place_under(e.l, "global_position" if moves.global else "position"))
+	return ["(%s + %s)" % [from[0], turned[0]], "Vector3"] if from[0] != "" else ["", ""]
+
+
 func _attr(e: Dictionary, target: bool) -> Array:
 	var obj: Dictionary = e.obj
 	var name: String = e.name
+	if name in ["x", "y", "z"]:
+		# A basis's columns: the node's own axes, scaled where it isn't a body
+		var axis := _basis(obj, AXES[name])
+		if not axis.is_empty():
+			if target:
+				err(e, "PGD0028", "`basis.%s` is read-only in simulated code. Set `quaternion`." % name)
+				return ["", ""]
+			return axis
+	elif name == "origin":
+		var moves := _is_transform(obj)
+		if not moves.is_empty():
+			return expr(_place_under(obj, "global_position" if moves.global else "position"), target)
 	if obj.k == "name" and sys_params.has(obj.id):
 		return _sys_param_attr(e, obj.id, name, target)
+	if obj.k == "name" and _spawns.has(obj.id) and not _spawns[obj.id].done and not target:
+		# What it was given so far, before it's added
+		var sp: Dictionary = _spawns[obj.id]
+		if name in ["position", "global_position"]:
+			return [sp.position, "Vector2" if sp.flat else "Vector3"] if sp.position != "" else (["float2(0.0, 0.0)", "Vector2"] if sp.flat else ["float3(0.0, 0.0, 0.0)", "Vector3"])
+		if (name in ["rotation", "global_rotation"]) if sp.flat else name == "quaternion":
+			return [sp.rotation if sp.rotation != "" else ("0.0" if sp.flat else "quaternion.identity"), "float" if sp.flat else "Quaternion"]
+		if lower._classes[sp.cls].fields.has(name):
+			return ["%s.%s" % [obj.id, name], lower._ctx_type(lower._classes[sp.cls].fields[name].type, sp.cls)]
 	if obj.k == "name" and obj.id == "self":
 		return _name({"k": "name", "id": name, "line": e.line, "col": e.col}, target)
 	# Match clock: delta_time, fixed_delta_time, time, fixed_time, unscaled_delta_time, unscaled_time, time_scale, tick, dt, t
@@ -1820,20 +2134,6 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return ["", "WorldSignal:" + name]
 		err(e, "PGD0083", "`%s.%s` isn't a signal of %s. Simulated code can only emit signals on an events autoload: `%s.<signal>.emit(...)`." % [obj.id, name, obj.id, obj.id])
 		return ["", ""]
-	# basis.x/y/z: the node's own axes, as Godot's Basis columns are (scaled, for a node that isn't a body)
-	if obj.k == "name" and obj.id == "basis" and not locals.has("basis") and not info.get("fields", {}).has("basis") \
-			and name in ["x", "y", "z"]:
-		if target:
-			err(e, "PGD0028", "`basis.%s` is read-only in simulated code. Set `quaternion`." % name)
-			return ["", ""]
-		needs.xf = maxi(needs.xf, 1)
-		var rot := "body.rotation" if body_class else "transform.localRotation"
-		var axis: String
-		if body_class:
-			axis = {"x": "1.0, 0.0, 0.0", "y": "0.0, 1.0, 0.0", "z": "0.0, 0.0, 1.0"}[name]
-		else:
-			axis = {"x": "transform.localScale.x, 0, 0", "y": "0, transform.localScale.y, 0", "z": "0, 0, transform.localScale.z"}[name]
-		return ["(%s * float3(%s))" % [rot, axis], "Vector3"]
 	if obj.k == "name" and obj.id in ["Vector3", "Vector2", "Vector3i", "Vector2i"] and not locals.has(obj.id):
 		var three: bool = obj.id.begins_with("Vector3")
 		var is_int: bool = obj.id.ends_with("i")
@@ -2003,6 +2303,10 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var place := _other_place(e, o[0], name, target)
 		if not place.is_empty():
 			return place
+		var of_body := _other_body(o[1], name)
+		if not of_body.is_empty() and not target:
+			needs.world = maxi(needs.world, 1)
+			return ["world.Get<%s.Body>(%s).%s" % [lower.box(), o[0], of_body[0]], of_body[1]]
 		# Another node of a simulated class: its field as the match has it (its class's default when it's gone)
 		var other: String = o[1].substr(7) if o[1].begins_with("Entity:") else ""
 		var owner := lower.declaring(other, "fields", name)   # its class or the ancestor that declares it
@@ -2024,13 +2328,13 @@ func _attr(e: Dictionary, target: bool) -> Array:
 const MATH := {"abs": "Abs", "absf": "Abs", "absi": "Abs", "sign": "Sign", "signf": "Sign", "signi": "Sign",
 	"min": "Min", "minf": "Min", "mini": "Min", "max": "Max", "maxf": "Max", "maxi": "Max", "clamp": "Clamp",
 	"clampf": "Clamp", "clampi": "Clamp", "floor": "Floor", "floorf": "Floor", "ceil": "Ceil", "ceilf": "Ceil",
-	"round": "Round", "roundf": "Round", "sqrt": "Sqrt", "sin": "Sin", "cos": "Cos", "tan": "Tan", "asin": "Asin",
+	"sqrt": "Sqrt", "sin": "Sin", "cos": "Cos", "tan": "Tan", "asin": "Asin",
 	"acos": "Acos", "atan": "Atan", "atan2": "Atan2", "pow": "Pow", "exp": "Exp", "log": "Log", "lerp": "Lerp",
-	"lerpf": "Lerp", "deg_to_rad": "Radians", "rad_to_deg": "Degrees", "smoothstep": "SmoothStep"}
+	"lerpf": "Lerp", "move_toward": "MoveTowards", "deg_to_rad": "Radians", "rad_to_deg": "Degrees", "smoothstep": "SmoothStep"}
 const VECTOR_METHODS := {"length": ["Length", "float"], "length_squared": ["LengthSq", "float"],
 	"normalized": ["Normalize", ""], "dot": ["Dot", "float"], "cross": ["Cross", ""],
 	"distance_to": ["Distance", "float"], "distance_squared_to": ["DistanceSq", "float"], "lerp": ["Lerp", ""],
-	"abs": ["Abs", ""], "floor": ["Floor", ""], "ceil": ["Ceil", ""]}
+	"move_toward": ["MoveTowards", ""], "abs": ["Abs", ""], "floor": ["Floor", ""], "ceil": ["Ceil", ""], "bounce": ["Reflect", ""]}
 
 
 func _call(e: Dictionary) -> Array:
@@ -2044,6 +2348,17 @@ func _call(e: Dictionary) -> Array:
 		return _super_call(e, fname if callee.k == "name" else callee.name)
 	if callee.k == "attr" and callee.obj.k == "name" and locals.get(callee.obj.id, "") == "Ray" and callee.name == "is_empty":
 		return ["!%s_found" % callee.obj.id, "bool"]
+	if callee.k == "attr":
+		var collision := _collision_of(callee.obj)
+		if collision != "":
+			return _collision_call(e, collision, callee.name)
+	if callee.k == "attr" and callee.name in ["get_rotation_quaternion", "get_euler"] and e.args.is_empty():
+		var turn := _basis(callee.obj, "")
+		if not turn.is_empty():
+			if callee.name == "get_euler" and turn[0] != "":
+				lower._extra_helpers["QuatToEuler"] = QUAT_TO_EULER
+				return ["Godot.QuatToEuler(%s)" % turn[0], "Vector3"]
+			return turn
 	var getter: String = callee.id if callee.k == "name" else (callee.name if callee.obj.k == "name" and callee.obj.id == "self" else "")
 	if body_class and getter in ["get_collision_layer_value", "get_collision_mask_value"]:
 		var n := _const_int(e.args[0]) if e.args.size() == 1 else -1
@@ -2189,6 +2504,10 @@ func _call(e: Dictionary) -> Array:
 	# Visibility.create_group / update_group / destroy_group / set_group / set_component / reset_component
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Visibility" and not locals.has("Visibility"):
 		return _visibility_call(e, callee.name)
+	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Vector2" and callee.name == "from_angle" and e.args.size() == 1:
+		var turned := expr(e.args[0])
+		PurrLowerMath.need("Godot.FromAngle(", lower._extra_helpers)
+		return ["Godot.FromAngle(%s)" % turned[0], "Vector2"] if turned[0] != "" else ["", ""]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Basis" and callee.name == "looking_at":
 		if e.args.is_empty():
 			return ["", ""]
@@ -2261,9 +2580,11 @@ func _call(e: Dictionary) -> Array:
 		var cast_ek := lower.resolve_enum(name, _ctx_cls())
 		if cast_ek != "" and args.size() == 1:
 			return ["%s(%s)" % [lower._enums[cast_ek].purr, joined], "Enum:" + cast_ek]
-		if name in ["floori", "ceili", "roundi"]:
-			var fn: String = {"floori": "Floor", "ceili": "Ceil", "roundi": "Round"}[name]
-			return ["int(Math.%s(%s))" % [fn, joined], "int"]
+		if name in ["floori", "ceili"]:
+			return ["int(Math.%s(%s))" % ["Floor" if name == "floori" else "Ceil", joined], "int"]
+		var sum := PurrLowerMath.of(name)
+		if not sum.is_empty():
+			return _sum(e, name, sum, "", "", args)
 		if MATH.has(name):
 			var type: String = args[0][1] if not args.is_empty() else "float"
 			# Math functions such as sqrt always return a float, even for an integer argument.
@@ -2361,6 +2682,10 @@ func _call(e: Dictionary) -> Array:
 		if not row.is_empty():
 			return row
 	if o[1].begins_with("Entity"):
+		if name in ["to_global", "to_local"]:
+			return _frame_call(e, name, callee.obj, o[0])
+		if (MOVES_2D if lower.flat else MOVES_3D).has(name) and not lower._classes.get(o[1].substr(7), {}).get("chain", []).any(func(c): return lower._classes[c].funcs.any(func(f): return f.name == name)):
+			return _move_other(e, o[0], name)
 		match name:
 			"queue_free":
 				return ["%s.Destroy()" % o[0], "void"]
@@ -2376,6 +2701,9 @@ func _call(e: Dictionary) -> Array:
 				needs.world = 2
 				lower._helpers_used["Impulse"] = true
 				return ["Godot.Impulse(world, %s, %s)" % [o[0], joined], "void"]
+			"apply_central_force", "apply_torque", "apply_torque_impulse", "apply_impulse", "apply_force" when not lower.flat:
+				needs.world = 2
+				return _force_3d(e, name, "edited.", o[0])
 			"give_ownership":
 				if args.size() != 1:
 					err(e, "PGD0100", "`give_ownership` takes one player: `give_ownership(player)`.")
@@ -2401,6 +2729,9 @@ func _call(e: Dictionary) -> Array:
 			return ["", ""]
 		err(e, "PGD0071", "`%s()` can't be called on another node. Emit a signal it handles." % name)
 		return ["", ""]
+	var sum := PurrLowerMath.of(name, o[1])
+	if not sum.is_empty():
+		return _sum(e, "%s.%s" % [o[1], name], sum, o[0], o[1], args)
 	if o[1].begins_with("Vector") and VECTOR_METHODS.has(name):
 		var m: Array = VECTOR_METHODS[name]
 		var rest := [o[0]]
@@ -2424,14 +2755,264 @@ func _call(e: Dictionary) -> Array:
 				if args.size() > 1:
 					err(e, "PGD0022", "`Quaternion.get_euler()` takes no arguments in simulated code. Its order is YXZ.")
 					return ["", ""]
-				lower._extra_helpers["QuatToEuler"] = "    float3 QuatToEuler(quaternion q)\n    {\n        float4 v = Math.Normalize(q).value;\n        float sinx = Math.Clamp(2.0 * (v.w * v.x - v.y * v.z), -1.0, 1.0);\n        float ex = Math.Asin(sinx);\n        if (Math.Abs(sinx) >= 0.99999)\n        {\n            float m00 = 1.0 - 2.0 * (v.y * v.y + v.z * v.z);\n            float m20 = 2.0 * (v.x * v.z - v.w * v.y);\n            return float3(ex, Math.Atan2(-m20, m00), 0.0);\n        }\n        float m02 = 2.0 * (v.x * v.z + v.w * v.y);\n        float m22 = 1.0 - 2.0 * (v.x * v.x + v.y * v.y);\n        float m10 = 2.0 * (v.x * v.y + v.w * v.z);\n        float m11 = 1.0 - 2.0 * (v.x * v.x + v.z * v.z);\n        return float3(ex, Math.Atan2(m02, m22), Math.Atan2(m10, m11));\n    }"
+				lower._extra_helpers["QuatToEuler"] = QUAT_TO_EULER
 				return ["Godot.QuatToEuler(%s)" % o[0], "Vector3"]
 	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [o[1], name])
 	return ["", ""]
 
 
+# What Node3D's and Node2D's methods that move and turn a node take
+const MOVES_3D := {"translate": ["offset"], "translate_object_local": ["offset"], "global_translate": ["offset"], "rotate_x": ["angle"],
+	"rotate_y": ["angle"], "rotate_z": ["angle"], "rotate": ["axis", "angle"], "rotate_object_local": ["axis", "angle"], "look_at": ["target", "up"]}
+const MOVES_2D := {"translate": ["offset"], "global_translate": ["offset"], "rotate": ["angle"], "look_at": ["point"]}
+
+
+# What a rotation in the world is multiplied by, to be this node's own under its parents
+func _turn_back() -> String:
+	lower._helpers_used["TurnBack"] = true
+	needs.world = maxi(needs.world, 1)
+	return "Godot.TurnBack(world, %s)" % me()
+
+
+# What a moving method is given, each in brackets where it needs them, or null where an error was said
+func _move_values(e: Dictionary, name: String, flat: bool):
+	var wants: Array = (MOVES_2D if flat else MOVES_3D)[name]
+	var n: int = e.args.size()
+	if n != wants.size() and not (name == "look_at" and not flat and n == 1):
+		err(e, "PGD0021", "`%s` takes %s here: `%s(%s)`." % [name, "1 value" if wants.size() == 1 else "%d values" % wants.size(), name, ", ".join(wants)])
+		return null
+	var a := []
+	for i in n:
+		var v := expr(e.args[i])
+		if v[0] == "":
+			return null
+		var number: bool = wants[i] == "angle"
+		if not (v[1] in ["int", "float"] if number else v[1] == ("Vector2" if flat else "Vector3")):
+			err(e.args[i], "PGD0021", "`%s`'s %s must be a %s. This is a %s." % [name, wants[i], "float" if number else ("Vector2" if flat else "Vector3"), v[1]])
+			return null
+		var made: bool = v[0].begins_with("float") and v[0].ends_with(")") and v[0].count("(") == 1   # float3(0, 1, 0)
+		a.append("(%s)" % v[0] if " " in v[0] and not made else v[0])
+	return a
+
+
+# Node3D's and Node2D's methods that move and turn this node, as changes of its place; [] for another's name
+func _move_call(e: Dictionary, name: String) -> Array:
+	var base: String = info.get("base", "")
+	var flat: bool = base in PurrLower.FLAT_BASES or base == "SimulatedIdentity2D"
+	if not (MOVES_2D if flat else MOVES_3D).has(name) or base in ["", "SimulatedComponent"]:
+		return []
+	var a = _move_values(e, name, flat)
+	if a == null:
+		return ["", ""]
+	var world := name in ["global_translate", "look_at"]
+	if name in ["translate", "translate_object_local", "global_translate"]:
+		var at := _transform("global_position" if world else "position", e, true)
+		if at[0] == "" or flat or world:
+			return ["%s += %s" % [at[0], a[0]], "void"] if at[0] != "" else ["", ""]
+		var turn := _transform("quaternion", e, false)
+		return ["%s += %s * %s" % [at[0], turn[0], a[0] if body_class else "(%s * transform.localScale)" % a[0]], "void"]
+	if flat and base != "SimulatedIdentity2D":
+		var angle := _transform("rotation", e, true)
+		if name == "rotate":
+			return ["%s += %s" % [angle[0], a[0]], "void"]
+		return ["%s = Math.Atan2((%s - body.position).y, (%s - body.position).x)" % [angle[0], a[0], a[0]], "void"]
+	if flat:
+		needs.xf = 2
+		if name == "rotate":
+			return ["transform.localRotation = Math.Normalize(quaternion.AxisAngle(float3(0.0, 0.0, 1.0), %s) * transform.localRotation)" % a[0], "void"]
+		return ["transform.localRotation = %s * quaternion.AxisAngle(float3(0.0, 0.0, 1.0), Math.Atan2((%s - transform.position.xy).y, (%s - transform.position.xy).x))" % [_turn_back(), a[0], a[0]], "void"]
+	var q := _transform("quaternion", e, true)
+	if q[0] == "":
+		return ["", ""]
+	if name == "look_at":
+		# Its -z towards the target, as Godot's
+		var at := _transform("global_position", e, false)
+		return ["%s = %squaternion.LookRotation(%s - %s, %s)" % [q[0], "" if body_class else _turn_back() + " * ", at[0], a[0], a[1] if a.size() == 2 else "float3(0.0, 1.0, 0.0)"], "void"]
+	var by := _turn_by(name, a)
+	return ["%s = Math.Normalize(%s)" % [q[0], "%s * %s" % ([q[0], by] if name == "rotate_object_local" else [by, q[0]])], "void"]
+
+
+# ...of another node, through the World
+func _move_other(e: Dictionary, entity: String, name: String) -> Array:
+	var a = _move_values(e, name, lower.flat)
+	if a == null:
+		return ["", ""]
+	if _reparented_keep.has(entity) and name not in ["global_translate", "look_at"]:
+		err(e, "PGD0105", "Reparenting overwrites what `%s` changes. Use `reparent(parent, false)` to keep local coordinates." % name)
+		return ["", ""]
+	needs.world = 2
+	var read := func(helper: String, more := "") -> String:
+		lower._helpers_used[helper] = true
+		return "Godot.%s(world, %s%s)" % [helper, entity, more]
+	if lower.flat:
+		match name:
+			"translate", "global_translate":
+				return [read.call("SetPositionOf2D", ", %s + %s" % [read.call("PositionOf2D"), a[0]]), "void"]
+			"rotate":
+				return [read.call("SetAngleOf2D", ", %s + %s" % [read.call("AngleOf2D"), a[0]]), "void"]
+		PurrLowerMath.need("Godot.Angle(", lower._extra_helpers)
+		return [read.call("SetAngleOf2D", ", Godot.Angle(%s - %s)" % [a[0], read.call("PositionOf2D")]), "void"]
+	match name:
+		"translate", "translate_object_local":
+			return [read.call("SetLocalPositionOf", ", %s + %s" % [read.call("LocalPositionOf"), read.call("BasisOf", ", " + a[0])]), "void"]
+		"global_translate":
+			return [read.call("SetPositionOf", ", %s + %s" % [read.call("PositionOf"), a[0]]), "void"]
+		"look_at":
+			lower._helpers_used["TurnBack"] = true
+			return [read.call("SetGlobalRotationOf", ", quaternion.LookRotation(%s - %s, %s)" % [read.call("PositionOf"), a[0], a[1] if a.size() == 2 else "float3(0.0, 1.0, 0.0)"]), "void"]
+	var by := _turn_by(name, a)
+	var now: String = read.call("RotationOf")
+	return [read.call("SetRotationOf", ", Math.Normalize(%s)" % ("%s * %s" % ([now, by] if name == "rotate_object_local" else [by, now]))), "void"]
+
+
+func _turn_by(name: String, a: Array) -> String:
+	return "quaternion.AxisAngle(%s)" % ("%s, %s" % [a[0], a[1]] if a.size() == 2 else "%s, %s" % [
+		{"rotate_x": "float3(1.0, 0.0, 0.0)", "rotate_y": "float3(0.0, 1.0, 0.0)", "rotate_z": "float3(0.0, 0.0, 1.0)"}[name], a[0]])
+
+
+# `to_global(v)` and `to_local(v)`: a place from a node's own axes to the world's and back. `of` is the node, `self` or
+# what holds another; `entity` that one's, "" for this node
+func _frame_call(e: Dictionary, name: String, of: Dictionary, entity: String) -> Array:
+	var base: String = info.get("base", "")
+	if entity == "" and base in ["", "SimulatedComponent", "SimulatedIdentity2D"]:
+		return []
+	if e.args.size() != 1:
+		return _bad_arity(e, name, 1)
+	var v := expr(e.args[0])
+	if v[0] == "":
+		return ["", ""]
+	if v[1] != ("Vector2" if lower.flat else "Vector3"):
+		err(e.args[0], "PGD0021", "`%s` takes a %s. This is a %s." % [name, "Vector2" if lower.flat else "Vector3", v[1]])
+		return ["", ""]
+	var at := {"line": e.line, "col": e.col}
+	var read := func(what: String) -> Dictionary: return at.merged({"k": "attr", "obj": of, "name": what})
+	if lower.flat:
+		var place := expr(read.call("global_position"))
+		var angle := expr(read.call("global_rotation" if entity != "" else "rotation"))
+		if place[0] == "" or angle[0] == "":
+			return ["", ""]
+		PurrLowerMath.need("Godot.Rotated(", lower._extra_helpers)
+		return ["(%s + Godot.Rotated(%s, %s))" % [place[0], v[0], angle[0]] if name == "to_global" else "Godot.Rotated(%s - %s, -%s)" % [v[0], place[0], angle[0]], "Vector2"]
+	if name == "to_global":
+		return _placed(at.merged({"k": "binary", "op": "*", "l": read.call("global_transform"), "r": e.args[0]}))
+	if entity == "" and body_class:
+		return ["(Math.Inverse(%s) * (%s - %s))" % [_transform("quaternion", e, false)[0], v[0], _transform("global_position", e, false)[0]], "Vector3"]
+	needs.world = maxi(needs.world, 1)
+	lower._helpers_used["Within"] = true
+	if entity == "":
+		needs.xf = maxi(needs.xf, 1)
+		return ["Godot.Within(world, %s, transform, %s)" % [me(), v[0]], "Vector3"]
+	lower._helpers_used["WithinOf"] = true
+	return ["Godot.WithinOf(world, %s, %s)" % [entity, v[0]], "Vector3"]
+
+
+# What a character's moves met, and how far they went. Each is how many values it takes, and what the character then
+# keeps for it (PurrLower._asked)
+const COLLIDES := {"move_and_collide": [1, "move"], "get_slide_collision_count": [0, "slid"], "get_slide_collision": [1, "slid"],
+	"get_last_slide_collision": [0, "slid"], "get_real_velocity": [0, "real"], "get_last_motion": [0, "last"]}
+# KinematicCollision2D's and 3D's methods, as GodotCollision2D and 3D have them ("": a vector of the game's)
+const COLLISION_METHODS := {"get_normal": ["normal", ""], "get_position": ["point", ""], "get_travel": ["travel", ""],
+	"get_remainder": ["remainder", ""], "get_collider": ["entity", "Entity"]}
+
+
+func _collides_call(e: Dictionary, name: String, two: bool) -> Array:
+	var wants: int = COLLIDES[name][0]
+	if e.args.size() != wants:
+		err(e, "PGD0093", "`%s` takes %s in simulated code." % [name, "no arguments" if wants == 0 else ("the motion alone" if name == "move_and_collide" else "the collision's index")])
+		return ["", ""]
+	lower._asked[COLLIDES[name][1]] = true
+	var moves := name == "move_and_collide"
+	if two:
+		needs.character = maxi(needs.character, 1)
+	else:
+		needs.character3d = maxi(needs.character3d, 1)
+	var a := ["", ""]
+	if wants == 1:
+		a = expr(e.args[0])
+		if a[0] == "":
+			return ["", ""]
+		var type := "int" if not moves else ("Vector2" if two else "Vector3")
+		if a[1] != type:
+			err(e.args[0], "PGD0093", "`%s` needs %s. This is a %s." % [name, "an int" if type == "int" else "a " + type, a[1]])
+			return ["", ""]
+	var at := "Godot.Characters" if two else "Godot.Characters3D"
+	match name:
+		"move_and_collide":
+			needs.xf = 2
+			needs.time = true
+			needs.physics = true
+			lower.physics = true
+			return ["%s.MoveAndCollide(physics, body, character, %s, time.dt%s)" % [at, a[0],
+				PurrLower.ray_mark(lower._class_masks.get(info.name, 1)) if two else ""], "Collision"]
+		"get_slide_collision_count":
+			return ["character.slid.count", "int"]
+		"get_slide_collision":
+			return ["character.slid[%s]" % a[0], "Collision"]
+		"get_last_slide_collision":
+			return ["%s.LastSlid(character)" % at, "Collision"]
+	return ["character.%s" % ("realVelocity" if name == "get_real_velocity" else "lastMotion"), "Vector2" if two else "Vector3"]
+
+
+# A KinematicCollision2D or 3D an expression is, "" for any other: a local that holds one, or a call that gives one
+func _collision_of(e: Dictionary) -> String:
+	if e.k == "paren":
+		return _collision_of(e.e)
+	if e.k == "name" and locals.get(e.id, "") == "Collision":
+		return renamed.get(e.id, e.id)
+	if e.k == "call" and (e.callee.k == "name" or (e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "self")):
+		if (e.callee.id if e.callee.k == "name" else e.callee.name) in ["move_and_collide", "get_slide_collision", "get_last_slide_collision"]:
+			var r := expr(e)
+			return r[0] if r[1] == "Collision" else ""
+	return ""
+
+
+func _collision_call(e: Dictionary, of: String, name: String) -> Array:
+	# A 3D one's methods take which of its touches first, and the match's has one
+	var args: Array = e.args
+	if not lower.flat and not args.is_empty() and name in ["get_normal", "get_position", "get_collider", "get_angle"]:
+		if _const_int(args[0]) != 0:
+			err(args[0], "PGD0093", "A simulated collision has one touch. Use index 0, or none: `%s()`." % name)
+			return ["", ""]
+		args = args.slice(1)
+	if name == "get_collision_count" and not lower.flat and args.is_empty():
+		return ["1", "int"]
+	if name == "get_angle" and args.size() <= 1:
+		var up := ["float2(0.0, -1.0)" if lower.flat else "float3(0.0, 1.0, 0.0)", _vec()]
+		if args.size() == 1:
+			up = expr(args[0])
+		if up[0] == "":
+			return ["", ""]
+		return ["Math.Acos(Math.Clamp(Math.Dot(%s.normal, %s), -1.0, 1.0))" % [of, up[0]], "float"]
+	if not COLLISION_METHODS.has(name) or not args.is_empty():
+		err(e, "PGD0093", "A simulated collision has `get_normal()`, `get_position()`, `get_collider()`, `get_travel()`, `get_remainder()` and `get_angle()`.")
+		return ["", ""]
+	var m: Array = COLLISION_METHODS[name]
+	return ["%s.%s" % [of, m[0]], m[1] if m[1] != "" else _vec()]
+
+
+# What a condition makes of a value: a collision is whether there was one, as Godot's is null for none
+static func _there(r: Array) -> Array:
+	return [r[0] + ".there", "bool"] if r[1] == "Collision" else r
+
+
+# What GDScript takes as a condition: a number or a vector is true where it isn't zero, a node where it's there, a
+# String where it has text. `inside`: as a part of a longer one
+static func _truth(r: Array, inside := false) -> Array:
+	if r[0] != "" and (r[1] in ["int", "float", "String"] or r[1].begins_with("Vector") or r[1].begins_with("Entity")):
+		var text := "%s != %s" % [r[0], {"int": "0", "float": "0.0", "String": "\"\""}.get(r[1], "default")]
+		return ["(%s)" % text if inside else text, "bool"]
+	return _there(r)
+
+
 # A call on this node: Godot's own methods it has in the match, and the class's helpers; [] for none of those
 func _own_call(e: Dictionary, name: String) -> Array:
+	if name in ["to_global", "to_local"]:
+		return _frame_call(e, name, {"k": "name", "id": "self", "line": e.line, "col": e.col}, "")
+	var moved := _move_call(e, name)
+	if not moved.is_empty():
+		return moved
+	if COLLIDES.has(name) and info.get("base", "") in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
+		return _collides_call(e, name, info.base == "SimulatedCharacterBody2D")
 	if info.get("base", "") in PurrLower.FLAT_BASES:
 		var flat := _own_call_2d(e, name)
 		if not flat.is_empty():
@@ -2444,6 +3025,7 @@ func _own_call(e: Dictionary, name: String) -> Array:
 			"is_on_wall_only": ["(character.onWall && !character.onFloor && !character.onCeiling)", "bool"],
 			"is_on_ceiling_only": ["(character.onCeiling && !character.onFloor && !character.onWall)", "bool"],
 			"get_floor_normal": ["character.floorNormal", "Vector3"], "get_wall_normal": ["character.wallNormal", "Vector3"],
+			"get_platform_velocity": ["character.floorVelocity", "Vector3"],
 		}
 		if states3d.has(name):
 			if not e.args.is_empty():
@@ -2471,11 +3053,14 @@ func _own_call(e: Dictionary, name: String) -> Array:
 			return _hierarchy_call(e, me(), "get_child_count")
 		"get_child":
 			return _hierarchy_call(e, me(), "get_child")
-		"apply_central_impulse":
-			if not body_class or e.args.size() != 1:
+		"apply_central_impulse", "apply_impulse", "apply_central_force", "apply_force", "apply_torque_impulse", "apply_torque":
+			if not body_class:
 				return []
+			if info.base != "SimulatedRigidBody3D":
+				err(e, "PGD0094", "`%s` is only for a RigidBody3D. %s extends %s." % [name, info.name, info.base])
+				return ["", ""]
 			needs.xf = 2
-			return ["body.impulse += %s" % expr(e.args[0])[0], "void"]
+			return _force_3d(e, name, "body.")
 		"give_ownership":
 			if e.args.size() != 1:
 				err(e, "PGD0100", "`give_ownership` takes one player: `give_ownership(player)`.")
@@ -2634,6 +3219,47 @@ func _hierarchy_call(e: Dictionary, target_expr: String, name: String, pre_args 
 	return ["", ""]
 
 
+# Godot's forces on a 3D rigid body, whose Body's fields are behind `of` ("body.", or "edited." of another node's). A
+# force is the step's: its impulse over the tick, as Godot's lasts one physics frame. `at` is from the body's middle,
+# in the world's axes.
+#
+#     apply_central_impulse(j)          body.impulse += j
+#     apply_impulse(j, at)              body.impulse += j; body.angularImpulse += Math.Cross(at, j)
+#     apply_force(f, at)                ... the same, times time.dt
+#     apply_torque_impulse(t)           body.angularImpulse += t
+const FORCES := {"apply_central_impulse": [1, 1, false], "apply_impulse": [1, 2, false], "apply_central_force": [1, 1, true],
+	"apply_force": [1, 2, true], "apply_torque_impulse": [1, 1, false], "apply_torque": [1, 1, true]}
+
+func _force_3d(e: Dictionary, name: String, of: String, other := "") -> Array:
+	var f: Array = FORCES[name]
+	var n: int = e.args.size()
+	if n < f[0] or n > f[1]:
+		err(e, "PGD0094", "`%s` needs %s." % [name, "a Vector3 and an offset from the body's center (`%s(Vector3(0, 10, 0), Vector3(1, 0, 0))`)" % name if f[1] == 2 else "a Vector3"])
+		return ["", ""]
+	var given := []
+	for a in e.args:
+		var v := expr(a)
+		if v[0] == "":
+			return ["", ""]
+		if v[1] != "Vector3":
+			err(a, "PGD0094", "`%s` needs a Vector3. This is a %s." % [name, v[1]])
+			return ["", ""]
+		given.append(v[0])
+	var step := ""
+	if f[2]:
+		needs.time = true
+		step = " * time.dt"
+	var amount := "(%s)" + step if f[2] else "%s"
+	var change := of + ("angularImpulse += " if "torque" in name else "impulse += ") + amount
+	var values := [given[0]]
+	if n == 2:
+		change += "; %sangularImpulse += Math.Cross(%%s, %s)" % [of, amount]
+		values += [given[1], given[0]]
+	if other != "":
+		return [_edited("Box3D.Body", other, change + ";", values), "void"]
+	return [change % values, "void"]
+
+
 # Godot's own methods of a 2D body this node is: a RigidBody2D's forces and impulses (a force is the step's: its
 # impulse over the tick, as Godot's apply_force lasts one physics frame), a CharacterBody2D's move_and_slide and what
 # its last move met. [] for none of these
@@ -2688,7 +3314,8 @@ func _own_call_2d(e: Dictionary, name: String) -> Array:
 		"is_on_ceiling": ["character.onCeiling", "bool"], "is_on_floor_only": ["(character.onFloor && !character.onWall && !character.onCeiling)", "bool"],
 		"is_on_wall_only": ["(character.onWall && !character.onFloor && !character.onCeiling)", "bool"],
 		"is_on_ceiling_only": ["(character.onCeiling && !character.onFloor && !character.onWall)", "bool"],
-		"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"]}
+		"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"],
+			"get_platform_velocity": ["character.floorVelocity", "Vector2"]}
 	if name == "move_and_slide" or states.has(name):
 		if not character:
 			err(e, "PGD0093", "`%s` is only for a CharacterBody2D. %s extends %s." % [name, info.name, info.base])
@@ -3075,7 +3702,9 @@ func _action_of(e: Dictionary, i: int) -> String:
 const _VIEW_GLOBALS := ["str", "print", "prints", "printt", "printerr", "push_warning", "push_error",
 	"abs", "absf", "absi", "sign", "signf", "signi", "min", "minf", "mini", "max", "maxf", "maxi",
 	"clamp", "clampf", "clampi", "floor", "floorf", "floori", "ceil", "ceilf", "ceili", "round", "roundf", "roundi", "sqrt",
-	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "exp", "log", "lerp", "lerpf",
+	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "exp", "log", "lerp", "lerpf", "move_toward", "wrapf", "wrapi", "fmod", "fposmod", "posmod",
+	"pingpong", "snapped", "snappedf", "snappedi", "inverse_lerp", "remap", "angle_difference", "lerp_angle", "rotate_toward",
+	"is_equal_approx", "is_zero_approx",
 	"deg_to_rad", "rad_to_deg", "smoothstep", "is_instance_valid", "typeof", "int", "float", "bool",
 	"range", "len", "load", "preload", "randf", "randi", "randf_range", "randi_range", "weakref"]
 
@@ -3096,6 +3725,8 @@ func _is_sim_member(id: String) -> bool:
 	if id in ["position", "global_position", "quaternion", "linear_velocity", "angular_velocity", "rewind"]:
 		return true
 	if info.get("base", "") in PurrLower.FLAT_BASES and id in ["rotation", "global_rotation", "velocity"]:
+		return true
+	if ANGLES.has(id) and not info.get("base", "") in PurrLower.FLAT_BASES and info.get("base", "") != "SimulatedComponent":
 		return true
 	if not body_class and id == "scale":
 		return true
@@ -3204,7 +3835,7 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 				var sp: Dictionary = sys_params[t.text]
 				var is_sim_m: bool = not mname.begins_with("_") and (
 					(sp.kind == "comp" and (lower._classes[sp.cls].fields.has(mname) or lower.declaring(sp.cls, "fields", mname) != ""))
-					or mname in ["owner_id", "position", "global_position", "quaternion", "linear_velocity", "angular_velocity", "rotation", "global_rotation", "velocity", "scale"])
+					or mname in ["owner_id", "position", "global_position", "quaternion", "linear_velocity", "angular_velocity", "rotation", "global_rotation", "rotation_degrees", "global_rotation_degrees", "velocity", "scale"])
 				if is_sim_m:
 					if i + 3 < n and toks[i + 3].k == "op" and toks[i + 3].text in _VIEW_ASSIGN_OPS:
 						err(t, "PGD0099", "`Simulated.%s` cannot change `%s.%s`. Make the change before the view." % [fn_label, t.text, mname])
@@ -3472,6 +4103,23 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 	return ["", ""]
 
 
+# GDScript's own math (PurrLowerMath), called on a vector or on nothing
+func _sum(e: Dictionary, name: String, sum: Array, on: String, type: String, args: Array) -> Array:
+	if args.size() > sum[0] or args.size() < sum[0] - (1 if sum.size() > 3 else 0):
+		return _bad_arity(e, name, sum[0])
+	for a in args:
+		if a[0] == "":
+			return ["", ""]
+	var gives: String = sum[1]
+	if gives == "":
+		gives = type if on != "" else args[0][1]
+		if on == "" and gives == "int":
+			if args.all(func(a): return a[1] == "int"):
+				return args[0] if args.size() == 1 else ["int(%s)" % PurrLowerMath.written(sum, on, args, lower._extra_helpers), "int"]
+			gives = "float"
+	return [PurrLowerMath.written(sum, on, args, lower._extra_helpers), gives]
+
+
 func _bad_arity(e: Dictionary, fn: String, want: int) -> Array:
 	err(e, "PGD0022", "`%s` takes %d argument%s." % [fn, want, "" if want == 1 else "s"])
 	return ["", ""]
@@ -3576,10 +4224,15 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 		var map := {"position": [bvar + ".position", "Vector3"], "global_position": [bvar + ".position", "Vector3"],
 			"quaternion": [bvar + ".rotation", "Quaternion"], "linear_velocity": [bvar + ".velocity", "Vector3"],
 			"angular_velocity": [bvar + ".angularVelocity", "Vector3"], "rewind": [bvar + ".rewind", "bool"]}
+		if base in ["SimulatedRigidBody3D", "RigidBody3D"]:
+			map["mass"] = [bvar + ".mass", "float"]
 		if map.has(id):
 			_mark_sys_body(bvar, base, target)
 			return map[id]
-		if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis", "scale"]:
+		if ANGLES.has(id) and not target:
+			_mark_sys_body(bvar, base, false)
+			return _angles(id, bvar + ".rotation", true, false)
+		if id in ["transform", "global_transform", "basis", "scale"]:
 			err(e, "PGD0015", "`%s` isn't supported. Use `quaternion`, `position` or `global_position`." % id)
 			return ["", ""]
 		return []
@@ -3592,7 +4245,10 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 				return ["", ""]
 			needs.xf = 2 if target else maxi(needs.xf, 1)
 			return map[id]
-		if id in ["rotation", "rotation_degrees", "global_rotation", "transform", "global_transform", "basis"]:
+		if ANGLES.has(id) and not target:
+			needs.xf = maxi(needs.xf, 1)
+			return _angles(id, "transform.localRotation", false, base == "SimulatedIdentity2D")
+		if id in ["transform", "global_transform", "basis"]:
 			err(e, "PGD0015", "`%s` isn't supported. Use `quaternion`, `position` or `global_position`." % id)
 			return ["", ""]
 	return []
@@ -3631,12 +4287,9 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 	var is_flat: bool = sp.base in PurrLower.FLAT_BASES
 	var bvar: String = pid if sp.kind in ["body", "character"] else (sys_body_param if sys_body_param != "" else "body")
 	if is_body and not is_flat:
-		if name == "apply_central_impulse" and e.args.size() == 1:
-			var v := expr(e.args[0])
-			if v[0] == "":
-				return ["", ""]
+		if FORCES.has(name):
 			_mark_sys_body(bvar, sp.base, true)
-			return ["%s.impulse += %s" % [bvar, v[0]], "void"]
+			return _force_3d(e, name, bvar + ".")
 	if is_flat:
 		var rigid: bool = sp.base == "SimulatedRigidBody2D"
 		var character: bool = sp.base == "SimulatedCharacterBody2D"
@@ -3674,7 +4327,8 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 			"is_on_ceiling": ["character.onCeiling", "bool"], "is_on_floor_only": ["(character.onFloor && !character.onWall && !character.onCeiling)", "bool"],
 			"is_on_wall_only": ["(character.onWall && !character.onFloor && !character.onCeiling)", "bool"],
 			"is_on_ceiling_only": ["(character.onCeiling && !character.onFloor && !character.onWall)", "bool"],
-			"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"]}
+			"get_floor_normal": ["character.floorNormal", "Vector2"], "get_wall_normal": ["character.wallNormal", "Vector2"],
+			"get_platform_velocity": ["character.floorVelocity", "Vector2"]}
 		if name == "move_and_slide" or states.has(name):
 			if not character:
 				err(e, "PGD0093", "`%s` is only for a CharacterBody2D. `%s` is %s." % [name, pid, sp.base])

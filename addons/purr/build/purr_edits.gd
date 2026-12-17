@@ -95,7 +95,7 @@ class Build:
 
 var _machine := Crypto.new().generate_random_bytes(16).hex_encode()
 var _debugger: EditorDebuggerPlugin
-var _note: Callable   # says a line in the Purr panel
+var _note: Callable   # says a line in the Cheetah panel
 var _builds := {}     # this run's, by identity: what a match runs is one of them
 var _newest: Build
 var _purr := ""
@@ -283,11 +283,11 @@ func _lay(job: Dictionary) -> String:
 	var json := JSON.new()
 	var sent: Variant = json.data if json.parse(text) == OK else null
 	if not sent is Array:
-		return "the host's edit is malformed: use the same version of the Purr addon as the host"
+		return "the host's edit is malformed: use the same version of the Cheetah addon as the host"
 	var files := then.files.duplicate()
 	for file in sent:
 		if not file is Array or file.size() != 2 or not file[0] is String or not file[1] is String:
-			return "the host's edit is malformed: use the same version of the Purr addon as the host"
+			return "the host's edit is malformed: use the same version of the Cheetah addon as the host"
 		if not files.has(file[0]) or not file[0].ends_with(".purr"):
 			return "the host changed a file this project doesn't have: sync both projects and join again"
 		files[file[0]] = (file[1] as String).to_utf8_buffer()
@@ -365,7 +365,7 @@ func _answer(yes: bool, always: bool) -> void:
 	if always:
 		var f := FileAccess.open(ALWAYS, FileAccess.WRITE)
 		if f != null:
-			f.store_string("Written by the Purr addon: edits the host of a match makes run here with nobody asked. Delete this file to be asked again.\n")
+			f.store_string("Written by the Cheetah addon: edits the host of a match makes run here with nobody asked. Delete this file to be asked again.\n")
 	for id in _asking:
 		_send(id, "answer", [yes, always])
 	_asking.clear()

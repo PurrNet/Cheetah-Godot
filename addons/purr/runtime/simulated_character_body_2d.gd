@@ -1,10 +1,10 @@
 ## A CharacterBody2D simulated in the match. In simulated code, use `velocity`, `move_and_slide()`, `is_on_floor()`,
-## `is_on_wall()`, `is_on_ceiling()`, `get_floor_normal()` and `get_wall_normal()` as in Godot.
+## `is_on_wall()`, `is_on_ceiling()`, `get_floor_normal()` and `get_wall_normal()` as in Godot. A moving platform takes it along.
 ## It needs exactly one CollisionShape2D or CollisionPolygon2D child. See addons/purr/docs/getting-started.md.
 class_name SimulatedCharacterBody2D
 extends CharacterBody2D
 
-## Records this body for `Simulated.rewind_2d()`. Needs `purr/max_rewind` above 0.
+## Records this body for `Simulated.rewind_2d()`. Needs `cheetah/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false

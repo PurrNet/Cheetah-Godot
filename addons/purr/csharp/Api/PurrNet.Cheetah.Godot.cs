@@ -1,5 +1,5 @@
-// PurrNet.Simulation API for Godot 4 .NET (C#).
-// Compiled by Godot .NET projects via addons/purr/csharp/PurrNet.Simulation.Godot.props and by purr-cs --host godot.
+// PurrNet.Cheetah API for Godot 4 .NET (C#).
+// Compiled by Godot .NET projects via addons/purr/csharp/PurrNet.Cheetah.Godot.props and by purr-cs --host godot.
 // Simulated methods lower to Purr at build time; plain C# ([View], [On<T>, Local], _Process, UI buttons) calls
 // PurrGodotBridge against the /root/Purr autoload.
 
@@ -10,7 +10,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     // ---- Marker interfaces ----
     public interface IComponent { }
@@ -307,6 +307,14 @@ namespace PurrNet.Simulation
         public static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent => default;
         public static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => default;
         public static void Send<T>(T value) where T : struct, IEvent { }
+
+        /// <summary>
+        /// Mark this simulation tick as the last one. The rest of the tick runs, and a prediction can still
+        /// roll back. Keep the outcome in game state.
+        /// </summary>
+        public static void Finish() => throw new InvalidOperationException(
+            "Match.Finish() needs simulated code. Call it from a [Simulate] method. To leave this machine's session, use Session.Leave().");
+
         public static Found<T> FindAll<T>() => PurrGodotBridge.FindAll<T>();
 
         /// <summary>The tick's length in seconds, scaled by <see cref="TimeScale"/>. In fixed-step code, the fixed step's full length.</summary>

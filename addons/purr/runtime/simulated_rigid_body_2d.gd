@@ -4,7 +4,7 @@
 class_name SimulatedRigidBody2D
 extends RigidBody2D
 
-## Records this body for `Simulated.rewind_2d()`. Needs `purr/max_rewind` above 0.
+## Records this body for `Simulated.rewind_2d()`. Needs `cheetah/max_rewind` above 0.
 @export var rewind := false
 var entity: Dictionary = {}
 var alive := false

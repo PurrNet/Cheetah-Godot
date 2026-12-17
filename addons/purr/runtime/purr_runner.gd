@@ -80,10 +80,10 @@ const DEFAULT_FOLDER := "res://.godot/purr"
 const PROJECT_KEY_SETTING := "purrnet/project/public_key"
 const PROJECT_ID_SETTING := "purrnet/project/id"
 const PROJECT_NAME_SETTING := "purrnet/project/name"
-## Project Settings > Purr > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
+## Project Settings > Cheetah > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
 ## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
-const DESYNC_CHECK_SETTING := "purr/debug/desync_check"
-const TIME_TRAVEL_SETTING := "purr/debug/time_travel_seconds"
+const DESYNC_CHECK_SETTING := "cheetah/debug/desync_check"
+const TIME_TRAVEL_SETTING := "cheetah/debug/time_travel_seconds"
 
 
 ## The linked project's public key, or "" when none is linked.
@@ -99,7 +99,7 @@ func _ready() -> void:
 		simulation = PurrWebSimulation.new()
 	else:
 		if not ClassDB.class_exists("PurrSimulation"):
-			_fail("Purr: the Purr extension isn't loaded, so the game can't run. Install the addon again (res://addons/purr), then restart the editor.")
+			_fail("Purr: the Cheetah extension isn't loaded, so the game can't run. Install the addon again (res://addons/purr), then restart the editor.")
 			return
 		Match._reset()
 		simulation = ClassDB.instantiate("PurrSimulation")
@@ -119,10 +119,13 @@ func _ready() -> void:
 		return
 	_folder = folder
 	Input.joy_connection_changed.connect(func(device: int, connected: bool) -> void: _pad_connection(device, connected))
-	# The debugger's Purr tab times the match while it records (purr_profile.gd): only a run with the editor's debugger
+	# The debugger's Cheetah tab times the match while it records (purr_profile.gd): only a run with the editor's debugger
 	if EngineDebugger.is_active() and not EngineDebugger.has_profiler(PurrProfile.NAME):
 		EngineDebugger.register_profiler(PurrProfile.NAME, PurrProfile.Profiler.new(self))
 		EngineDebugger.send_message(PurrProfile.NAME + ":ready", [])   # the tab answers with its Record
+	# ...and its Time Travel tab pauses, shows and records it (purr_travel.gd)
+	if EngineDebugger.is_active() and not EngineDebugger.has_capture(PurrTravel.NAME):
+		PurrTravel.new().follow(self)
 	# The host's edits in every editor of its match (notes/shared-play.md): the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
@@ -249,8 +252,9 @@ var _slot_sim_parent := PackedInt32Array()
 var _slot_strayed := PackedByteArray()
 var _owner_of := {}      # slot: player id
 var _last_me := -1
-var _nested_local := {}  # _nodes index: [slot, Transform3D, parent _nodes index]
-var _part_local := {}    # slot: [GodotPart.node, slot, Transform3D, parent Node]
+var _slot_under := PackedByteArray()   # a body's node is under another node of the match
+var _nested_local := {}  # _nodes index: [slot, its Transform3D or 2D, parent _nodes index (-1: it's in the world)]
+var _part_local := {}    # slot: [GodotPart.node, slot, its Transform3D or 2D, parent Node] (and true: it's in the world)
 var _watched_set := {}   # script class names watched for changed fields
 var _want_all_last := true
 ## Each script's properties that hold an Object (another node, a PackedScene), which the match's values don't go into
@@ -269,7 +273,7 @@ func _find_nodes(folder: String) -> void:
 		return
 	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(data) != TYPE_DICTIONARY:
-		push_error("Purr: can't read %s. Build the game again (Project > Tools > Purr: Build)." % path)
+		push_error("Purr: can't read %s. Build the game again (Project > Tools > Cheetah: Build)." % path)
 		return
 	var scene := get_tree().current_scene if get_tree().current_scene else get_parent()
 	var built: String = data.get("scene", "")
@@ -536,6 +540,7 @@ func _ensure_slot(s: int) -> void:
 	_slot_home_parent.resize(need)
 	_slot_sim_parent.resize(need)
 	_slot_strayed.resize(need)
+	_slot_under.resize(need)
 	for i in range(old, need):
 		_slot_source_at[i] = -1
 		_slot_scene_id[i] = -1
@@ -720,6 +725,7 @@ func _apply_step(step: Array) -> void:
 			_slot_scene_id[s] = scene_id
 			_slot_part_node[s] = part_node
 			_slot_part_parent[s] = part_parent
+			_slot_under[s] = 1 if part_node >= 0 or src_at >= 0 and _under_shown(node) else 0
 			var is3d := 1 if node is Node3D else 0
 			var is2d := 1 if node is Node2D else 0
 			_slot_is_3d[s] = is3d
@@ -796,11 +802,16 @@ func _apply_step(step: Array) -> void:
 						basis = basis * (sb as Basis)
 					else:
 						basis = basis * Basis.from_scale(n3.global_transform.basis.get_scale())
-					n3.global_transform = Transform3D(basis, Vector3(vals[j], vals[j + 1], vals[j + 2]))
+					var place3 := Transform3D(basis, Vector3(vals[j], vals[j + 1], vals[j + 2]))
+					if _slot_under[s] != 0:
+						_place_under(s, place3)
+					else:
+						n3.global_transform = place3
 			j += 7
 
 	var b2_slots = step[12]
 	if b2_slots != null:
+		any_moved = true
 		var slots: PackedInt32Array = b2_slots
 		var vals: PackedFloat32Array = step[13]
 		var j := 0
@@ -812,7 +823,11 @@ func _apply_step(step: Array) -> void:
 					var n2 := raw as Node2D
 					var sc2 = _slot_scale2[s]
 					var scale: Vector2 = sc2 as Vector2 if sc2 != null else n2.global_scale
-					n2.global_transform = Transform2D(vals[j + 2], scale, 0.0, Vector2(vals[j], vals[j + 1]))
+					var place2 := Transform2D(vals[j + 2], scale, 0.0, Vector2(vals[j], vals[j + 1]))
+					if _slot_under[s] != 0:
+						_place_under(s, place2)
+					else:
+						n2.global_transform = place2
 			j += 3
 
 	var tr_slots = step[14]
@@ -859,32 +874,35 @@ func _apply_step(step: Array) -> void:
 					var scale := Vector2(sx if sx != 0.0 else 1.0, sy if sy != 0.0 else 1.0)
 					var local2 := Transform2D(ang, scale, 0.0, Vector2(vals[j], vals[j + 1]))
 					var sim_parent := _slot_sim_parent[s]
-					if sim_parent >= 0:
+					var pnode := _slot_part_node[s]
+					var at := _slot_source_at[s]
+					var up := _parents[at] if at >= 0 and at < _parents.size() else -1
+					if _slot_strayed[s] == 0 and pnode >= 0:
+						_part_local[s] = [pnode, s, local2, _slot_part_parent[s]]
+					elif _slot_strayed[s] == 0 and up >= 0:
+						_nested_local[at] = [s, local2, up]
+					elif sim_parent >= 0:
 						_apply_dynamic_transform_2d(n2, sim_parent, local2)
 					else:
 						n2.global_transform = local2
 			j += 10
 
+	# Those under another, each after what it's under (the scene's order): moving that one moved its node
 	if any_moved:
 		if not _part_local.is_empty():
 			var placed := _part_local.values()
 			placed.sort_custom(func(a, b): return a[0] < b[0])
 			for item in placed:
-				var child_raw = _slot_node[item[1]]
-				var parent_raw = item[3]
-				if parent_raw != null and is_instance_valid(parent_raw) and parent_raw is Node3D \
-						and child_raw != null and is_instance_valid(child_raw) and child_raw is Node3D:
-					(child_raw as Node3D).global_transform = (parent_raw as Node3D).global_transform * (item[2] as Transform3D)
+				_put_under(_slot_node[item[1]], item[3], item[2], item.size() > 4)
 		if not _nested_local.is_empty():
 			var order := _nested_local.keys()
 			order.sort()
 			for at_i in order:
 				var item: Array = _nested_local[at_i]
-				var child_raw = _slot_node[item[0]]
-				var under = _nodes[item[2]] if item[2] < _nodes.size() else null
-				var parent := under as Node3D if under != null and is_instance_valid(under) else null
-				if parent != null and child_raw != null and is_instance_valid(child_raw) and child_raw is Node3D:
-					(child_raw as Node3D).global_transform = parent.global_transform * (item[1] as Transform3D)
+				if item[2] < 0:
+					_put_under(_slot_node[item[0]], null, item[1], true)
+				elif item[2] < _nodes.size():
+					_put_under(_slot_node[item[0]], _nodes[item[2]], item[1])
 
 	var own_changes = step[16]
 	if own_changes != null:
@@ -1087,6 +1105,39 @@ func _apply_parents(changes: PackedInt32Array) -> void:
 			else:
 				_slot_strayed[s] = 0
 				_reparent_node(node, home if home != null else _scene_root)
+
+
+func _under_shown(node: Node) -> bool:
+	var up := node.get_parent()
+	while up != null and up != _scene_root:
+		if _nodes.has(up):
+			return true
+		up = up.get_parent()
+	return false
+
+
+# A body under another node of the match: where it is in the world, set once that one's node has moved
+func _place_under(s: int, place: Variant) -> void:
+	if _slot_part_node[s] >= 0:
+		_part_local[s] = [_slot_part_node[s], s, place, null, true]
+	else:
+		_nested_local[_slot_source_at[s]] = [s, place, -1]
+
+
+# `local` under `parent`'s node, or in the world
+func _put_under(child: Variant, parent: Variant, local: Variant, in_world := false) -> void:
+	if child == null or not is_instance_valid(child) or not in_world and (parent == null or not is_instance_valid(parent)):
+		return
+	if child is Node3D and local is Transform3D:
+		if in_world:
+			(child as Node3D).global_transform = local
+		elif parent is Node3D:
+			(child as Node3D).global_transform = (parent as Node3D).global_transform * (local as Transform3D)
+	elif child is Node2D and local is Transform2D:
+		if in_world:
+			(child as Node2D).global_transform = local
+		elif parent is Node2D:
+			(child as Node2D).global_transform = (parent as Node2D).global_transform * (local as Transform2D)
 
 
 func _apply_dynamic_transform_3d(node: Node3D, parent_slot: int, local: Transform3D) -> void:

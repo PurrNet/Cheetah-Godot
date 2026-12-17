@@ -2,7 +2,7 @@
 
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     public partial class PurrChunkViewer : Node3D, IComponent
     {

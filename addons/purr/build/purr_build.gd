@@ -13,12 +13,12 @@ const GAME := "game.purr"
 const Shared = preload("res://addons/purr/build/purr_shared.gd")
 var shared := Shared.new()
 var cs_build: PurrBuildCSharp
-## Project Settings > Purr > Host Migration: a player takes the match over when its host leaves
-const HOST_MIGRATION := "purr/host_migration"
-## Project Settings > Purr > Max Players: how many players a match holds (4 by default)
-const MAX_PLAYERS := "purr/max_players"
-## Project Settings > Purr > Max Rewind: historical collider query window in seconds (0 disables history)
-const MAX_REWIND := "purr/max_rewind"
+## Project Settings > Cheetah > Host Migration: a player takes the match over when its host leaves
+const HOST_MIGRATION := "cheetah/host_migration"
+## Project Settings > Cheetah > Max Players: how many players a match holds (4 by default)
+const MAX_PLAYERS := "cheetah/max_players"
+## Project Settings > Cheetah > Max Rewind: historical collider query window in seconds (0 disables history)
+const MAX_REWIND := "cheetah/max_rewind"
 
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
@@ -29,14 +29,17 @@ var ok := false
 var purr_path := ""
 ## The addon's own purr is on its way (PurrToolchain): the build wasn't made, and nothing is wrong
 var waiting := false
+## Whether `prepare` (and so `run`) waits for the addon's own purr where it's on its way. An export does, and a build a
+## script makes outside the editor. The editor's Play doesn't: it plays by itself once the purr is here.
+var waits := not Engine.is_editor_hint()
 
 
-## Where the purr command is: the editor's setting (Editor Settings > Purr > Purr Path), the PURR environment variable,
+## Where the purr command is: the editor's setting (Editor Settings > Cheetah > Purr Path), the PURR environment variable,
 ## the addon's own (a released addon's, PurrToolchain: "" until it's fetched), or (only where the addon names none) a
 ## purr on the PATH. "" for none.
 static func find_purr() -> String:
-	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("purr/purr_path"):
-		var set: String = EditorInterface.get_editor_settings().get_setting("purr/purr_path")
+	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("cheetah/purr_path"):
+		var set: String = EditorInterface.get_editor_settings().get_setting("cheetah/purr_path")
 		if set != "":
 			return set
 	var env := OS.get_environment("PURR")
@@ -92,7 +95,17 @@ func publish_libraries(checked: bool) -> bool:
 ## folder holds its .simulation), for `system` ("linux" from any) or this one; Godot games join it with Purr.request(CONNECT, "<address>/0", port)
 ## (notes/godot/server.md)
 func prepare(full: bool, release := false, server := "", system := "") -> Dictionary:
-	if not begin(full) or not publish_libraries(check_libraries()):
+	var begun := begin(full)
+	if waiting and waits:
+		var own := PurrToolchain.the()
+		while own.phase == PurrToolchain.Phase.FETCHING:
+			OS.delay_msec(50)
+		waiting = false
+		if own.phase == PurrToolchain.Phase.FAILED:
+			_general("Purr: " + own.failure)
+			return {"ok": false, "waiting": false}
+		begun = begin(full)
+	if not begun or not publish_libraries(check_libraries()):
 		return {"ok": false, "waiting": waiting}
 	if cs_build != null and not compile_csharp(PurrBuildCSharp.find_purr_cs(purr_path), release):
 		return {"ok": false}
@@ -120,7 +133,7 @@ func begin(full: bool) -> bool:
 			return false
 		purr_path = find_purr()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
-		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Purr > Purr Path to purr%s." % [
+		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Cheetah > Purr Path to purr%s." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
 		return false
 	return true
@@ -489,15 +502,17 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 		for child in root.get_children():
 			_walk(root, child, simulated, nested)
 		if root is Node2D:
-			# A 2D scene's nodes under its root aren't carried yet: the lowering says so (PurrLower._nest)
-			d["nested"] = nested
-			root.free()
-			return d
-		var to_root := (root as Node3D).transform.affine_inverse()
-		for n in nested:
-			var at: Dictionary = n.get("joint", n)
-			at.position = to_root * (at.position as Vector3)
-			at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
+			var to_root_2d := PurrBuild2D.from_root(root as Node2D)
+			for n in nested:
+				var at: Dictionary = n.get("joint", n)
+				if at.get("flat", false):
+					PurrBuild2D.put_from(to_root_2d, at)
+		else:
+			var to_root := (root as Node3D).transform.affine_inverse()
+			for n in nested:
+				var at: Dictionary = n.get("joint", n)
+				at.position = to_root * (at.position as Vector3)
+				at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
 		d["nested"] = nested
 	root.free()
 	return d
@@ -542,25 +557,26 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 	var t := _world_of(root, node as Node3D)
 	# A simulated node under another, itself not a body: its entity is the other's child, and moves with it (under a
 	# body too, whose Transform follows the body: PurrLower._scene)
-	var parent := ""
-	if cls != "" and body.is_empty() and node != root:
-		var up := node.get_parent()
-		while up != null:
-			var s := up.get_script() as Script
-			if up is Node3D and s and typeof(simulated.get(s.resource_path)) == TYPE_BOOL and simulated.get(s.resource_path):
-				parent = str(root.get_path_to(up))
-				break
-			if up == root:
-				break
-			up = up.get_parent()
+	var parent := simulated_above(root, node, simulated) if cls != "" and body.is_empty() else ""
 	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "parent": parent, "position": t.origin,
-		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body}
+		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body, "links": links(root, fields)}
 	if not comps.is_empty():
 		d["components"] = comps
 	var anim3 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
 	if not anim3.is_empty():
 		d["animator"] = anim3
 	return d
+
+
+## The path of the nearest simulated node above `node`, "" for none
+static func simulated_above(root: Node, node: Node, simulated: Dictionary) -> String:
+	var up := node.get_parent() if node != root else null
+	while up != null:
+		var s := up.get_script() as Script
+		if (up is Node3D or up is Node2D) and s and typeof(simulated.get(s.resource_path)) == TYPE_BOOL and simulated.get(s.resource_path):
+			return str(root.get_path_to(up))
+		up = up.get_parent() if up != root else null
+	return ""
 
 
 # Direct child nodes whose script extends `SimulatedComponent`: attached to the parent entity, never entities of their own
@@ -580,8 +596,20 @@ static func _child_components(root: Node, node: Node, simulated: Dictionary) -> 
 		var ccls := cscript.get_global_name()
 		if ccls == "":
 			ccls = PurrGDParser._pascal(cscript.resource_path.get_file().get_basename())
-		comps.append({"class": ccls, "path": str(root.get_path_to(child)), "fields": cfields})
+		comps.append({"class": ccls, "path": str(root.get_path_to(child)), "fields": cfields, "links": links(root, cfields)})
 	return comps
+
+
+## The nodes a script's slots hold in the Inspector: {field: the node's path from the root, or an array of them}
+static func links(root: Node, fields: Dictionary) -> Dictionary:
+	var out := {}
+	for name in fields:
+		var v = fields[name]
+		if v is Node:
+			out[name] = str(root.get_path_to(v))
+		elif v is Array and v.any(func(one): return one is Node):
+			out[name] = v.filter(func(one): return one is Node).map(func(one): return str(root.get_path_to(one)))
+	return out
 
 
 ## A Joint3D as the match has it: {path, joint: {kind, a, b (paths from the root, "" for the world), position, rotation
@@ -690,7 +718,7 @@ static func _body(node: Node) -> Dictionary:
 	if node is RigidBody3D:
 		var r := node as RigidBody3D
 		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": r.linear_damp,
-			"angular_damp": r.angular_damp}
+			"angular_damp": r.angular_damp, "velocity": r.linear_velocity, "spin": r.angular_velocity}
 		var locks := []
 		if r.lock_rotation or r.axis_lock_angular_x:
 			locks.append("lockRotationX")
@@ -717,6 +745,8 @@ static func _body(node: Node) -> Dictionary:
 				"margin": cb.safe_margin,
 				"slides": maxi(cb.max_slides, 1),
 				"stop_on_slope": cb.floor_stop_on_slope,
+				"floating": cb.motion_mode == CharacterBody3D.MOTION_MODE_FLOATING,
+				"wall_min_slide": cb.wall_min_slide_angle,
 			}
 		}
 	elif node is AnimatableBody3D:
@@ -831,7 +861,7 @@ func _read(text: String, lower: PurrLower) -> void:
 					d.file = SOURCE.path_join(GAME)
 					if lower != null:
 						if at == 2 or "hostMigration" in d.message or "settings" in d.message:
-							d.notes.append("in Project Settings > Purr. Fix the setting and build again.")
+							d.notes.append("in Project Settings > Cheetah. Fix the setting and build again.")
 						else:
 							d.notes.append("in code generated from the main scene or the Input Map. Change them and build again. If it stays, report it as an addon bug.")
 			diagnostics.append(d)

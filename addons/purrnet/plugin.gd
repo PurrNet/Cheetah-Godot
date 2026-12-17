@@ -1,5 +1,5 @@
 ## PurrNet in Godot's editor, where Godot puts a plugin's commands: Project > Tools > PurrNet > PurrNet Packages
-## (Ctrl+Shift+Alt+P), the window that installs the PurrNet Framework and PurrNet's other Godot packages from
+## (Ctrl+Shift+Alt+P), the window that installs the PurrNet Cheetah and PurrNet's other Godot packages from
 ## purrnet.dev, signed in with the same account as Unity's; Paste API Key; and PurrNet for Studios.
 ## notes/godot/packages-window.md.
 @tool
@@ -12,7 +12,7 @@ enum Item { PACKAGES, STUDIOS, PASTE_KEY }
 
 var _window: PurrNetPackagesWindow
 var _purrnet: PopupMenu         # Project > Tools > PurrNet
-var _inspector: EditorInspectorPlugin   # Sign In & Link Free Project, on a PurrRunner's inspector (and the Purr panel)
+var _inspector: EditorInspectorPlugin   # Sign In & Link Free Project, on a PurrRunner's inspector (and the Cheetah panel)
 
 
 func _enter_tree() -> void:

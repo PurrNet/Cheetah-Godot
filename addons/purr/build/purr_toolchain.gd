@@ -67,7 +67,7 @@ func configure(release: String, plugin_version: String) -> void:
 		return
 	var read = JSON.parse_string(release)
 	if typeof(read) != TYPE_DICTIONARY:
-		missing = "can't read the addon's purr.json. Install the addon again, or set Editor Settings > Purr > Purr Path."
+		missing = "can't read the addon's purr.json. Install the addon again, or set Editor Settings > Cheetah > Purr Path."
 		return
 	var archives: Array = read.get("archives", [])
 	if archives.is_empty():
@@ -81,12 +81,12 @@ func configure(release: String, plugin_version: String) -> void:
 			if typeof(one) == TYPE_DICTIONARY and one.get("host", "") == "windows-x64":
 				archive = one
 	if archive.is_empty():
-		missing = "purr %s has no release for this system (%s). Build purr from source and set Editor Settings > Purr > Purr Path to it." % [version, host]
+		missing = "purr %s has no release for this system (%s). Build purr from source and set Editor Settings > Cheetah > Purr Path to it." % [version, host]
 		return
 	var hash := str(archive.get("sha256", "")).strip_edges().to_lower()
 	var name := str(archive.get("name", ""))
 	if hash.length() != 64 or int(archive.get("bytes", 0)) <= 0 or name == "" or name.contains("/") or name.contains("\\"):
-		missing = "the addon's purr.json has an invalid archive for %s. Install the addon again, or set Editor Settings > Purr > Purr Path." % host
+		missing = "the addon's purr.json has an invalid archive for %s. Install the addon again, or set Editor Settings > Cheetah > Purr Path." % host
 		archive = {}
 		return
 	archive.sha256 = hash
@@ -98,7 +98,7 @@ func configure(release: String, plugin_version: String) -> void:
 		else "%s/v%s/%s" % [source.trim_suffix("/"), version, name]
 	var root := OS.get_environment(FOLDER_VARIABLE)
 	if root == "":
-		root = _local_data().path_join("PurrNet").path_join("Simulation").path_join("purr")
+		root = _local_data().path_join("PurrNet").path_join("Cheetah").path_join("purr")
 	folder = root.simplify_path().path_join("%s-%s" % [version, hash.substr(0, 12)])
 	# One editor has a project open, so what is half fetched is a project's own: two editors fetching one version
 	# write two files, and the first to finish makes the folder
@@ -151,7 +151,7 @@ func stop() -> void:
 
 ## What to do where the fetch can't be made to work: said after every failure
 func otherwise() -> String:
-	return "Press Play to try again. Or download %s, unpack it as the folder %s, or set Editor Settings > Purr > Purr Path." % [url, folder]
+	return "Press Play to try again. Or download %s, unpack it as the folder %s, or set Editor Settings > Cheetah > Purr Path." % [url, folder]
 
 
 ## How far the fetch is, 0 to 1
@@ -283,7 +283,7 @@ func _more(have: int) -> String:
 		if opened != "":
 			_again = true
 			return opened
-		var ask: PackedStringArray = ["User-Agent: PurrNet-Simulation", "Accept-Encoding: identity"]
+		var ask: PackedStringArray = ["User-Agent: PurrNet-Cheetah", "Accept-Encoding: identity"]
 		if have > 0:
 			ask.append("Range: bytes=%d-" % have)
 		if client.request(HTTPClient.METHOD_GET, parts.path, ask) != OK:
@@ -424,39 +424,97 @@ static func _sha256(path: String) -> String:
 	return sha.finish().hex_encode()
 
 
-# The archive into the .unpacking folder, which nothing else reads
+# The archive into the .unpacking folder, which nothing else reads. The archive's own list of its files is read once:
+# Godot's ZIPReader looks for each file from the list's start, which took minutes for purr's few thousand.
 func _unpack() -> String:
 	_remove(_unpacked)
 	DirAccess.make_dir_recursive_absolute(_unpacked)
-	var zip := ZIPReader.new()
-	if zip.open(_part) != OK:
+	var zip := FileAccess.open(_part, FileAccess.READ)
+	var entries := _entries(zip) if zip else []
+	if entries.is_empty():
 		return "%s isn't a zip archive" % url
-	for name in zip.get_files():
+	var made := {}   # The folders made so far
+	for entry: Dictionary in entries:
 		if _stop:
-			zip.close()
 			return "stopped"
+		var name: String = entry.name
 		var parts := name.replace("\\", "/").split("/")
 		if name.begins_with("/") or name.contains(":") or ".." in parts:
-			zip.close()
 			_remove(_unpacked)
 			return "%s has a file that would land outside its folder (%s)" % [url, name]
 		var to := _unpacked.path_join(name)
+		var within := to.trim_suffix("/") if name.ends_with("/") else to.get_base_dir()
+		if not made.has(within):
+			DirAccess.make_dir_recursive_absolute(within)
+			made[within] = true
 		if name.ends_with("/"):
-			DirAccess.make_dir_recursive_absolute(to)
 			continue
-		DirAccess.make_dir_recursive_absolute(to.get_base_dir())
+		var bytes := _entry_bytes(zip, entry)
+		if bytes.size() != int(entry.size):
+			_remove(_unpacked)
+			return "%s is damaged (%s can't be unpacked)" % [url, name]
 		var out := FileAccess.open(to, FileAccess.WRITE)
 		if out == null:
-			zip.close()
 			return "can't write %s (%s)" % [to, error_string(FileAccess.get_open_error())]
-		out.store_buffer(zip.read_file(name))
+		out.store_buffer(bytes)
 		out.close()
 		# A program stays one: everything in bin
 		if OS.get_name() != "Windows" and name.begins_with("bin/"):
 			FileAccess.set_unix_permissions(to, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER | FileAccess.UNIX_EXECUTE_OWNER |
 				FileAccess.UNIX_READ_GROUP | FileAccess.UNIX_EXECUTE_GROUP | FileAccess.UNIX_READ_OTHER | FileAccess.UNIX_EXECUTE_OTHER)
-	zip.close()
 	return ""
+
+
+# The files a zip archive lists at its end (its central directory), each {name, method, crc, packed, size, at}; none
+# where it isn't a zip. An archive over 4 GB or of over 65,535 files lists them another way, and purr's never is one.
+static func _entries(zip: FileAccess) -> Array[Dictionary]:
+	var found: Array[Dictionary] = []
+	var length := zip.get_length()
+	var from := maxi(0, length - 65557)   # The end record is 22 bytes, then a comment of at most 65,535
+	zip.seek(from)
+	var last := zip.get_buffer(length - from)
+	var end := last.size() - 22
+	while end >= 0 and last.decode_u32(end) != 0x06054b50:
+		end -= 1
+	if end < 0:
+		return found
+	var count := last.decode_u16(end + 10)
+	var bytes := last.decode_u32(end + 12)
+	zip.seek(last.decode_u32(end + 16))
+	var list := zip.get_buffer(bytes)
+	var at := 0
+	for i in count:
+		if at + 46 > list.size() or list.decode_u32(at) != 0x02014b50:
+			return []
+		var name_bytes := list.decode_u16(at + 28)
+		found.append({"method": list.decode_u16(at + 10), "crc": list.decode_u32(at + 16), "packed": list.decode_u32(at + 20),
+			"size": list.decode_u32(at + 24), "at": list.decode_u32(at + 42),
+			"name": list.slice(at + 46, at + 46 + name_bytes).get_string_from_utf8()})
+		at += 46 + name_bytes + list.decode_u16(at + 30) + list.decode_u16(at + 32)
+	return found
+
+
+# One listed file's bytes; none where they can't be read. A packed one is given the header and the end of a gzip file,
+# which has the same data between them and is what Godot unpacks by itself.
+static func _entry_bytes(zip: FileAccess, entry: Dictionary) -> PackedByteArray:
+	zip.seek(entry.at)
+	var header := zip.get_buffer(30)
+	if header.size() < 30 or header.decode_u32(0) != 0x04034b50:
+		return PackedByteArray()
+	zip.seek(int(entry.at) + 30 + header.decode_u16(26) + header.decode_u16(28))
+	var packed := zip.get_buffer(entry.packed)
+	if entry.method == 0 or entry.size == 0:
+		return packed if entry.method == 0 else PackedByteArray()
+	if entry.method != 8:
+		return PackedByteArray()
+	var gzip := PackedByteArray([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])
+	gzip.append_array(packed)
+	var tail := PackedByteArray()
+	tail.resize(8)
+	tail.encode_u32(0, entry.crc)
+	tail.encode_u32(4, entry.size)
+	gzip.append_array(tail)
+	return gzip.decompress(entry.size, FileAccess.COMPRESSION_GZIP)
 
 
 # The unpacked folder becomes the purr's, in one step: a folder of that name is whole. Another editor may have made

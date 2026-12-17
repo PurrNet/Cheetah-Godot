@@ -11,7 +11,7 @@ using System;
 using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using PurrNet.Simulation;
+using PurrNet.Cheetah;
 
 [assembly: Settings(authenticator = typeof(SteamAuth))]          // once, in any script
 
@@ -81,7 +81,7 @@ When a machine leaves a match, is removed from one or can't join one, you can sh
 
 ```csharp
 using Godot;
-using PurrNet.Simulation;
+using PurrNet.Cheetah;
 
 public partial class Menu : Control
 {

@@ -2,7 +2,7 @@
 using System;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     public abstract partial class SimulatedIdentity : Node3D, ISimulatedNode
     {

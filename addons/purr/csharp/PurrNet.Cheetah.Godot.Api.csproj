@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- PurrNet.Simulation API assembly for Godot 4 .NET projects.
-       Referenced as a separate assembly by PurrNet.Simulation.Godot.props so the Roslyn analyzer
-       treats PurrNet.Simulation symbols as external API metadata rather than game source. -->
+  <!-- PurrNet.Cheetah API assembly for Godot 4 .NET projects.
+       Referenced as a separate assembly by PurrNet.Cheetah.Godot.props so the Roslyn analyzer
+       treats PurrNet.Cheetah symbols as external API metadata rather than game source. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
-    <AssemblyName>PurrNet.Simulation.Godot.Api</AssemblyName>
-    <RootNamespace>PurrNet.Simulation</RootNamespace>
+    <AssemblyName>PurrNet.Cheetah.Godot.Api</AssemblyName>
+    <RootNamespace>PurrNet.Cheetah</RootNamespace>
     <LangVersion>12.0</LangVersion>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>

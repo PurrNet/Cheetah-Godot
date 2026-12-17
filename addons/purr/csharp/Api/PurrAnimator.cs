@@ -1,7 +1,7 @@
 using System.Text;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     /// <summary>A layer's current or next state on a <see cref="PurrAnimator"/>.</summary>
     public struct AnimatorStateInfo

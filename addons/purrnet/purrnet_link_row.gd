@@ -1,6 +1,6 @@
 ## The PurrNet project's link, as Unity shows it on PurrTransport's inspector: the linked project and Unlink, or a
-## warning and "Sign In & Link Free Project" (PurrNetProjectLink). At the top of the Purr panel, which every project
-## with the Purr addon has, and of a PurrRunner's inspector. notes/purrlay.md.
+## warning and "Sign In & Link Free Project" (PurrNetProjectLink). At the top of the Cheetah panel, which every project
+## with the Cheetah addon has, and of a PurrRunner's inspector. notes/purrlay.md.
 @tool
 class_name PurrNetLinkRow
 extends VBoxContainer

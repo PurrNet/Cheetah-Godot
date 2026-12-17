@@ -1,6 +1,6 @@
 // What the simulated node bases share. Each base is in its own file, Simulated*.cs beside this one.
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     /// <summary>Implemented by every simulated node base class.</summary>
     public interface ISimulatedNode : IComponent

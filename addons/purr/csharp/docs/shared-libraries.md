@@ -27,7 +27,7 @@ a `CalculateDamage` function. A simulated method can create a fighter's stats an
 
 ```csharp
 // At the top of the file
-using PurrNet.Simulation.Game.Combat;
+using PurrNet.Cheetah.Game.Combat;
 
 // In a simulated method
 Stats stats = Combat.CreateStats(100);
@@ -41,7 +41,7 @@ its declarations can be generated before the game compiles.
 
 ## Get completions and errors
 
-Open the project with the Purr plugin enabled and the compiler available. Keep the editor open while
+Open the project with the Cheetah plugin enabled and the compiler available. Keep the editor open while
 editing libraries. On a build machine, import the project first with `godot --headless --import`.
 Complete that import before the first `dotnet build` so the project has `PurrShared.g.cs`.
 

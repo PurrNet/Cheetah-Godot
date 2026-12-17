@@ -4,7 +4,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     /// <summary>
     /// A set of players who receive state. Use <c>All</c>, <c>None</c>, <c>Only(player)</c> or <c>From(players)</c>.

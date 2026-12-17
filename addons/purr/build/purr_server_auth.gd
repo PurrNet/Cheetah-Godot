@@ -1,4 +1,4 @@
-## Puts the project's authenticator (Project Settings > Purr > Authenticator, or a C# game's
+## Puts the project's authenticator (Project Settings > Cheetah > Authenticator, or a C# game's
 ## [assembly: Settings(authenticator = ...)]) beside a dedicated server, which has no Godot and no .NET in it:
 ## `<server>.auth/` with the program that runs the check, and `<server>.authenticator`, which the server starts it by
 ## (platform/src/authenticator.h). A GDScript's is this Godot, with no window, and what the script reaches of the project

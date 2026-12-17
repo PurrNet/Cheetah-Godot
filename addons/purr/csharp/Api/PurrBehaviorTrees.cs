@@ -8,7 +8,7 @@
 
 using System;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     public enum BehaviorStatus
     {

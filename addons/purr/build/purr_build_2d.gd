@@ -23,7 +23,7 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 		if cls == "":
 			cls = PurrGDParser._pascal(script.resource_path.get_file().get_basename())
 	var t := world_of(root, node)
-	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "parent": "", "flat": true,
+	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "links": PurrBuild.links(root, fields), "parent": "", "flat": true,
 		"position": t.origin, "angle": t.get_rotation(), "scale": t.get_scale()}
 	if node is TileMapLayer:
 		var layers := _tiles(root, node as TileMapLayer)
@@ -42,7 +42,22 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 	if cls == "" and body.get("type", "") in ["", "Area"]:
 		return {}
 	d["body"] = body
+	if cls != "" and body.is_empty():
+		d["parent"] = PurrBuild.simulated_above(root, node, simulated)
 	return d
+
+
+## From a scene's frame to its root's own place and turn, which code that makes the scene sets
+static func from_root(root: Node2D) -> Transform2D:
+	return Transform2D(root.rotation, root.position).affine_inverse()
+
+
+## A node or a joint as `describe` says, put from there
+static func put_from(to_root: Transform2D, at: Dictionary) -> void:
+	at.position = to_root * (at.position as Vector2)
+	at.angle = float(at.angle) + to_root.get_rotation()
+	if at.has("down"):
+		at.down = to_root.basis_xform(at.down)
 
 
 ## A node's transform in the scene's root's frame (the scene isn't in the tree, so global_transform isn't there)
@@ -74,6 +89,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			angular += float(ProjectSettings.get_setting("physics/2d/default_angular_damp", 1.0))
 		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": linear,
 			"angular_damp": angular, "lock_rotation": r.lock_rotation, "can_sleep": r.can_sleep, "sleeping": r.sleeping,
+			"velocity": r.linear_velocity, "spin": r.angular_velocity,
 			"continuous": r.continuous_cd != RigidBody2D.CCD_MODE_DISABLED, "inertia": r.inertia,
 			"custom_center": r.center_of_mass_mode == RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM}
 		if r.freeze:
@@ -83,6 +99,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 		b = {"type": "Character", "character": {"up": c.up_direction, "floor_max_angle": c.floor_max_angle,
 			"snap": c.floor_snap_length, "stop_on_slope": c.floor_stop_on_slope, "margin": c.safe_margin,
 			"slides": c.max_slides, "floating": c.motion_mode == CharacterBody2D.MOTION_MODE_FLOATING,
+			"wall_min_slide": c.wall_min_slide_angle,
 			"velocity": c.velocity}}
 	elif node is AnimatableBody2D:
 		b = {"type": "Kinematic"}
@@ -111,17 +128,17 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			if c.disabled or c.shape == null:
 				continue
 			made = shapes_of(c.shape, local, str(c.name))
-			if c.one_way_collision:
+			if c.one_way_collision and not node is Area2D:   # an area is entered from anywhere, as in Godot
 				for s in made:
-					s["one_way"] = str(c.name)
+					s["one_way"] = _up_of(local, c)
 		else:
 			var p := child as CollisionPolygon2D
 			if p.disabled or p.polygon.size() < 2:
 				continue
 			made = polygon_shapes(p.polygon, local, p.build_mode == CollisionPolygon2D.BUILD_SEGMENTS)
-			if p.one_way_collision:
+			if p.one_way_collision and not node is Area2D:
 				for s in made:
-					s["one_way"] = str(p.name)
+					s["one_way"] = _up_of(local, p)
 		for s in made:
 			s["friction"] = material.friction if material else 1.0
 			if material and material.bounce != 0.0:
@@ -129,6 +146,14 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			shapes.append(s)
 	b["shapes"] = shapes
 	return b
+
+
+# Which way a one-way shape is solid from, as the angle from +Y (Box2D.OneWay's, whose up is +Y): against its node's One
+# Way Collision Direction (Godot 4.7's; its +Y otherwise, and a tile's)
+static func _up_of(local: Transform2D, shape: Node2D = null) -> float:
+	var through = shape.get("one_way_collision_direction") if shape else null
+	var way := local.basis_xform(through if through is Vector2 and through != Vector2.ZERO else Vector2.DOWN)
+	return atan2(way.x + 0.0, -way.y)   # + 0.0: a -0.0 would make a half turn the other way about
 
 
 ## A Shape2D as Box2D's shapes, its points put through `local` (the shape node in its body's frame, scale and all):
@@ -238,6 +263,7 @@ static func _tiles(root: Node, layer: TileMapLayer) -> Array:
 	var out := []
 	for l in set.get_physics_layers_count():
 		var full := {}   # Vector2i: true, a tile whose collision is its whole square
+		var ledges := {}   # ...and one-way, by row: merged along it only, since each row is stood on from above
 		var shapes := []
 		var tiles := 0
 		for cell in layer.get_used_cells():
@@ -252,23 +278,31 @@ static func _tiles(root: Node, layer: TileMapLayer) -> Array:
 			var center := layer.map_to_local(cell)
 			for i in count:
 				var points := _transformed(td.get_collision_polygon_points(l, i), alt)
-				if td.is_collision_polygon_one_way(l, i):
-					shapes.append({"kind": "Unsupported", "class": "one-way tile polygon", "path": "%s's tile at %s" % [layer.name, cell], "one_way": str(layer.name)})
-					continue
+				var one_way := td.is_collision_polygon_one_way(l, i)
 				if square and count == 1 and _whole(points, size):
-					full[cell] = true
+					if one_way:
+						ledges.get_or_add(cell.y, {})[cell] = true
+					else:
+						full[cell] = true
 					continue
 				var moved := PackedVector2Array()
 				for p in points:
 					moved.append(center + p)
-				shapes.append_array(polygon_shapes(moved, local, false))
+				for s in polygon_shapes(moved, local, false):
+					if one_way:
+						s["one_way"] = _up_of(local)
+					shapes.append(s)
 		if tiles == 0:
 			continue
 		var boxes := []
-		for r in merge_cells(full):
-			var a := layer.map_to_local(Vector2i(r.x, r.y))
-			var b := layer.map_to_local(Vector2i(r.x + r.w - 1, r.y + r.h - 1))
-			boxes.append_array(shapes_of(_rect(Vector2(r.w, r.h) * size), local * Transform2D(0.0, (a + b) / 2.0), "tiles"))
+		for cells in [full] + ledges.values():
+			for r in merge_cells(cells):
+				var a := layer.map_to_local(Vector2i(r.x, r.y))
+				var b := layer.map_to_local(Vector2i(r.x + r.w - 1, r.y + r.h - 1))
+				for s in shapes_of(_rect(Vector2(r.w, r.h) * size), local * Transform2D(0.0, (a + b) / 2.0), "tiles"):
+					if not is_same(cells, full):
+						s["one_way"] = _up_of(local)
+					boxes.append(s)
 		shapes = boxes + shapes
 		var material: PhysicsMaterial = set.get_physics_layer_physics_material(l)
 		for s in shapes:

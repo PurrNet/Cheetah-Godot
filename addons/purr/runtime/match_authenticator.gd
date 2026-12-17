@@ -1,5 +1,5 @@
 ## Checks who can join a match, like with a Steam ticket, a login token or a password. Set it once in Project
-## Settings > Purr > Authenticator. On each join, get_client_payload() runs on the joining machine, then
+## Settings > Cheetah > Authenticator. On each join, get_client_payload() runs on the joining machine, then
 ## validate_client_payload() on the host. The player is in the match only once it accepts. Both can `await` for up to
 ## 30 seconds. With a dedicated server, the check runs in its own Godot without a window.
 ##   class_name SteamAuth extends MatchAuthenticator

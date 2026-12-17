@@ -7,7 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Godot.Bridge;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     static class PurrScripts
     {

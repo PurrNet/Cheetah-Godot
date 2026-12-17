@@ -12,7 +12,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     /// <summary>The result of checking a joining player: <see cref="Accept"/> or <see cref="Deny"/>.</summary>
     public readonly struct AuthenticationResult

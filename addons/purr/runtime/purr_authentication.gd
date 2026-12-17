@@ -5,7 +5,7 @@
 class_name PurrAuthentication
 extends RefCounted
 
-const SETTING := "purr/authenticator"
+const SETTING := "cheetah/authenticator"
 const CSHARP := "res://addons/purr/csharp/PurrCSharpAuthenticator.cs"
 ## What a player reads whose check broke: what broke is the host's to read, in its Output
 const BROKE := "The host couldn't check this player. Try again."
@@ -25,9 +25,9 @@ static func named() -> String:
 ## Why the script at `path` can't check who joins, "" when it can
 static func problem(path: String) -> String:
 	if path.get_extension() == "cs":
-		return "Purr: Project Settings > Purr > Authenticator only takes a GDScript, not %s. For C#, use [assembly: Settings(authenticator = typeof(%s))] in the game's code and clear the setting." % [path, path.get_file().get_basename()]
+		return "Purr: Project Settings > Cheetah > Authenticator only takes a GDScript, not %s. For C#, use [assembly: Settings(authenticator = typeof(%s))] in the game's code and clear the setting." % [path, path.get_file().get_basename()]
 	if not ResourceLoader.exists(path):
-		return "Purr: Project Settings > Purr > Authenticator names %s, which doesn't exist. Choose a script that extends MatchAuthenticator, or clear the setting to let anyone join." % path
+		return "Purr: Project Settings > Cheetah > Authenticator names %s, which doesn't exist. Choose a script that extends MatchAuthenticator, or clear the setting to let anyone join." % path
 	var script := load(path) as GDScript
 	# (The editor runs no script of the game's, so there it can't be made, however whole it is)
 	if script == null or script.get_instance_base_type() == &"" or not (Engine.is_editor_hint() or script.can_instantiate()):
@@ -36,7 +36,7 @@ static func problem(path: String) -> String:
 	while base != null and base.get_global_name() != &"MatchAuthenticator":
 		base = base.get_base_script()
 	if base == null:
-		return "Purr: %s isn't an authenticator. Make it extend MatchAuthenticator, with get_client_payload() and validate_client_payload(), or change Project Settings > Purr > Authenticator." % path
+		return "Purr: %s isn't an authenticator. Make it extend MatchAuthenticator, with get_client_payload() and validate_client_payload(), or change Project Settings > Cheetah > Authenticator." % path
 	return ""
 
 

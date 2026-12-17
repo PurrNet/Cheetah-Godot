@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     internal static class PurrGodotBridge
     {
@@ -81,7 +81,7 @@ namespace PurrNet.Simulation
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError("Purr: Session needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.");
+                GD.PushError("Purr: Session needs the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.");
                 return false;
             }
             return runner.Call("request", kind, text ?? "", number).AsBool();
@@ -97,7 +97,7 @@ namespace PurrNet.Simulation
             if (!on || runner == heardFrom) return;
             if (runner == null)
             {
-                GD.PushError("Purr: Session.Disconnected needs the Purr autoload. Turn on the Purr plugin in Project Settings > Plugins.");
+                GD.PushError("Purr: Session.Disconnected needs the Purr autoload. Turn on the Cheetah plugin in Project Settings > Plugins.");
                 return;
             }
             heardFrom = runner;
@@ -165,7 +165,7 @@ namespace PurrNet.Simulation
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError($"Purr: can't send command `{command}` without the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.");
+                GD.PushError($"Purr: can't send command `{command}` without the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.");
                 return;
             }
             var arr = new Godot.Collections.Array();
@@ -627,7 +627,7 @@ namespace PurrNet.Simulation
                     || aname.Equals("netstandard", StringComparison.Ordinal)
                     || aname.Equals("mscorlib", StringComparison.Ordinal)
                     || aname.StartsWith("Godot", StringComparison.Ordinal)
-                    || aname.Equals("PurrNet.Simulation.Godot.Api", StringComparison.Ordinal))
+                    || aname.Equals("PurrNet.Cheetah.Godot.Api", StringComparison.Ordinal))
                     continue;
 
                 Type[] types;

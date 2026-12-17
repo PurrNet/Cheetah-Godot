@@ -88,7 +88,7 @@ func _fail(why: String) -> void:
 	push_error(why)
 	var platform: Object = call("get_export_platform") if has_method("get_export_platform") else null
 	if platform != null and platform.has_method("add_message"):
-		platform.call("add_message", 3, "Purr", why)   # EditorExportPlatform.EXPORT_MESSAGE_ERROR
+		platform.call("add_message", 3, "Purr", why.trim_prefix("Purr: "))   # Godot writes the category before it; EditorExportPlatform.EXPORT_MESSAGE_ERROR
 	_export_platform = ""
 	add_shared_object(ProjectSettings.globalize_path("res://.godot/purr-export").path_join(NO_MATCH), PackedStringArray(), TARGET)
 
@@ -239,13 +239,8 @@ static func _stage_desktop(system: String) -> Dictionary:
 	var out := ProjectSettings.globalize_path(PurrBuild.RELEASE_OUT)
 	if here:
 		var build := PurrBuild.new()
-		var built := build.run(true, true)
-		# An export waits for the addon's own purr where it's on its way, as it waits for the build
-		while not built and build.waiting:
-			while PurrToolchain.the().phase == PurrToolchain.Phase.FETCHING:
-				OS.delay_msec(100)
-			built = build.run(true, true)
-		if not built:
+		build.waits = true
+		if not build.run(true, true):
 			return {"folder": "", "error": _build_error(build)}
 	else:
 		var res := _run_target_build(PurrTargets.flag(system), LINUX_OUT)
@@ -260,7 +255,7 @@ static func _stage_desktop(system: String) -> Dictionary:
 	var embed := ("purr_embed.%s" if ext == "dll" else "libpurr_embed.%s") % ext
 	var game := _newest(out, "game-", "." + ext)
 	if game == "":
-		return {"folder": "", "error": "Purr: no game library was built in %s. Build again and check the Purr panel." % out}
+		return {"folder": "", "error": "Purr: no game library was built in %s. Build again and check the Cheetah panel." % out}
 	var copies := {embed: embed, game: "game." + ext, "made-by": "made-by"}
 	if here:
 		copies["schema.json"] = "schema.json"   # purr reads it from the library it built, which here only this system's is
@@ -350,11 +345,8 @@ static func _stage_web() -> Dictionary:
 # Lowers the project once and invokes `purr unity <src> -o <out> --once --release <target_flag>`
 static func _run_target_build(target_flag: String, out_res: String) -> Dictionary:
 	var build := PurrBuild.new()
+	build.waits = true
 	var plan := build.prepare(true, true)
-	while not plan.get("ok", false) and build.waiting:
-		while PurrToolchain.the().phase == PurrToolchain.Phase.FETCHING:
-			OS.delay_msec(100)
-		plan = build.prepare(true, true)
 	if not plan.get("ok", false):
 		return {"out": "", "error": _build_error(build)}
 	var src := ProjectSettings.globalize_path(PurrBuild.SOURCE)

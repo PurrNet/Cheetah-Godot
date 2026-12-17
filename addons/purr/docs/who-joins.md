@@ -29,7 +29,7 @@ func validate_client_payload(ticket: String) -> AuthenticationResult:
 	return AuthenticationResult.accept(found.get_string(1)) if found else AuthenticationResult.deny("Steam didn't recognise you.")
 ```
 
-Name the script in **Project Settings > Purr > Authenticator** (`purr/authenticator="res://steam_auth.gd"`).
+Name the script in **Project Settings > Cheetah > Authenticator** (`cheetah/authenticator="res://steam_auth.gd"`).
 `SteamTickets.for_web_api` is yours: with GodotSteam it's `Steam.getAuthTicketForWebApi(identity)` and the signal that
 answers it.
 

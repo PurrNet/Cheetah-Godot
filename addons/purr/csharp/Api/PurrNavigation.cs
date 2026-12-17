@@ -5,7 +5,7 @@ using System;
 using System.Collections.Generic;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     public static class Navigation
     {

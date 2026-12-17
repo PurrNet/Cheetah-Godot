@@ -65,7 +65,7 @@ const _JS_BRIDGE := """
 			var p = window.Purr;
 			if (this.started) return 'Purr: close the running Web simulation before opening another.';
 			if (!p || !p.start || !p.exports) {
-				return 'Purr: window.Purr is not loaded on this page: export the project with the Purr plugin enabled so purr-game.js is included before </head>.';
+				return 'Purr: window.Purr is not loaded on this page: export the project with the Cheetah plugin enabled so purr-game.js is included before </head>.';
 			}
 			try {
 				p.arguments = argsJson ? JSON.parse(argsJson) : [];

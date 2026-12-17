@@ -1,25 +1,38 @@
-# PurrNet Simulation for Godot 4
+# PurrNet Cheetah for Godot
 
-Write deterministic, server-authoritative, predicted, and rollback-capable multiplayer games in **Godot 4.4+** using **GDScript** or **C# (.NET)**.
+Your game's GDScript runs as a multiplayer match inside Godot. Every machine runs the same match, with the server in
+charge, your own moves shown at once, and the world checked every tick. You write GDScript as you know it. A script is
+part of the match when it extends `SimulatedIdentity` instead of `Node3D`.
 
-## Documentation
+You need Godot 4.4 or newer.
 
-- **GDScript** (this folder):
-  - [Getting Started with GDScript](docs/getting-started.md): simulated base classes, `_ready()` registration, local `_` fields/methods, spawning `PackedScene`s, `Input`, physics & raycasts, `Simulated.view`, `Session`, and headless testing.
-  - [Views and Local Code](docs/views.md): separating visual-only Godot code from simulation.
-  - [Time Scale and Clock](docs/time-scale.md): `Match.delta_time`, `Match.time_scale`, and pausing.
-  - [Who May Join a Match](docs/who-joins.md): `MatchAuthenticator`, your own check of a Steam account or a login, and `Session.disconnected`.
-- **C# (.NET)**:
-  - [Godot C# Guide](csharp/README.md) & [Getting Started with Godot C#](csharp/docs/getting-started.md).
+## Start here
 
-## Quick setup
+**[Your first game](docs/getting-started.md)**: install, two scripts, press Play, and play with someone. About ten
+minutes.
 
-1. Copy `addons/purr` into your project's `addons/purr` folder.
-2. Enable **Project Settings > Plugins > Purr**. The plugin registers the `Purr` autoload (`PurrRunner`), builds the simulation before Play, checks scripts on save, and adds the **Purr** bottom panel.
-3. Press **Play (F5)**. The match starts automatically as local host; use `Session.open()` / `Session.join(code)` (or `Purr.godot_network = true` for direct UDP) to play with other machines.
+**[All the guides](docs/index.md)**: a page for each thing you may need, from physics to dedicated servers.
 
-## Returning players and level changes
+**C#**: [the C# guide](csharp/README.md), for Godot's .NET build.
 
-Keep inventory and the current level in simulated state. For a level change within one match, advance the level there and let each view rebuild its scenery from that value. Changing a local scene alone cannot advance the other peers.
+## Install
 
-Treat a returning connection as a new claim on the saved inventory. Have the host verify the returning account before transferring control. A client-supplied seat number or display name alone lets someone else claim that inventory. Name an authenticator for that: one account is one player of the match ([Who may join a match](docs/who-joins.md)).
+1. Download [the addon's zip](https://github.com/PurrNet/Cheetah-Godot/archive/refs/heads/main.zip).
+2. In Godot's **AssetLib** tab, press **Import...** and pick the zip. Tick **Ignore Asset Root**, then press **Install**.
+3. Turn on **Project > Project Settings > Plugins > PurrNet Cheetah**.
+4. Press Play.
+
+The addon downloads `purr`, which builds your game, the first time it's needed. Play waits until it is there.
+
+To update, close Godot, delete `addons/purr`, and copy the new one in its place. Copied over the old one, files the new
+version no longer has stay behind, and a C# project then doesn't compile. Coming from PurrNet Simulation (0.15 or
+older), also rename the `[purr]` section of `project.godot` to `[cheetah]`, and `PurrNet.Simulation` to
+`PurrNet.Cheetah` in C# scripts and the `.csproj`.
+
+## What you get in the editor
+
+- **The Cheetah panel**, at the bottom: mistakes in simulated scripts as you save them, each a double-click away from
+  its line.
+- **Project > Tools > Cheetah**: build, check, see the order your code runs in, build a dedicated server.
+- **The debugger's Cheetah tabs**: where each tick's time goes, and time travel.
+- **Export**: your exported game brings its match along. There is nothing to set up.

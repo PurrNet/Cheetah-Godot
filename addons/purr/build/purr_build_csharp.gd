@@ -11,11 +11,11 @@ var diagnostics: Array[Dictionary] = []
 var output := ""
 
 
-## Locates the purr-cs executable or DLL: Editor Settings > Purr > Purr CS Path, PURR_CS env,
+## Locates the purr-cs executable or DLL: Editor Settings > Cheetah > Purr CS Path, PURR_CS env,
 ## beside purr_path, or on PATH. Returns "" when not found.
 static func find_purr_cs(purr_path: String) -> String:
-	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("purr/purr_cs_path"):
-		var set: String = EditorInterface.get_editor_settings().get_setting("purr/purr_cs_path")
+	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("cheetah/purr_cs_path"):
+		var set: String = EditorInterface.get_editor_settings().get_setting("cheetah/purr_cs_path")
 		if set != "" and FileAccess.file_exists(set):
 			return set
 	var env := OS.get_environment("PURR_CS")
@@ -73,12 +73,12 @@ static func _find_godot_sharp(root: String) -> String:
 	return ""
 
 
-## Locates the project's built PurrNet.Simulation.Godot.Api.dll (compiled against the real GodotSharp.dll).
+## Locates the project's built PurrNet.Cheetah.Godot.Api.dll (compiled against the real GodotSharp.dll).
 static func _find_godot_api(root: String) -> String:
 	var cands := [
-		root.path_join(".godot/mono/temp/bin/Debug/PurrNet.Simulation.Godot.Api.dll"),
-		root.path_join("addons/purr/csharp/bin/Debug/net8.0/PurrNet.Simulation.Godot.Api.dll"),
-		root.path_join("addons/purr/csharp/bin/Release/net8.0/PurrNet.Simulation.Godot.Api.dll"),
+		root.path_join(".godot/mono/temp/bin/Debug/PurrNet.Cheetah.Godot.Api.dll"),
+		root.path_join("addons/purr/csharp/bin/Debug/net8.0/PurrNet.Cheetah.Godot.Api.dll"),
+		root.path_join("addons/purr/csharp/bin/Release/net8.0/PurrNet.Cheetah.Godot.Api.dll"),
 	]
 	for p in cands:
 		if FileAccess.file_exists(p):
@@ -93,7 +93,7 @@ func compile_scripts(purr_cs: String, out_dir: String, src_dir: String) -> bool:
 	output = ""
 	if purr_cs == "":
 		diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
-			"message": "Purr: can't find purr-cs, which compiles C# simulated scripts. Set Editor Settings > Purr > Purr CS Path to purr-cs.", "notes": []})
+			"message": "Purr: can't find purr-cs, which compiles C# simulated scripts. Set Editor Settings > Cheetah > Purr CS Path to purr-cs.", "notes": []})
 		return false
 	var root := ProjectSettings.globalize_path("res://")
 	var src_abs := ProjectSettings.globalize_path(src_dir)
@@ -153,7 +153,22 @@ func bake(out_dir: String, src_dir: String) -> bool:
 		if typeof(parsed) == TYPE_DICTIONARY:
 			manifest = parsed
 	var game_text := FileAccess.get_file_as_string(game_purr) if FileAccess.file_exists(game_purr) else ""
+	_scene_values.clear()
+	var said := diagnostics.size()
 	var godot_json := _bake_scenes(manifest, game_text, scene_purr, packages_path)
+	if diagnostics.size() > said:
+		return false
+	# A floating character is the scenes' to say, which purr-cs doesn't read
+	var floats := FileAccess.file_exists(scene_purr) and FileAccess.get_file_as_string(scene_purr).contains("floating = true")
+	var fitted := with_scene_values(with_floating(game_text, floats), _scene_values)
+	if fitted != game_text:
+		var game := FileAccess.open(game_purr, FileAccess.WRITE)
+		if game == null:
+			diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
+				"message": "Purr: couldn't write %s (%s). Close what has it open, and build again." % [game_purr, error_string(FileAccess.get_open_error())], "notes": []})
+			return false
+		game.store_string(fitted)
+		game.close()
 	godot_json["physics"] = str(manifest.get("physics", "none"))
 	if manifest.has("identities"):
 		godot_json["identities"] = manifest["identities"]
@@ -165,8 +180,95 @@ func bake(out_dir: String, src_dir: String) -> bool:
 	return true
 
 
+const FLOAT_MARK := " // @float"
+const FLOAT_OFF := "//@float "
+
+
+# A C# game's text with the lines for a character in Floating motion mode (each ends in FLOAT_MARK, as
+# Lowerer.Godot.Collisions.cs writes them), or with each a comment, so a game with none keeps and runs nothing for it
+static func with_floating(text: String, on: bool) -> String:
+	if not text.contains(FLOAT_OFF if on else FLOAT_MARK):
+		return text
+	var lines := text.split("\n")
+	for i in lines.size():
+		if on and lines[i].begins_with(FLOAT_OFF):
+			lines[i] = lines[i].substr(FLOAT_OFF.length()) + FLOAT_MARK
+		elif not on and lines[i].ends_with(FLOAT_MARK):
+			lines[i] = FLOAT_OFF + lines[i].trim_suffix(FLOAT_MARK)
+	return "\n".join(lines)
+
+
+const SCENE_MARK := " // @scene "
+
+# What the Inspector sets on the root of each scene code makes: "<scene's index> <class>" -> its fields, as Purr
+var _scene_values := {}
+
+
+# A C# game's text with what each scene's root has in the Inspector where code makes one. Lowerer.Godot.Nodes.cs writes
+# `Bullet GodotScene1_Bullet() { return Bullet { }; } // @scene 1 Bullet`, a line this writes whole, again and again.
+static func with_scene_values(text: String, values: Dictionary) -> String:
+	if not text.contains(SCENE_MARK):
+		return text
+	var lines := text.split("\n")
+	for i in lines.size():
+		var at := lines[i].find(SCENE_MARK)
+		if at < 0:
+			continue
+		var of := lines[i].substr(at + SCENE_MARK.length()).strip_edges()
+		var made := of.split(" ")
+		lines[i] = "%s GodotScene%s_%s() { return %s; }%s%s" % [made[1], made[0], made[1].replace(".", "_"),
+			_component(made[1], values.get(of, {})), SCENE_MARK, of]
+	return "\n".join(lines)
+
+
+static func _component(name: String, fields: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for field in fields:
+		parts.append("%s = %s" % [field, fields[field]])
+	return "%s { %s }" % [name, ", ".join(parts)] if not parts.is_empty() else "%s { }" % name
+
+
 # ---------------------------------------------------------------------------
 # Scene-tree & PackedScene baking for Godot C# SimulatedIdentity nodes
+
+# A simulated node's components, its class's and each it derives from (the first one first): each one's name, what the
+# Inspector sets of its fields as Purr (`fields`), the nodes dragged into them (`links`: a node, or an Array), the
+# PackedScenes (`scenes`: their paths), and what it requires
+static func _chain_components(node: Node, ident: Dictionary, by_name: Dictionary, shapes: Array) -> Array:
+	var has := {}
+	for p in node.get_property_list():
+		if (int(p.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0 or (int(p.usage) & PROPERTY_USAGE_STORAGE) != 0:
+			has[str(p.name)] = true
+	var out := []
+	var seen := {}
+	var of := ident
+	while not of.is_empty():
+		var fields := {}
+		var links := {}
+		var scenes := {}
+		for f in of.get("fields", []):
+			if typeof(f) != TYPE_DICTIONARY or not has.has(str(f.get("name", ""))):
+				continue
+			var name: String = f.name
+			var val = node.get(name)
+			if str(f.get("kind", "")) == "unity" and val is PackedScene and val.resource_path != "":
+				scenes[name] = val.resource_path
+			if str(f.get("kind", "")) != "state":
+				continue
+			if val is Node or val is Array and not val.is_empty() and val.all(func(v) -> bool: return v is Node):
+				links[name] = val
+				continue
+			var lit := _purr_literal(val, int(f.get("shape", -1)), shapes)
+			if lit != "":
+				fields[name] = lit
+		out.push_front({"class": str(of.get("name", "")), "fields": fields, "links": links, "scenes": scenes, "requires": of.get("requires", [])})
+		var base := str(of.get("base", ""))
+		if base == "" or seen.has(base):
+			break
+		seen[base] = true
+		of = by_name.get(base, by_name.get(base.get_slice(".", base.get_slice_count(".") - 1), {}))
+	return out
+
 
 func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: String, packages_path: String) -> Dictionary:
 	var main_path: String = ProjectSettings.get_setting("application/run/main_scene", "")
@@ -263,7 +365,8 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	for i in manifest_scenes.size():
 		var key := _normalize_scene_key(str(manifest_scenes[i]))
 		var spath: String = export_scenes.get(key, "")
-		var sdesc := {"path": spath, "class": "", "scale": [1.0, 1.0, 1.0], "body": {}, "is_2d": false}
+		var sdesc := {"path": spath, "class": "", "scale": [1.0, 1.0, 1.0], "body": {}, "is_2d": false,
+			"root": {}, "nodes": [], "fixed": [], "joints": []}
 		if spath != "" and ResourceLoader.exists(spath):
 			var sp := load(spath) as PackedScene
 			if sp != null:
@@ -284,13 +387,17 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 						var sc3: Vector3 = (sroot as Node3D).scale
 						sdesc["scale"] = [sc3.x, sc3.y, sc3.z]
 					sdesc["animator_desc"] = PurrBuildAnimator.describe(sroot, spath)
+					_walk_cs_scene(sroot, sroot, by_path, by_name, shapes, sdesc.nodes, sdesc.fixed, sdesc.joints, export_scenes)
+					_from_root(sroot, sdesc)
+					for comp in sdesc.root.get("chain_comps", []):
+						_scene_values["%d %s" % [i, comp["class"]]] = comp.fields
 					sroot.free()
 		resolved_scenes.append(sdesc)
 		godot_json["scenes"].append({
 			"path": sdesc.path,
 			"class": sdesc["class"],
 			"scale": sdesc.scale,
-			"parts": [],
+			"parts": _parts_shown(sdesc.nodes),
 			"components": [],
 		})
 
@@ -311,11 +418,16 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 			godot_json["nodes"][i]["parent"] = path_to_index[ppath]
 
 	godot_json["events"] = heard_events
+	diagnostics.append_array(shape_problems(scene_nodes + fixed_nodes, ""))
+	for made in resolved_scenes:
+		var at_root := {"path": made.path, "class": made["class"], "is_2d": made.is_2d, "body": made.body}
+		diagnostics.append_array(shape_problems([at_root] + made.nodes + made.fixed, made.path))
 
 	# Determine physics package requirement (from manifest or baked bodies).
 	var phys_mode: String = str(manifest.get("physics", "none"))
+	var with_nested := _with_nested(scene_nodes, resolved_scenes)
 	if phys_mode == "none":
-		for n in scene_nodes:
+		for n in with_nested:
 			if not (n.body as Dictionary).is_empty():
 				phys_mode = "2d" if n.is_2d else "3d"
 				break
@@ -325,7 +437,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 				phys_mode = "2d" if s.is_2d else "3d"
 				break
 	var has_baked_anim := false
-	for n in scene_nodes:
+	for n in with_nested:
 		if not (n.get("animator_desc", {}) as Dictionary).is_empty():
 			has_baked_anim = true
 			break
@@ -354,7 +466,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 
 	# Write sampled PURRCLIP assets for any baked AnimationTree controllers.
 	var all_baked_anims := []
-	for n in scene_nodes:
+	for n in with_nested:
 		var ad: Dictionary = n.get("animator_desc", {})
 		if not ad.is_empty():
 			all_baked_anims.append(ad)
@@ -418,59 +530,56 @@ static func _collect_exports_from_node(node: Node, by_path: Dictionary, by_name:
 		_collect_exports_from_node(child, by_path, by_name, export_scenes)
 
 
+# What a scene code makes has under its root, placed from the root's own place and turn, as code puts the root where it
+# wants it; the root itself apart
+static func _from_root(root: Node, sdesc: Dictionary) -> void:
+	for kind in ["nodes", "fixed"]:
+		for n in sdesc[kind]:
+			if n.path == ".":
+				sdesc["root"] = n
+		sdesc[kind] = sdesc[kind].filter(func(n: Dictionary) -> bool: return n.path != "." and n.is_2d == sdesc.is_2d)
+	if root is Node2D:
+		var to_root := PurrBuild2D.from_root(root as Node2D)
+		for n in sdesc.nodes + sdesc.fixed:
+			n.position_2d = to_root * (n.position_2d as Vector2)
+			n.angle_2d = float(n.angle_2d) + to_root.get_rotation()
+		for j in sdesc.joints:
+			PurrBuild2D.put_from(to_root, j.joint)
+	elif root is Node3D:
+		var turned := (root as Node3D).transform.basis.get_rotation_quaternion()
+		var to_root := Transform3D(Basis(turned), (root as Node3D).position).affine_inverse()
+		for n in sdesc.nodes + sdesc.fixed + sdesc.joints.map(func(j: Dictionary) -> Dictionary: return j.joint):
+			n.position = to_root * (n.position as Vector3)
+			n.rotation = turned.inverse() * (n.rotation as Quaternion)
+
+
+# What the runner needs of the simulated nodes under a made scene's root, each by its GodotPart's number
+static func _parts_shown(nodes: Array) -> Array:
+	var index := {}
+	for i in nodes.size():
+		index[nodes[i].path] = i
+	return nodes.map(func(n: Dictionary) -> Dictionary:
+		return {"path": n.path, "class": n["class"], "parent": index.get(n.parent, -1), "scale": n.scale})
+
+
 func _walk_cs_scene(root: Node, node: Node, by_path: Dictionary, by_name: Dictionary, shapes: Array,
 		scene_nodes: Array, fixed_nodes: Array, joint_nodes: Array, export_scenes: Dictionary) -> void:
 	var ident := _ident_of(node, by_path, by_name)
 	var npath := str(root.get_path_to(node))
 	if not ident.is_empty():
 		var cname: String = str(ident.get("name", ""))
-		var prop_names := {}
-		for p in node.get_property_list():
-			if (int(p.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0 or (int(p.usage) & PROPERTY_USAGE_STORAGE) != 0:
-				prop_names[str(p.name)] = true
-		# Walk inheritance chain (root ancestor -> leaf) so scene-authored derived classes get all ancestor components.
-		var chain_idents := []
-		var cur_ident: Dictionary = ident
-		var visited_bases := {}
-		while not cur_ident.is_empty():
-			chain_idents.push_front(cur_ident)
-			var bname: String = str(cur_ident.get("base", ""))
-			if bname == "" or visited_bases.has(bname):
-				break
-			visited_bases[bname] = true
-			if by_name.has(bname):
-				cur_ident = by_name[bname]
-			else:
-				var short_b := bname.get_slice(".", bname.get_slice_count(".") - 1) if "." in bname else bname
-				cur_ident = by_name.get(short_b, {})
-		var chain_comps := []
+		var chain_comps := _chain_components(node, ident, by_name, shapes)
 		var all_reqs := {}
-		var fields := {}
-		for ci in chain_idents:
-			var ci_name: String = str(ci.get("name", ""))
-			var ci_fields := {}
-			for f in ci.get("fields", []):
-				if typeof(f) != TYPE_DICTIONARY:
-					continue
-				var fname: String = str(f.get("name", ""))
-				var kind: String = str(f.get("kind", ""))
-				if fname == "" or not prop_names.has(fname):
-					continue
-				var val = node.get(fname)
-				if kind == "unity":
-					if val is PackedScene and (val as PackedScene).resource_path != "":
-						var spath: String = (val as PackedScene).resource_path
-						export_scenes[fname] = spath
-						export_scenes[ci_name + "." + fname] = spath
-						export_scenes[cname + "." + fname] = spath
-				elif kind == "state":
-					var lit := _purr_literal(val, int(f.get("shape", -1)), shapes)
-					if lit != "":
-						ci_fields[fname] = lit
-						fields[fname] = lit
-			for r in ci.get("requires", []):
+		for comp in chain_comps:
+			for fname: String in comp.scenes:
+				export_scenes[fname] = comp.scenes[fname]
+				export_scenes[comp["class"] + "." + fname] = comp.scenes[fname]
+				export_scenes[cname + "." + fname] = comp.scenes[fname]
+			for fname: String in comp.links:
+				var held = comp.links[fname]
+				comp.links[fname] = held.map(func(v: Node) -> String: return str(root.get_path_to(v))) if held is Array else str(root.get_path_to(held))
+			for r in comp.requires:
 				all_reqs[str(r)] = true
-			chain_comps.append({"class": ci_name, "fields": ci_fields})
 		var is_2d := node is Node2D
 		var body := {}
 		var pos := Vector3.ZERO
@@ -510,7 +619,6 @@ func _walk_cs_scene(root: Node, node: Node, by_path: Dictionary, by_name: Dictio
 			"path": npath,
 			"name": str(node.name),
 			"class": cname,
-			"fields": fields,
 			"chain_comps": chain_comps,
 			"behavior_agent": all_reqs.has("BehaviorTrees.Agent"),
 			"animator": all_reqs.has("Animator.Animated") or not anim_desc.is_empty(),
@@ -543,6 +651,7 @@ func _walk_cs_scene(root: Node, node: Node, by_path: Dictionary, by_name: Dictio
 				"is_2d": false,
 				"position": t3.origin,
 				"rotation": t3.basis.get_rotation_quaternion(),
+				"scale": [t3.basis.get_scale().x, t3.basis.get_scale().y, t3.basis.get_scale().z],
 				"body": body3,
 			})
 	elif node is StaticBody2D:
@@ -624,7 +733,11 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 	for s in resolved_scenes:
 		if not (s.body as Dictionary).is_empty():
 			all_bodies.append(s.body)
+		for under in s.nodes + s.fixed:
+			if not (under.body as Dictionary).is_empty():
+				all_bodies.append(under.body)
 
+	var carried := false   # a body has a simulated node under it
 	if not scene_nodes.is_empty():
 		if phys_mode == "2d":
 			out.append("[Before(Box2D.PhysicsStages.Step)]")
@@ -661,22 +774,23 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		var joint_bodies := {}
 		var body_var_idx := 0
 		for fx in fixed_nodes:
+			if not fx.is_2d:
+				for field in _height_fields(fx, all_bodies):
+					out.append("    " + field)
 			if (fx.is_2d and phys_mode != "2d") or ((not fx.is_2d) and phys_mode != "3d"):
 				continue
 			var comps := _body_components(fx, all_bodies, has_godot_layers)
 			comps.append("GodotFixed { node = %d }" % fx.id)
 			var fpath: String = str(fx.get("path", ""))
-			var extra_2d: PackedStringArray = _shapes_2d_all(fx.body).extra if fx.is_2d else PackedStringArray()
-			if joined_paths.has(fpath) or not extra_2d.is_empty():
+			var beside := _parts_beside(fx, all_bodies)
+			if joined_paths.has(fpath) or not beside.is_empty():
 				body_var_idx += 1
 				var bvar := "jb_%d" % body_var_idx
 				if joined_paths.has(fpath):
 					joint_bodies[fpath] = {"name": bvar, "node": fx}
 				out.append("    var %s = Spawn(%s); // %s" % [bvar, ", ".join(comps), fx.name])
-				if not extra_2d.is_empty():
-					var cf_part := _collision_filter_expr("Box2D", fx.body, all_bodies)
-					for ex_s in extra_2d:
-						out.append("    Spawn(Box2D.Part { of = %s }, %s, %s);" % [bvar, ex_s, cf_part])
+				for part in beside:
+					out.append("    Spawn(%s);" % (part % bvar))
 			else:
 				out.append("    Spawn(%s); // %s" % [", ".join(comps), fx.name])
 		var parent_paths := {}
@@ -684,45 +798,25 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 			var pp: String = str(n.get("parent", ""))
 			if pp != "":
 				parent_paths[pp] = true
+		# The nodes with others in their fields, and those others: each by a variable, as two may hold each other
+		var held_paths := {}
+		for n in scene_nodes:
+			for cc in n.chain_comps:
+				for held in cc.links.values():
+					held_paths[n.path] = true
+					for p in held if held is Array else [held]:
+						held_paths[p] = true
 		var spawned_vars := {}
 		var parent_links := []
 		for n in scene_nodes:
-			var comps := PackedStringArray()
-			var extra_n2d := PackedStringArray()
-			if not (n.body as Dictionary).is_empty():
-				comps.append_array(_body_components(n, all_bodies, has_godot_layers))
-				if n.is_2d:
-					extra_n2d = _shapes_2d_all(n.body).extra
-			else:
-				if n.is_2d:
-					var p2: Vector2 = n.position_2d
-					comps.append("Transform { localPosition = float3(%s, %s, 0.0), localRotation = quaternion.identity, localScale = float3(%s, %s, 1.0) }" % [
-						_fmt_float(p2.x), _fmt_float(p2.y), _fmt_float(n.scale[0]), _fmt_float(n.scale[1])])
-				else:
-					comps.append("Transform { localPosition = %s, localRotation = %s, localScale = float3(%s, %s, %s) }" % [
-						_fmt_v3(n.position), _fmt_q(n.rotation), _fmt_float(n.scale[0]), _fmt_float(n.scale[1]), _fmt_float(n.scale[2])])
-			var chain_list: Array = n.get("chain_comps", [])
-			if not chain_list.is_empty():
-				for cc in chain_list:
-					var cparts := PackedStringArray()
-					var cfields: Dictionary = cc.get("fields", {})
-					for fname in cfields:
-						cparts.append("%s = %s" % [fname, cfields[fname]])
-					var ccls: String = str(cc.get("class", ""))
-					comps.append(ccls if cparts.is_empty() else "%s { %s }" % [ccls, ", ".join(cparts)])
-			else:
-				var fparts := PackedStringArray()
-				for fname in n.fields:
-					fparts.append("%s = %s" % [fname, n.fields[fname]])
-				comps.append(n["class"] if fparts.is_empty() else "%s { %s }" % [n["class"], ", ".join(fparts)])
-			if n.get("behavior_agent", false):
-				comps.append("BehaviorTrees.Agent")
-			if n.get("animator", false):
-				comps.append(PurrBuildAnimator.component_expr(n.get("animator_desc", {})))
-			comps.append("GodotSource { node = %d }" % n.id)
 			var npath_s: String = str(n.get("path", ""))
 			var nparent_s: String = str(n.get("parent", ""))
-			var needs_var := (joined_paths.has(npath_s) and not (n.body as Dictionary).is_empty()) or parent_paths.has(npath_s) or nparent_s != "" or not extra_n2d.is_empty()
+			var carries: bool = parent_paths.has(npath_s) and not (n.body as Dictionary).is_empty()
+			carried = carried or carries
+			var comps := _node_components(n, all_bodies, has_godot_layers, carries)
+			comps.append("GodotSource { node = %d }" % n.id)
+			var beside := _parts_beside(n, all_bodies)
+			var needs_var := (joined_paths.has(npath_s) and not (n.body as Dictionary).is_empty()) or parent_paths.has(npath_s) or nparent_s != "" or not beside.is_empty() or held_paths.has(npath_s)
 			if needs_var:
 				body_var_idx += 1
 				var bvar := "jb_%d" % body_var_idx
@@ -730,10 +824,8 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 					joint_bodies[npath_s] = {"name": bvar, "node": n}
 				spawned_vars[npath_s] = bvar
 				out.append("    var %s = Spawn(%s); // %s" % [bvar, ", ".join(comps), n.name])
-				if not extra_n2d.is_empty():
-					var cf_npart := _collision_filter_expr("Box2D", n.body, all_bodies)
-					for ex_ns in extra_n2d:
-						out.append("    Spawn(Box2D.Part { of = %s }, %s, %s);" % [bvar, ex_ns, cf_npart])
+				for part in beside:
+					out.append("    Spawn(%s);" % (part % bvar))
 				if nparent_s != "":
 					parent_links.append({"child": bvar, "parent": nparent_s})
 			else:
@@ -741,6 +833,12 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		for link in parent_links:
 			if spawned_vars.has(link.parent):
 				out.append("    %s.SetParent(%s);" % [link.child, spawned_vars[link.parent]])
+		# Once all are spawned, the component again with the nodes in its fields
+		for n in scene_nodes:
+			for cc in n.chain_comps:
+				if cc.links.is_empty():
+					continue
+				out.append("    %s.Add(%s);" % [spawned_vars[n.path], _component(cc["class"], _linked_fields(cc, spawned_vars))])
 		if phys_mode == "3d":
 			for j in joint_nodes:
 				_emit_cs_joint_3d(j, joint_bodies, out)
@@ -795,8 +893,10 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 				out.append("        this.Add(%s);" % cf3)
 			if has_godot_layers:
 				out.append("        this.Add(GodotLayers { layer = 0x%x, mask = 0x%x });" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
-			for shape_comp in _shapes_3d(b):
+			for shape_comp in _shapes_3d_all(b, entry.scene.scale).own:
 				out.append("        this.Add(%s);" % shape_comp)
+			for part in _parts_beside(entry.scene, all_bodies):
+				out.append("        Spawn(%s);" % (part % "this"))
 			out.append("    }")
 		out.append("}")
 		out.append("")
@@ -820,8 +920,10 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 					out.append("        this.Add(%s);" % cf3s)
 				if has_godot_layers:
 					out.append("        this.Add(GodotLayers { layer = 0x%x, mask = 0x%x });" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
-				for shape_comp in _shapes_3d(b):
+				for shape_comp in _shapes_3d_all(b, entry.scene.scale).own:
 					out.append("        this.Add(%s);" % shape_comp)
+				for part in _parts_beside(entry.scene, all_bodies):
+					out.append("        Spawn(%s);" % (part % "this"))
 				out.append("    }")
 			out.append("}")
 			out.append("")
@@ -833,19 +935,12 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 			var b: Dictionary = entry.scene.body
 			out.append("    if (gs.scene == %d)" % idx)
 			out.append("    {")
-			var btype: String = "Kinematic" if b.type in ["Character", "Area"] else b.type
-			out.append("        body.type = Box2D.BodyType.%s;" % btype)
-			if b.get("rewind", false):
-				out.append("        body.rewind = true;")
-			if b.type == "Dynamic":
-				if float(b.get("gravity_scale", 1.0)) != 1.0:
-					out.append("        body.gravityScale = %s;" % _fmt_float(b.gravity_scale))
-				if float(b.get("linear_damp", 0.0)) != 0.0:
-					out.append("        body.linearDamping = %s;" % _fmt_float(b.linear_damp))
-				if float(b.get("angular_damp", 0.0)) != 0.0:
-					out.append("        body.angularDamping = %s;" % _fmt_float(b.angular_damp))
-				if b.get("lock_rotation", false):
-					out.append("        body.fixedRotation = true;")
+			for set2 in PurrLower.body_settings_2d(b):
+				# The speed the code that spawned it gave it stays
+				var kept: String = {"velocity": "if (Math.LengthSq(body.velocity) == 0.0) ", "spin": "if (body.spin == 0.0) "}.get(set2[0], "")
+				out.append("        %sbody.%s = %s;" % [kept, set2[0], set2[1]])
+			if b.type == "Character":
+				out.append("        this.Add(%s);" % _character_2d(b))
 			var cf2 := _collision_filter_expr("Box2D", b, all_bodies)
 			if cf2 != "":
 				out.append("        this.Add(%s);" % cf2)
@@ -853,6 +948,8 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 				out.append("        this.Add(GodotLayers { layer = 0x%x, mask = 0x%x });" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
 			for shape_comp in _shapes_2d(b):
 				out.append("        this.Add(%s);" % shape_comp)
+			for part in _parts_beside(entry.scene, all_bodies):
+				out.append("        Spawn(%s);" % (part % "this"))
 			out.append("    }")
 		out.append("}")
 		out.append("")
@@ -878,14 +975,51 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 					out.append("        this.Add(GodotLayers { layer = 0x%x, mask = 0x%x });" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
 				for shape_comp in _shapes_2d(b):
 					out.append("        this.Add(%s);" % shape_comp)
+				for part in _parts_beside(entry.scene, all_bodies):
+					out.append("        Spawn(%s);" % (part % "this"))
 				out.append("    }")
 			out.append("}")
 			out.append("")
 
+	# The nodes under the root of a scene code makes
+	var nested := false
+	for idx in resolved_scenes.size():
+		var lines := _spawn_parts(idx, resolved_scenes[idx], all_bodies, has_godot_layers)
+		if lines.is_empty():
+			continue
+		out.append_array(lines)
+		nested = true
+		carried = carried or resolved_scenes[idx].carried
+	if nested:
+		out.append("component GodotPart { Entity root; int node; } // Which node under the root of a scene code makes an entity is (-1: none shown)")
+		out.append("")
+		out.append("// A scene's root destroyed: what was made under it goes too (a body is placed in the world, under no parent)")
+		out.append("event(Destroyed) GodotCSharp_PartsGo(with GodotScene, query (GodotPart part) parts)")
+		out.append("{")
+		out.append("    foreach (var p in parts)")
+		out.append("    {")
+		out.append("        if (p.part.root == this) p.entity.Destroy();")
+		out.append("    }")
+		out.append("}")
+		out.append("")
+	if carried:
+		out.append("// A body with a simulated node under it: its Transform, which the node's is under, where the step left it")
+		out.append("[After(Box%s.PhysicsStages.Step)]" % phys_mode.to_upper())
+		out.append("system GodotCSharp_FollowBody(Box%s.Body body, mut Transform transform)" % phys_mode.to_upper())
+		out.append("{")
+		if phys_mode == "2d":
+			out.append("    transform.localPosition = float3(body.position.x, body.position.y, 0.0);")
+			out.append("    transform.localRotation = quaternion.AxisAngle(float3(0.0, 0.0, 1.0), body.angle);")
+		else:
+			out.append("    transform.localPosition = body.position;")
+			out.append("    transform.localRotation = body.rotation;")
+		out.append("}")
+		out.append("")
+
 	# Embed local event hooks so Purr delivers lifecycle & [On<T>, Local] events to PurrRunner.
 	var baked_animators := []
 	var anim_scenes := []
-	for n in scene_nodes:
+	for n in _with_nested(scene_nodes, resolved_scenes):
 		var ad: Dictionary = n.get("animator_desc", {})
 		if not ad.is_empty():
 			baked_animators.append(ad)
@@ -979,7 +1113,11 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 	return "\n".join(out) + "\n"
 
 
-static func _emit_cs_joint_3d(j: Dictionary, bodies: Dictionary, out: PackedStringArray) -> void:
+const PART := ", GodotPart { root = this, node = -1 }"
+
+
+# `under`: a joint of a scene code makes (_spawn_parts), as _emit_cs_joint_2d's
+static func _emit_cs_joint_3d(j: Dictionary, bodies: Dictionary, out: PackedStringArray, under := false) -> void:
 	var d: Dictionary = j.get("joint", {})
 	if d.is_empty() or d.get("flat", false):
 		return
@@ -1020,7 +1158,8 @@ static func _emit_cs_joint_3d(j: Dictionary, bodies: Dictionary, out: PackedStri
 		var e: Dictionary = ends[k]
 		if e.is_empty():
 			var wname := "world_%s" % str(j.get("path", "j")).validate_node_name().replace("/", "_")
-			out.append("    var %s = Spawn(Box3D.Body { type = Box3D.BodyType.Static, position = %s }); // %s's world" % [wname, _fmt_v3(at), j.get("path", "")])
+			out.append("    var %s = Spawn(Box3D.Body { type = Box3D.BodyType.Static, position = %s }%s); // %s's world" % [wname,
+				"position + rotation * %s, rotation = rotation" % _fmt_v3(at) if under else _fmt_v3(at), PART if under else "", j.get("path", "")])
 			frames.append("anchor%s = float3(0.0, 0.0, 0.0), rotation%s = %s" % ["AB"[k], "AB"[k], _fmt_q(turn)])
 			names.append(wname)
 		else:
@@ -1035,10 +1174,10 @@ static func _emit_cs_joint_3d(j: Dictionary, bodies: Dictionary, out: PackedStri
 	if float(d.get("break_torque", 0.0)) > 0.0:
 		mparts.append("breakTorque = %s" % _fmt_float(float(d.break_torque)))
 	var measured := (", Box3D.Measured { %s }" % ", ".join(mparts)) if not mparts.is_empty() else ""
-	out.append("    Spawn(%s, %s%s); // %s" % [joint, spec, measured, j.get("path", "")])
+	out.append("    Spawn(%s, %s%s%s); // %s" % [joint, spec, measured, PART if under else "", j.get("path", "")])
 
 
-static func _emit_cs_joint_2d(j: Dictionary, bodies: Dictionary, out: PackedStringArray) -> void:
+static func _emit_cs_joint_2d(j: Dictionary, bodies: Dictionary, out: PackedStringArray, under := false) -> void:
 	var d: Dictionary = j.get("joint", {})
 	if d.is_empty() or not d.get("flat", false):
 		return
@@ -1097,8 +1236,9 @@ static func _emit_cs_joint_2d(j: Dictionary, bodies: Dictionary, out: PackedStri
 		var p: Vector2 = anchors[k]
 		if e.is_empty():
 			var wname := "world_%s" % str(j.get("path", "j")).validate_node_name().replace("/", "_")
-			out.append("    var %s = Spawn(Box2D.Body { type = Box2D.BodyType.Static, position = float2(%s, %s) }); // %s's world" % [
-				wname, _fmt_float(p.x), _fmt_float(p.y), j.get("path", "")])
+			out.append("    var %s = Spawn(Box2D.Body { type = Box2D.BodyType.Static, position = %s }%s); // %s's world" % [wname,
+				_under_root_2d(p) + ", angle = rotation" if under else "float2(%s, %s)" % [_fmt_float(p.x), _fmt_float(p.y)],
+				PART if under else "", j.get("path", "")])
 			frames.append("anchor%s = float2(0.0, 0.0), angle%s = %s" % ["AB"[k], "AB"[k], _fmt_float(turn)])
 			names.append(wname)
 		else:
@@ -1110,33 +1250,22 @@ static func _emit_cs_joint_2d(j: Dictionary, bodies: Dictionary, out: PackedStri
 				"AB"[k], _fmt_float(rel.x), _fmt_float(rel.y), "AB"[k], _fmt_float(wrapf(turn - angle, -PI, PI))])
 	var joint := "Box2D.Joint { a = %s, b = %s, %s, %s%s }" % [names[0], names[1], frames[0], frames[1], ", collideConnected = true" if d.get("collide", false) else ""]
 	var spec := ("Box2D.%s { %s }" % [kind, ", ".join(settings)]) if not settings.is_empty() else ("Box2D." + kind)
-	out.append("    Spawn(%s, %s); // %s" % [joint, spec, j.get("path", "")])
+	out.append("    Spawn(%s, %s%s); // %s" % [joint, spec, PART if under else "", j.get("path", "")])
 
 
+# A SimulatedCharacterBody3D's settings of MoveAndSlide, and the shape it moves by, as a GDScript game's are written
+# (PurrLower._character_3d); its mask is Godot's own, as a C# game's filters are
 static func _character_3d(n: Dictionary) -> String:
-	var c: Dictionary = n.body.get("character", {})
-	var f := PackedStringArray()
-	var vel: Vector3 = c.get("velocity", Vector3.ZERO)
-	if vel != Vector3.ZERO:
-		f.append("velocity = " + _fmt_v3(vel))
-	f.append("up = " + _fmt_v3(c.get("up", Vector3.UP)))
-	f.append("floorMaxAngle = " + _fmt_float(c.get("floor_max_angle", 0.785398)))
-	var shapes: Array = n.body.get("shapes", [])
-	if not shapes.is_empty():
-		var s: Dictionary = shapes[0]
-		match str(s.get("kind", "")):
-			"Box":
-				var sz: Vector3 = s.size
-				f.append("radius = " + _fmt_float(maxf(sz.x, sz.z) * 0.5))
-				f.append("height = " + _fmt_float(sz.y))
-			"Sphere":
-				var r: float = float(s.radius)
-				f.append("radius = " + _fmt_float(r))
-				f.append("height = " + _fmt_float(r * 2.0))
-			"Capsule":
-				f.append("radius = " + _fmt_float(s.radius))
-				f.append("height = " + _fmt_float(s.height))
-	return "GodotCharacter3D { %s }" % ", ".join(f)
+	var mask := int(n.body.get("mask", 1))
+	return PurrLower.new()._character_3d(n).replace("@@meets:%d@@" % mask, "mask = 0x%x" % (mask & 0xFFFFFFFF))
+
+
+# A SimulatedCharacterBody2D's settings of MoveAndSlide, and its first rectangle, circle or capsule, which it moves by,
+# as a GDScript game's are written (PurrLower._character)
+static func _character_2d(b: Dictionary) -> String:
+	var casts: Array = b.get("shapes", []).filter(func(s): return s.kind in ["Box", "Circle", "Capsule"])
+	var text := PurrLower.new()._character({"class": "", "body": {"character": b.character, "shapes": casts.slice(0, 1)}})
+	return text.trim_suffix(" }") + ", mask = 0x%x }" % (int(b.get("mask", 1)) & 0xFFFFFFFF)
 
 
 static func _collision_filter_expr(box: String, b: Dictionary, all_bodies: Array) -> String:
@@ -1156,23 +1285,16 @@ static func _body_components(n: Dictionary, all_bodies: Array = [], has_godot_la
 	var comps := PackedStringArray()
 	var b: Dictionary = n.body
 	if n.is_2d:
-		var btype: String = "Kinematic" if b.type in ["Character", "Area"] else b.type
 		var p2: Vector2 = n.position_2d
-		var bp := PackedStringArray(["type = Box2D.BodyType." + btype, "position = float2(%s, %s)" % [_fmt_float(p2.x), _fmt_float(p2.y)]])
-		if float(n.angle_2d) != 0.0:
-			bp.append("angle = " + _fmt_float(n.angle_2d))
-		if b.type == "Dynamic":
-			if float(b.get("gravity_scale", 1.0)) != 1.0:
-				bp.append("gravityScale = " + _fmt_float(b.gravity_scale))
-			if float(b.get("linear_damp", 0.0)) != 0.0:
-				bp.append("linearDamping = " + _fmt_float(b.linear_damp))
-			if float(b.get("angular_damp", 0.0)) != 0.0:
-				bp.append("angularDamping = " + _fmt_float(b.angular_damp))
-			if b.get("lock_rotation", false):
-				bp.append("fixedRotation = true")
-		if b.get("rewind", false):
-			bp.append("rewind = true")
+		var settings := PurrLower.body_settings_2d(b)
+		var bp := PackedStringArray(["type = " + settings[0][1], "position = " + str(n.get("place", "float2(%s, %s)" % [_fmt_float(p2.x), _fmt_float(p2.y)]))])
+		if float(n.angle_2d) != 0.0 or n.has("turn"):
+			bp.append("angle = " + str(n.get("turn", _fmt_float(n.angle_2d))))
+		for s in settings.slice(1):
+			bp.append("%s = %s" % s)
 		comps.append("Box2D.Body { %s }" % ", ".join(bp))
+		if b.type == "Character":
+			comps.append(_character_2d(b))
 		comps.append(_collision_filter_expr("Box2D", b, all_bodies))
 		if has_godot_layers:
 			comps.append("GodotLayers { layer = 0x%x, mask = 0x%x }" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
@@ -1181,7 +1303,8 @@ static func _body_components(n: Dictionary, all_bodies: Array = [], has_godot_la
 		return comps
 
 	var btype3: String = "Kinematic" if b.type in ["Character", "Area"] else b.type
-	var bp3 := PackedStringArray(["type = Box3D.BodyType." + btype3, "position = " + _fmt_v3(n.position), "rotation = " + _fmt_q(n.rotation)])
+	var bp3 := PackedStringArray(["type = Box3D.BodyType." + btype3, "position = " + str(n.get("place", _fmt_v3(n.position))),
+		"rotation = " + str(n.get("turn", _fmt_q(n.rotation)))])
 	if b.get("rewind", false):
 		bp3.append("rewind = true")
 	if btype3 == "Dynamic":
@@ -1204,116 +1327,222 @@ static func _body_components(n: Dictionary, all_bodies: Array = [], has_godot_la
 	comps.append(_collision_filter_expr("Box3D", b, all_bodies))
 	if has_godot_layers:
 		comps.append("GodotLayers { layer = 0x%x, mask = 0x%x }" % [int(b.get("layer", 1)) & 0xFFFFFFFF, int(b.get("mask", 1)) & 0xFFFFFFFF])
-	for s3 in _shapes_3d(b):
-		comps.append(s3)
+	comps.append_array(_shapes_3d_all(b, n.get("scale", [1.0, 1.0, 1.0])).own)
 	return comps
 
 
-static func _shapes_3d(b: Dictionary) -> PackedStringArray:
+# A simulated node's components but its GodotSource or GodotPart, where it's put: its body or its Transform (both for a
+# body with simulated nodes under it, `carries`: GodotCSharp_FollowBody), its classes', its tree's and its animator's
+static func _node_components(n: Dictionary, all_bodies: Array, has_godot_layers: bool, carries: bool) -> PackedStringArray:
+	var comps := PackedStringArray()
+	var has_body := not (n.body as Dictionary).is_empty()
+	if has_body:
+		comps.append_array(_body_components(n, all_bodies, has_godot_layers))
+	if not has_body or carries:
+		comps.append(_transform(n))
+	for cc in n.chain_comps:
+		comps.append(cc["class"] if cc.fields.is_empty() else _component(cc["class"], cc.fields))
+	if n.get("behavior_agent", false):
+		comps.append("BehaviorTrees.Agent")
+	if n.get("animator", false):
+		comps.append(PurrBuildAnimator.component_expr(n.get("animator_desc", {})))
+	return comps
+
+
+static func _transform(n: Dictionary) -> String:
+	var s: Array = n.scale
+	if n.is_2d:
+		var at: Array = ["(%s).x" % n.place, "(%s).y" % n.place] if n.has("place") else [_fmt_float(n.position_2d.x), _fmt_float(n.position_2d.y)]
+		var turn := "quaternion.AxisAngle(float3(0.0, 0.0, 1.0), %s)" % n.turn if n.has("turn") else _fmt_q(Quaternion(Vector3.BACK, float(n.angle_2d)))
+		return "Transform { localPosition = float3(%s, %s, 0.0), localRotation = %s, localScale = float3(%s, %s, 1.0) }" % [
+			at[0], at[1], turn, _fmt_float(s[0]), _fmt_float(s[1])]
+	return "Transform { localPosition = %s, localRotation = %s, localScale = float3(%s, %s, %s) }" % [
+		n.get("place", _fmt_v3(n.position)), n.get("turn", _fmt_q(n.rotation)), _fmt_float(s[0]), _fmt_float(s[1]), _fmt_float(s[2])]
+
+
+# A component's fields with the nodes dragged into some of them, each by the variable it's spawned in
+static func _linked_fields(cc: Dictionary, names: Dictionary) -> Dictionary:
+	var given: Dictionary = cc.fields.duplicate()
+	for field in cc.links:
+		var held = cc.links[field]
+		given[field] = "[%s]" % ", ".join(held.map(func(p: String) -> String: return names[p])) if held is Array else names[held]
+	return given
+
+
+static func _with_nested(scene_nodes: Array, resolved_scenes: Array) -> Array:
+	var all := scene_nodes.duplicate()
+	for s in resolved_scenes:
+		all.append_array(s.nodes)
+	return all
+
+
+# The nodes under the root of the scene code makes as number `idx`, spawned as its root is: each where the root was put
+# (its `position` and `rotation`), with its owner, and under it (a body in the world: GodotCSharp_PartsGo), then the
+# nodes in fields, and the joints. [] for a scene that has none. As PurrLower._nest does for a GDScript game.
+static func _spawn_parts(idx: int, s: Dictionary, all_bodies: Array, has_godot_layers: bool) -> PackedStringArray:
+	var linked: Array = s.root.get("chain_comps", []).filter(func(cc: Dictionary) -> bool: return not cc.links.is_empty())
+	if s.nodes.is_empty() and s.fixed.is_empty() and s.joints.is_empty() and linked.is_empty():
+		return PackedStringArray()
+	var flat: bool = s.is_2d
+	var box := "Box2D" if flat else "Box3D"
+	var body: bool = not (s.body as Dictionary).is_empty()
+	var by_body: bool = body and s.body.type != "Static"   # (a static one is made with a Transform: AttachStaticSceneBodies)
+	var names := {".": "this"}
+	var bodies := {}
+	if body:
+		bodies["."] = {"name": "this", "node": {"position": Vector3.ZERO, "rotation": Quaternion.IDENTITY, "position_2d": Vector2.ZERO, "angle_2d": 0.0, "body": s.body}}
+	var above := {}
+	for n in s.nodes:
+		above[n.parent] = true
+	s["carried"] = by_body and above.has(".")
 	var out := PackedStringArray()
-	var seen_kind := {}
-	var is_sensor := str(b.get("type", "")) == "Area"
-	for s in b.get("shapes", []):
-		if typeof(s) != TYPE_DICTIONARY:
-			continue
-		var kind: String = str(s.get("kind", ""))
-		if kind == "" or kind == "Unsupported" or seen_kind.has(kind):
-			continue
-		var parts := PackedStringArray()
-		if kind == "Box":
-			var sz: Vector3 = s.size * (s.get("scale", Vector3.ONE) as Vector3).abs()
-			parts.append("size = " + _fmt_v3(sz))
-		elif kind == "Sphere":
-			var sc: Vector3 = (s.get("scale", Vector3.ONE) as Vector3).abs()
-			parts.append("radius = " + _fmt_float(float(s.radius) * maxf(sc.x, maxf(sc.y, sc.z))))
-		elif kind == "Capsule":
-			var sc: Vector3 = (s.get("scale", Vector3.ONE) as Vector3).abs()
-			parts.append("radius = " + _fmt_float(float(s.radius) * maxf(sc.x, sc.z)))
-			parts.append("height = " + _fmt_float(float(s.height) * sc.y))
+	if s.carried:
+		out.append("    this.Add(Transform { localPosition = %s, localRotation = %s, localScale = %s });" % [
+			"float3(position.x, position.y, 0.0)" if flat else "position",
+			"quaternion.AxisAngle(float3(0.0, 0.0, 1.0), rotation)" if flat else "rotation",
+			"float3(%s, %s, %s)" % [_fmt_float(s.scale[0]), _fmt_float(s.scale[1]), "1.0" if flat else _fmt_float(s.scale[2])]])
+	var all: Array = s.fixed + s.nodes
+	for k in all.size():
+		var n := _under_root(all[k])
+		var shown := k - int(s.fixed.size())   # its number in godot.json's parts; scenery isn't shown by the match
+		var has_body := not (n.body as Dictionary).is_empty()
+		var carries: bool = has_body and above.has(n.path)
+		s.carried = s.carried or carries
+		var comps := _body_components(n, all_bodies, has_godot_layers) if shown < 0 else _node_components(n, all_bodies, has_godot_layers, carries)
+		comps.append("GodotPart { root = this, node = %d }" % maxi(shown, -1))
+		var name := "part_%d" % k
+		names[n.path] = name
+		if has_body:
+			bodies[n.path] = {"name": name, "node": n}
+		out.append("    var %s = Spawn(%s); // %s" % [name, ", ".join(comps), n.path])
+		for part in _parts_beside(n, all_bodies):
+			out.append("    Spawn(%s, GodotPart { root = this, node = -1 });" % (part % name))
+		if shown >= 0:
+			out.append("    if (owned) %s.Add(Owner { player = owner.player });" % name)
+	for n in s.nodes:
+		if (n.body as Dictionary).is_empty():
+			out.append("    %s.SetParent(%s);" % [names[n.path], names.get(n.parent, "this")])
+		for cc in n.chain_comps:
+			if not cc.links.is_empty():
+				out.append("    %s.Add(%s);" % [names[n.path], _component(cc["class"], _linked_fields(cc, names))])
+	# The root's own fields, but those the code that made it set
+	var params := ""
+	for k in linked.size():
+		params += ", mut %s held_%d" % [linked[k]["class"], k]
+		var given := _linked_fields({"fields": {}, "links": linked[k].links}, names)
+		for field in given:
+			var unset := "held_%d.%s.count == 0" % [k, field] if linked[k].links[field] is Array else "held_%d.%s == default" % [k, field]
+			out.append("    if (%s) held_%d.%s = %s;" % [unset, k, field, given[field]])
+	for j in s.joints:
+		if flat:
+			_emit_cs_joint_2d(j, bodies, out, true)
 		else:
-			continue
-		var off: Vector3 = s.get("offset", Vector3.ZERO)
-		if off != Vector3.ZERO:
-			parts.append("offset = " + _fmt_v3(off))
-		var q: Quaternion = s.get("rotation", Quaternion.IDENTITY)
-		if not q.is_equal_approx(Quaternion.IDENTITY):
-			parts.append("rotation = " + _fmt_q(q))
-		if is_sensor:
-			parts.append("sensor = true")
-		if s.has("friction"):
-			parts.append("friction = " + _fmt_float(s.friction))
-		if s.has("bounce"):
-			parts.append("bounce = " + _fmt_float(s.bounce))
-		seen_kind[kind] = true
-		out.append("Box3D.%s { %s }" % [kind, ", ".join(parts)])
-	return out
+			_emit_cs_joint_3d(j, bodies, out, true)
+	var place := PackedStringArray()
+	if flat:
+		place.append("    var position = %s;" % ("body.position" if by_body else "float2(transform.localPosition.x, transform.localPosition.y)"))
+		place.append("    var rotation = %s;" % ("body.angle" if by_body else "2.0 * Math.Atan2(transform.localRotation.value.z, transform.localRotation.value.w)"))
+		place.append("    var across = float2(Math.Cos(rotation), Math.Sin(rotation));")
+		place.append("    var down = float2(-across.y, across.x);")
+	else:
+		place.append("    var position = %s;" % ("body.position" if by_body else "transform.localPosition"))
+		place.append("    var rotation = %s;" % ("body.rotation" if by_body else "transform.localRotation"))
+	if not s.nodes.is_empty():
+		place.append("    var owned = world.TryGet<Owner>(this, out var owner);")
+	var head := PackedStringArray(["// What's under the root of %s, made with it" % s.path,
+		"event(EarlySpawned) GodotCSharp_SpawnScene%d(GodotScene gs, %s%s, World world)" % [idx,
+			"%s.Body body" % box if by_body else "Transform transform", params],
+		"{", "    if (gs.scene != %d) return;" % idx])
+	return head + place + out + PackedStringArray(["}", ""])
+
+
+# A node under a scene's root, with the text of where it goes as its root is put: GodotCSharp_SpawnScene<n>'s `position`
+# and `rotation`, and in 2D the root's axes
+static func _under_root(n: Dictionary) -> Dictionary:
+	var put := n.duplicate()
+	if n.is_2d:
+		put["place"] = _under_root_2d(n.position_2d)
+		put["turn"] = "rotation + " + _fmt_float(n.angle_2d)
+	else:
+		put["place"] = "position + rotation * " + _fmt_v3(n.position)
+		put["turn"] = "rotation * " + _fmt_q(n.rotation)
+	return put
+
+
+static func _under_root_2d(at: Vector2) -> String:
+	return "position + across * %s + down * %s" % [_fmt_float(at.x), _fmt_float(at.y)]
 
 
 static func _shapes_2d(b: Dictionary) -> PackedStringArray:
 	return _shapes_2d_all(b).own
 
 
+# The shapes beside a body's own, each the components of the part it is, with %s for the body
+static func _parts_beside(n: Dictionary, all_bodies: Array) -> Array:
+	var b: Dictionary = n.body
+	if b.is_empty():
+		return []
+	var box := "Box2D" if n.is_2d else "Box3D"
+	var extra: PackedStringArray = _shapes_2d_all(b).extra if n.is_2d else _shapes_3d_all(b, n.get("scale", [1.0, 1.0, 1.0])).extra
+	return Array(extra).map(func(shape: String) -> String:
+		return "%s.Part { of = %%s }, %s, %s" % [box, shape.replace("%", "%%"), _collision_filter_expr(box, b, all_bodies)])
+
+
+# What the match can't hold of these nodes' bodies, as a GDScript game's are said (PurrLower._shapes_held). `scene` is
+# the one code makes they are in, "" for the main scene
+static func shape_problems(nodes: Array, scene: String) -> Array[Dictionary]:
+	var lower := PurrLower.new()
+	for n in nodes:
+		var asked: Dictionary = n.duplicate()
+		asked["flat"] = n.is_2d
+		lower._shapes_held(asked, scene)
+	for e in lower.errors:
+		e.merge({"severity": "error", "notes": []})
+	return lower.errors
+
+
+# A 3D body's shapes, scaled as its node is, as a GDScript game's are written (PurrLower._shapes): `own` the body's
+# components, one of each kind, `extra` each part's beside it
+static func _shapes_3d_all(b: Dictionary, scale: Array) -> Dictionary:
+	return _own_and_extra(PurrLower.new()._shapes({"body": b, "scale": Vector3(scale[0], scale[1], scale[2])}))
+
+
+# A body's height maps, each a static body of its own (PurrLower._height_fields)
+static func _height_fields(n: Dictionary, all_bodies: Array) -> PackedStringArray:
+	if not (n.body as Dictionary).get("shapes", []).any(func(s: Dictionary) -> bool: return s.kind == "HeightField"):
+		return PackedStringArray()
+	var lower := PurrLower.new()
+	var s: Array = n.get("scale", [1.0, 1.0, 1.0])
+	lower._height_fields({"body": n.body, "path": n.path, "position": n.position, "rotation": n.rotation, "scale": Vector3(s[0], s[1], s[2])})
+	var out := PackedStringArray()
+	for line in lower._out:
+		out.append(line.strip_edges().replace(lower._filter_mark(n.body), _collision_filter_expr("Box3D", n.body, all_bodies)))
+	return out
+
+
+# A 2D body's shapes as a GDScript game's are written (PurrLower._shapes_2d)
 static func _shapes_2d_all(b: Dictionary) -> Dictionary:
-	var own := PackedStringArray()
+	return _own_and_extra(PurrLower.new()._shapes_2d({"body": b}))
+
+
+static func _own_and_extra(groups: Array) -> Dictionary:
+	var own := PackedStringArray(groups[0] if not groups.is_empty() else [])
 	var extra := PackedStringArray()
-	var seen_kind := {}
-	var is_sensor := str(b.get("type", "")) == "Area"
-	for s in b.get("shapes", []):
-		if typeof(s) != TYPE_DICTIONARY:
-			continue
-		var kind: String = str(s.get("kind", ""))
-		if kind == "" or kind == "Unsupported":
-			continue
-		var parts := PackedStringArray()
-		if kind == "Box":
-			var sz: Vector2 = s.size
-			parts.append("size = float2(%s, %s)" % [_fmt_float(sz.x), _fmt_float(sz.y)])
-		elif kind == "Circle":
-			parts.append("radius = " + _fmt_float(s.radius))
-		elif kind == "Capsule":
-			if s.has("a") and s.has("b"):
-				var va: Vector2 = s.a
-				var vb: Vector2 = s.b
-				parts.append("a = float2(%s, %s)" % [_fmt_float(va.x), _fmt_float(va.y)])
-				parts.append("b = float2(%s, %s)" % [_fmt_float(vb.x), _fmt_float(vb.y)])
-				parts.append("radius = " + _fmt_float(s.radius))
-			else:
-				parts.append("radius = " + _fmt_float(s.radius))
-				parts.append("height = " + _fmt_float(s.height))
-		elif kind == "Polygon":
-			var pts := PackedStringArray()
-			for p in s.get("points", []):
-				var vp: Vector2 = p
-				pts.append("float2(%s, %s)" % [_fmt_float(vp.x), _fmt_float(vp.y)])
-			if pts.is_empty():
-				continue
-			parts.append("points = [%s]" % ", ".join(pts))
-		elif kind == "Segment":
-			var sa: Vector2 = s.a
-			var sb: Vector2 = s.b
-			parts.append("a = float2(%s, %s)" % [_fmt_float(sa.x), _fmt_float(sa.y)])
-			parts.append("b = float2(%s, %s)" % [_fmt_float(sb.x), _fmt_float(sb.y)])
-		else:
-			continue
-		var off: Vector2 = s.get("offset", Vector2.ZERO)
-		if off != Vector2.ZERO and kind in ["Box", "Circle"]:
-			parts.append("offset = float2(%s, %s)" % [_fmt_float(off.x), _fmt_float(off.y)])
-		if s.has("friction"):
-			parts.append("friction = " + _fmt_float(s.friction))
-		if float(s.get("bounce", 0.0)) != 0.0:
-			parts.append("bounce = " + _fmt_float(s.bounce))
-		if is_sensor:
-			parts.append("sensor = true")
-		var comp_str := "Box2D.%s { %s }" % [kind, ", ".join(parts)]
-		if seen_kind.has(kind):
-			extra.append(comp_str)
-		else:
-			seen_kind[kind] = true
-			own.append(comp_str)
+	for part in groups.slice(1):
+		# Its filter is the caller's (_collision_filter_expr), not GDScript's mark
+		extra.append(", ".join(part.filter(func(c): return not c.begins_with("@@filter"))))
 	return {"own": own, "extra": extra}
 
 
 static func _purr_literal(val, shape: int, shapes: Array = []) -> String:
+	if typeof(val) >= TYPE_ARRAY: # ...and each packed array
+		var of: Dictionary = shapes[shape] if shape >= 0 and shape < shapes.size() else {}
+		if val.is_empty() or str(of.get("form", "")) != "list" and int(of.get("length", -1)) != val.size():
+			return ""
+		var each := PackedStringArray()
+		for v in val:
+			each.append(_purr_literal(v, int(of.get("element", -1)), shapes))
+		return "" if each.has("") else "[%s]" % ", ".join(each)
 	match typeof(val):
 		TYPE_INT:
 			if shape >= 0 and shape < shapes.size():

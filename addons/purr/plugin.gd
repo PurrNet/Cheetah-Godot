@@ -5,10 +5,11 @@
 extends EditorPlugin
 
 const AUTOLOAD := "Purr"
-const SETTING := "purr/purr_path"
-const CS_SETTING := "purr/purr_cs_path"
+const SETTING := "cheetah/purr_path"
+const CS_SETTING := "cheetah/purr_cs_path"
 
 var _dock: PurrDock
+var _schedule: PurrScheduleWindow
 var _checking := false
 var _edits: RefCounted   # the host's edits in every editor of its match (notes/shared-play.md)
 
@@ -55,11 +56,14 @@ func _enter_tree() -> void:
 	if not ProjectSettings.has_setting("autoload/" + AUTOLOAD):
 		add_autoload_singleton(AUTOLOAD, "res://addons/purr/runtime/purr_runner.gd")
 	_dock = PurrDock.new()
-	_dock.name = "Purr"
-	add_control_to_bottom_panel(_dock, "Purr")
-	add_tool_menu_item("Purr: Build", _build_now)
-	add_tool_menu_item("Purr: Check", _check_now)
-	add_tool_menu_item("Purr: Build Dedicated Server...", _build_server)
+	_dock.name = "Cheetah"
+	add_control_to_bottom_panel(_dock, "Cheetah")
+	add_tool_menu_item("Cheetah: Build", _build_now)
+	add_tool_menu_item("Cheetah: Check", _check_now)
+	add_tool_menu_item("Cheetah: Build Dedicated Server...", _build_server)
+	_schedule = PurrScheduleWindow.new()
+	EditorInterface.get_base_control().add_child(_schedule)
+	add_tool_menu_item("Cheetah: Schedule...", _schedule.open)
 	resource_saved.connect(_saved)
 	_actions = _input_map()
 	ProjectSettings.settings_changed.connect(_settings_changed)
@@ -69,9 +73,7 @@ func _enter_tree() -> void:
 	_debugger = PurrDebugger.new()
 	_edits = preload("res://addons/purr/build/purr_edits.gd").new(_debugger, _dock.show_note)
 	_debugger.edits = _edits
-	add_debugger_plugin(_debugger)   # the debugger's Purr tab: where the match's time goes
-	# A released addon's own purr, fetched the first time it's needed on this machine, without asking
-	PurrToolchain.the().begin()
+	add_debugger_plugin(_debugger)   # the debugger's Cheetah tab: where the match's time goes
 	var libraries := PurrBuild.new()
 	if not libraries.import_libraries():
 		_present_result(libraries, false, false)
@@ -94,6 +96,13 @@ var _bg_full := false
 var _bg_queued := false
 var _bg_queued_full := false
 var _libraries: PurrBuild.Shared.Watch
+# A project opened for the first time has its scripts compiled again once Godot has found them all, the addon's too.
+# One of them running on another thread then crashes the editor, so nothing is started on one before that is over.
+const SETTLED_MS := 1000
+const SETTLED_FRAMES := 10
+var _settled := false
+var _quiet_since := -1
+var _quiet_frames := 0
 var _check_libraries_at := 0
 var _scan_task := -1
 var _scanning: PurrBuild.Shared.Watch
@@ -102,6 +111,8 @@ var _scanning: PurrBuild.Shared.Watch
 # The addon's own purr on its way, and any background save/hot-reload build: polled without blocking the editor thread
 func _process(_delta: float) -> void:
 	_edits.poll()
+	if not _settled and not _settle():
+		return
 	if _bg_thread != null and not _bg_thread.is_alive():
 		var result: Variant = _bg_thread.wait_to_finish()
 		_bg_thread = null
@@ -144,6 +155,23 @@ func _process(_delta: float) -> void:
 				_run(false)
 
 
+# Whether Godot is done with the project's first scan, for a moment by now. Then a released addon's own purr is fetched,
+# the first time it's needed on this machine, without asking.
+func _settle() -> bool:
+	if EditorInterface.get_resource_filesystem().is_scanning():
+		_quiet_since = -1
+		return false
+	if _quiet_since < 0:
+		_quiet_since = Time.get_ticks_msec()
+		_quiet_frames = 0
+	_quiet_frames += 1
+	if _quiet_frames < SETTLED_FRAMES or Time.get_ticks_msec() - _quiet_since < SETTLED_MS:
+		return false
+	_settled = true
+	PurrToolchain.the().begin()
+	return true
+
+
 func _exit_tree() -> void:
 	if _scan_task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_scan_task)
@@ -161,9 +189,13 @@ func _exit_tree() -> void:
 		remove_debugger_plugin(_debugger)
 		_debugger.edits = null
 		_debugger = null
-	remove_tool_menu_item("Purr: Build")
-	remove_tool_menu_item("Purr: Check")
-	remove_tool_menu_item("Purr: Build Dedicated Server...")
+	remove_tool_menu_item("Cheetah: Build")
+	remove_tool_menu_item("Cheetah: Check")
+	remove_tool_menu_item("Cheetah: Build Dedicated Server...")
+	remove_tool_menu_item("Cheetah: Schedule...")
+	if _schedule:
+		_schedule.queue_free()
+		_schedule = null
 	if _dock:
 		remove_control_from_bottom_panel(_dock)
 		_dock.queue_free()
@@ -185,7 +217,7 @@ func _build() -> bool:
 	return ok
 
 
-# Project > Tools > Purr: Build, pressed: its answer is a line (a Play's build says nothing when it works)
+# Project > Tools > Cheetah: Build, pressed: its answer is a line (a Play's build says nothing when it works)
 func _build_now() -> void:
 	if _run(true):
 		print("Purr: built the game")
@@ -301,7 +333,7 @@ func _work(phase: SavePhase, job: Callable) -> void:
 	_bg_thread = Thread.new()
 	if _bg_thread.start(job) != OK:
 		_bg_thread = null
-		_bg_build._general("Purr: couldn't start a build. Try Purr: Check again.")
+		_bg_build._general("Purr: couldn't start a build. Try Cheetah: Check again.")
 		_done(false)
 
 

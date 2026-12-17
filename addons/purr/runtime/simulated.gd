@@ -104,7 +104,20 @@ static func _register_changed(field_name: String, fn: Callable, want_verified: b
 ## Runs a function in the match when a signal is emitted. Call it at the top of `_ready()`.
 ## Static systems select a node's signal with `func(p: Probe): return p.poked`.
 static func on(_sig: Variant, _fn: Callable) -> _Order:
+	if not _looked:
+		_look()
 	return _order
+
+
+static var _looked := false
+
+
+# Said once, by the first simulated script of a game whose plugin is off: nothing would run its code
+static func _look() -> void:
+	_looked = true
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree != null and not Engine.is_editor_hint() and not tree.root.has_node(^"Purr"):
+		push_error("Purr: this game's simulated scripts don't run, as the plugin is off. Turn on PurrNet Cheetah in Project > Project Settings > Plugins.")
 
 
 ## Runs a function on this machine when a match signal is emitted, as predicted.
@@ -155,7 +168,7 @@ static func send_command(fn: Callable, values: Array = []) -> bool:
 	var tree := Engine.get_main_loop() as SceneTree
 	var runner := tree.root.get_node_or_null("Purr") if tree else null
 	if runner == null:
-		push_error("Purr: Simulated.send_command needs the Purr autoload. Turn the Purr plugin on in Project Settings > Plugins.")
+		push_error("Purr: Simulated.send_command needs the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.")
 		return false
 	return runner.command(fn.get_object() as Node, fn.get_method(), values)
 
@@ -234,14 +247,14 @@ static func _is_a(script: Script, type: Script) -> bool:
 
 
 ## The 3D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
-## `var space := Simulated.rewind_3d()`. Returns null when `purr/max_rewind` is 0 or that time isn't kept.
+## `var space := Simulated.rewind_3d()`. Returns null when `cheetah/max_rewind` is 0 or that time isn't kept.
 static func rewind_3d() -> PhysicsDirectSpaceState3D:
 	push_error("Purr: Simulated.rewind_3d only works in simulated code.")
 	return null
 
 
 ## The 2D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
-## `var space := Simulated.rewind_2d()`. Returns null when `purr/max_rewind` is 0 or that time isn't kept.
+## `var space := Simulated.rewind_2d()`. Returns null when `cheetah/max_rewind` is 0 or that time isn't kept.
 static func rewind_2d() -> PhysicsDirectSpaceState2D:
 	push_error("Purr: Simulated.rewind_2d only works in simulated code.")
 	return null

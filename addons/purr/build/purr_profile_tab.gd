@@ -1,4 +1,4 @@
-## The debugger's Purr tab: where the match's time goes while the game plays, each system of a tick and each view of a
+## The debugger's Cheetah tab: where the match's time goes while the game plays, each system of a tick and each view of a
 ## frame, slowest first, at the script line it came from. Record turns the game's profiler on (purr_profile.gd); the
 ## numbers come four times a second and are shown over the last second, the last five, or since Clear.
 ## notes/godot/profiler.md.
@@ -6,7 +6,7 @@
 class_name PurrProfileTab
 extends VBoxContainer
 
-const RECORD_SETTING := "purr/profiler/record"
+const RECORD_SETTING := "cheetah/profiler/record"
 const SPANS := [1.0, 5.0, 0.0]   # seconds; 0: since Clear
 
 var session: EditorDebuggerSession

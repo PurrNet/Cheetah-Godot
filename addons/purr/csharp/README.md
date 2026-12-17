@@ -1,4 +1,4 @@
-# PurrNet Simulation for Godot 4 .NET (C#)
+# PurrNet Cheetah for Godot 4 .NET (C#)
 
 Write deterministic, server-authoritative, predicted, and rollback-capable multiplayer games in Godot 4 .NET (C#) using the shared `addons/purr` GDExtension and `PurrRunner` autoload.
 
@@ -11,7 +11,7 @@ Write deterministic, server-authoritative, predicted, and rollback-capable multi
 
 ## `.csproj` setup
 
-Import `PurrNet.Simulation.Godot.props` in your Godot `.csproj`:
+Import `PurrNet.Cheetah.Godot.props` in your Godot `.csproj`:
 
 ```xml
 <Project Sdk="Godot.NET.Sdk/4.7.2">
@@ -20,8 +20,10 @@ Import `PurrNet.Simulation.Godot.props` in your Godot `.csproj`:
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <GodotSharpVersion>4.7.2</GodotSharpVersion>
   </PropertyGroup>
-  <Import Project="addons/purr/csharp/PurrNet.Simulation.Godot.props" />
+  <Import Project="addons/purr/csharp/PurrNet.Cheetah.Godot.props" />
 </Project>
 ```
 
-The `.props` file enables generic attributes (`LangVersion=preview`), excludes `addons/purr/csharp/Api/**/*.cs` from double-compilation, references `PurrNet.Simulation.Godot.Api.csproj`, and attaches the Roslyn analyzer (`PurrNet.Simulation.CSharp.Analyzer.dll`).
+Use .NET SDK 8.0.400 or newer. A `[Command]` you call from ordinary code must be `public` or `internal`, as must its class, or the build fails with `PGC0008`.
+
+The `.props` file enables generic attributes (`LangVersion=preview`), excludes `addons/purr/csharp/Api/**/*.cs` from double-compilation, references `PurrNet.Cheetah.Godot.Api.csproj`, and attaches the Roslyn analyzer (`PurrNet.Cheetah.CSharp.Analyzer.dll`).

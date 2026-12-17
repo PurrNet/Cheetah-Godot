@@ -7,7 +7,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 
-namespace PurrNet.Simulation
+namespace PurrNet.Cheetah
 {
     public partial class PurrCSharpAuthenticator : RefCounted
     {

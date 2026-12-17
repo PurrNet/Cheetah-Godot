@@ -30,7 +30,7 @@ var _waiting := false   # for the browser's sign-in, to link after it
 static var _shared: PurrNetProjectLink
 
 
-## The editor's one link, which every place that shows it (the Purr panel, a PurrRunner's inspector) shares, so a
+## The editor's one link, which every place that shows it (the Cheetah panel, a PurrRunner's inspector) shares, so a
 ## link made in one is seen in the others
 static func shared() -> PurrNetProjectLink:
 	if not is_instance_valid(_shared):
