@@ -8,7 +8,9 @@ class_name Chunks
 extends Object
 
 
-class Chunk:
+const Chunk = _Chunk
+# (the class itself is _Chunk: Godot refuses an inner class named like a game's own class_name)
+class _Chunk:
 	extends RefCounted
 	var at: Vector3i = Vector3i.ZERO
 	var dimension: int = 0
@@ -21,20 +23,23 @@ class Chunk:
 class _Hub:
 	extends RefCounted
 	@warning_ignore("unused_signal")
-	signal loading(chunk: Chunk)
+	signal loading(chunk: _Chunk)
 	@warning_ignore("unused_signal")
-	signal unloading(chunk: Chunk)
+	signal unloading(chunk: _Chunk)
 
 
-static var _hub: _Hub
 static var size: float = 16.0
 static var linger: int = 60
 
 
+# Kept by the main loop, not a static var, which would leak it and this script at exit
 static func _get_hub() -> _Hub:
-	if _hub == null:
-		_hub = _Hub.new()
-	return _hub
+	var loop := Engine.get_main_loop()
+	var made: _Hub = loop.get_meta(&"_purr_chunks_hub") if loop.has_meta(&"_purr_chunks_hub") else null
+	if made == null:
+		made = _Hub.new()
+		loop.set_meta(&"_purr_chunks_hub", made)
+	return made
 
 
 static var loading: Signal:
@@ -58,5 +63,5 @@ static func remove_viewer(_target: Node) -> void:
 	push_error("Purr: Chunks.remove_viewer only works in simulated code.")
 
 
-static func attach(_target: Node, _chunk: Chunk) -> void:
+static func attach(_target: Node, _chunk: _Chunk) -> void:
 	push_error("Purr: Chunks.attach only works in simulated code.")

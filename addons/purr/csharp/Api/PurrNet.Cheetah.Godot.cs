@@ -47,6 +47,14 @@ namespace PurrNet.Cheetah
 
     [AttributeUsage(AttributeTargets.Method)] public sealed class SimulateAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class ViewAttribute : Attribute { }
+    /// <summary>
+    /// Makes a call of this method from simulated code a view: <c>PlayHit(amount);</c> means <c>View(() =>
+    /// PlayHit(amount));</c>. The arguments are worked out at the call, and the method runs once on each machine after
+    /// the tick, as plain C# that can use Godot's nodes but can't change the match. Add <c>[Verified]</c> to wait until
+    /// the server confirms the tick. Called on another simulated node it runs on that node; a static one runs once on
+    /// each machine. From a <c>[View]</c>, an <c>[On&lt;T&gt;, Local]</c> method or plain C#, it is an ordinary call.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)] public sealed class ViewCallAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class NativeAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class CommandAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Parameter)] public sealed class SenderAttribute : Attribute { }
@@ -323,6 +331,12 @@ namespace PurrNet.Cheetah
         public static float FixedDeltaTime => PurrGodotBridge.FixedDeltaTime();
         /// <summary>Seconds since the match started, scaled by <see cref="TimeScale"/>.</summary>
         public static float Time => PurrGodotBridge.Time();
+        /// <summary>
+        /// The match's time in seconds since it last changed scene (<c>ChangeSceneToFile</c>, <c>ChangeSceneToPacked</c>,
+        /// <c>ReloadCurrentScene</c> in simulated code), and since it started before the first change. Unity's
+        /// <c>Time.timeSinceLevelLoad</c>, in the match's time.
+        /// </summary>
+        public static float TimeSinceLevelLoad => PurrGodotBridge.TimeSinceLevelLoad();
         /// <summary>The match's time at the last fixed step in seconds.</summary>
         public static float FixedTime => PurrGodotBridge.FixedTime();
         /// <summary>The tick's length in seconds, not scaled. Only in a match that sets <see cref="TimeScale"/>.</summary>
@@ -719,12 +733,13 @@ namespace PurrNet.Cheetah
         object At(int i) => values != null && i >= 0 && i < values.Length ? values[i] : null;
         public int Int(int i) => At(i) is int v ? v : Convert.ToInt32(At(i) ?? 0);
         public long Long(int i) => At(i) is long v ? v : Convert.ToInt64(At(i) ?? 0L);
+        public long Whole(int i) => Convert.ToInt64(At(i) ?? 0L); // An enum's value, which the generated part casts back
         public byte Byte(int i) => At(i) is byte v ? v : Convert.ToByte(At(i) ?? (byte)0);
         public float Float(int i) => At(i) is float v ? v : Convert.ToSingle(At(i) ?? 0f);
         public double Double(int i) => At(i) is double v ? v : Convert.ToDouble(At(i) ?? 0.0);
         public bool Bool(int i) => At(i) is bool v ? v : Convert.ToBoolean(At(i) ?? false);
         public char Char(int i) => At(i) is char v ? v : Convert.ToChar(At(i) ?? '\0');
-        public string String(int i) => At(i)?.ToString() ?? "";
+        public string Text(int i) => At(i)?.ToString() ?? ""; // Text, as the line that sent it had it
         public Vector2 Vector2(int i) => At(i) is Vector2 v ? v : default;
         public Vector3 Vector3(int i) => At(i) is Vector3 v ? v : default;
         public Vector4 Vector4(int i) => At(i) is Vector4 v ? v : default;
@@ -737,55 +752,7 @@ namespace PurrNet.Cheetah
         public T Identity<T>(int i) where T : class => At(i) as T;
     }
 
-    // ---- Tasks ----
-
-    [AsyncMethodBuilder(typeof(PurrTaskBuilder))]
-    public struct PurrTask { public PurrTaskAwaiter GetAwaiter() => default; }
-
-    [AsyncMethodBuilder(typeof(PurrTaskBuilder<>))]
-    public struct PurrTask<T> { public PurrTaskAwaiter<T> GetAwaiter() => default; }
-
-    public struct PurrTaskAwaiter : INotifyCompletion
-    {
-        public bool IsCompleted => true;
-        public void GetResult() { }
-        public void OnCompleted(Action continuation) { }
-    }
-
-    public struct PurrTaskAwaiter<T> : INotifyCompletion
-    {
-        public bool IsCompleted => true;
-        public T GetResult() => default;
-        public void OnCompleted(Action continuation) { }
-    }
-
-    public struct PurrTaskBuilder
-    {
-        public static PurrTaskBuilder Create() => default;
-        public PurrTask Task => default;
-        public void Start<TStateMachine>(ref TStateMachine stateMachine) where TStateMachine : IAsyncStateMachine { }
-        public void SetStateMachine(IAsyncStateMachine stateMachine) { }
-        public void SetResult() { }
-        public void SetException(Exception exception) { }
-        public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : INotifyCompletion where TStateMachine : IAsyncStateMachine { }
-        public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : ICriticalNotifyCompletion where TStateMachine : IAsyncStateMachine { }
-    }
-
-    public struct PurrTaskBuilder<T>
-    {
-        public static PurrTaskBuilder<T> Create() => default;
-        public PurrTask<T> Task => default;
-        public void Start<TStateMachine>(ref TStateMachine stateMachine) where TStateMachine : IAsyncStateMachine { }
-        public void SetStateMachine(IAsyncStateMachine stateMachine) { }
-        public void SetResult(T result) { }
-        public void SetException(Exception exception) { }
-        public void AwaitOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : INotifyCompletion where TStateMachine : IAsyncStateMachine { }
-        public void AwaitUnsafeOnCompleted<TAwaiter, TStateMachine>(ref TAwaiter awaiter, ref TStateMachine stateMachine)
-            where TAwaiter : ICriticalNotifyCompletion where TStateMachine : IAsyncStateMachine { }
-    }
+    // (Tasks, and [Worker]: PurrTask.cs)
 
     // ---- Results ----
 

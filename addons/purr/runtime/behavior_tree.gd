@@ -14,35 +14,35 @@ enum Status { RUNNING, SUCCESS, FAILURE }
 
 
 static func selector(_children: Array) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func sequence(_children: Array) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func inverter(_child) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func succeeder(_child) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func repeat(_times: int, _child) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func cooldown(_ticks: int, _child) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func wait(_ticks: int) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 static func leaf(_fn: Callable) -> BehaviorTree:
-	return BehaviorTree.new()
+	return new()
 
 
 func run(_agent: Object = null) -> Status:

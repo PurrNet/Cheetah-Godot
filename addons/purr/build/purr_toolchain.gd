@@ -17,18 +17,21 @@ const TIMEOUT_MS := 30000
 
 enum Phase { IDLE, FETCHING, READY, FAILED }
 
-static var _the: PurrToolchain
-
-## The addon's, read from its files once
-static func the() -> PurrToolchain:
-	if _the == null:
-		_the = PurrToolchain.new()
-		var config := ConfigFile.new()
-		var version := ""
-		if config.load(PLUGIN) == OK:
-			version = str(config.get_value("plugin", "version", ""))
-		_the.configure(FileAccess.get_file_as_string(RELEASE) if FileAccess.file_exists(RELEASE) else "", version)
-	return _the
+## The addon's, read from its files once: `var own: PurrToolchain = PurrToolchain.the()`. Kept by the main loop and
+## untyped here: a static var holding it, or a cast to this class in its own script, would tie the script to itself and
+## leak both at exit
+static func the() -> Variant:
+	var loop := Engine.get_main_loop()
+	if loop.has_meta(&"_purr_toolchain"):
+		return loop.get_meta(&"_purr_toolchain")
+	var made := new()
+	var config := ConfigFile.new()
+	var version := ""
+	if config.load(PLUGIN) == OK:
+		version = str(config.get_value("plugin", "version", ""))
+	made.configure(FileAccess.get_file_as_string(RELEASE) if FileAccess.file_exists(RELEASE) else "", version)
+	loop.set_meta(&"_purr_toolchain", made)
+	return made
 
 
 var phase := Phase.IDLE

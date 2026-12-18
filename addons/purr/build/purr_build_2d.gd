@@ -23,7 +23,7 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 		if cls == "":
 			cls = PurrGDParser._pascal(script.resource_path.get_file().get_basename())
 	var t := world_of(root, node)
-	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "links": PurrBuild.links(root, fields), "parent": "", "flat": true,
+	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "links": _build().links(root, fields), "parent": "", "flat": true,
 		"position": t.origin, "angle": t.get_rotation(), "scale": t.get_scale()}
 	if node is TileMapLayer:
 		var layers := _tiles(root, node as TileMapLayer)
@@ -43,7 +43,7 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 		return {}
 	d["body"] = body
 	if cls != "" and body.is_empty():
-		d["parent"] = PurrBuild.simulated_above(root, node, simulated)
+		d["parent"] = _build().simulated_above(root, node, simulated)
 	return d
 
 
@@ -424,3 +424,8 @@ static func _end(root: Node, j: Joint2D, path: NodePath) -> String:
 		return ""
 	var n := j.get_node_or_null(path)
 	return str(root.get_path_to(n)) if n else "?" + str(path)
+
+
+# PurrBuild, which isn't named here: it names this class, and a cycle of names leaks both scripts at exit
+static func _build() -> Script:
+	return load("res://addons/purr/build/purr_build.gd")

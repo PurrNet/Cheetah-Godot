@@ -53,6 +53,52 @@ The check runs on the machine that hosts. **When a player hosts, they have your 
 key that must stay secret (Steam's publisher key above) belongs on a server you run. Set it in the server's environment,
 and never write it in the script. For matches that players host, use a check that needs no key.
 
+The check runs inside the host's game, so it can read what the game holds: a room password the host typed, for one.
+Each machine keeps an id of its own as the account, and the joining machine sends it with the password it was given:
+
+```csharp
+using System;
+using System.Threading.Tasks;
+using Godot;
+using PurrNet.Cheetah;
+
+[assembly: Settings(authenticator = typeof(RoomPassword))]          // once, in any script
+
+public class Entry
+{
+    public string player;      // this machine's own id
+    public string password;    // what the player typed to join
+}
+
+public class RoomPassword : MatchAuthenticator<Entry>
+{
+    public static string password = "";    // your menu sets it: the room's on the host, the one typed on a joining machine
+
+    // On the machine that joins
+    protected override Task<Entry> GetClientPayload()
+    {
+        var saved = new ConfigFile();
+        saved.Load("user://player.cfg");
+        if (!saved.HasSectionKey("player", "id"))
+        {
+            saved.SetValue("player", "id", Guid.NewGuid().ToString());
+            saved.Save("user://player.cfg");
+        }
+        return Task.FromResult(new Entry { player = saved.GetValue("player", "id").AsString(), password = password });
+    }
+
+    // On the machine that hosts: the player's game, with the password they gave the room
+    protected override Task<AuthenticationResult> ValidateClientPayload(Entry entry) =>
+        Task.FromResult(!string.IsNullOrEmpty(entry.player) && entry.password == password
+            ? AuthenticationResult.Accept(entry.player)
+            : AuthenticationResult.Deny("Wrong password."));
+}
+```
+
+- The id is whatever the joining machine says, so a player who learns another's id can take their place. Among friends
+  with a password, that's fine. Where it isn't, check an account a service vouches for, as Steam's above.
+- Nobody else learns the password from the join: it travels encrypted, to the host alone.
+
 ## On a dedicated server
 
 A dedicated server runs the same class. It has no engine in it, so the build puts a small program beside it that does, and
@@ -101,7 +147,7 @@ A simulated class may hear it as an event of the match's kind too, in a static m
 | C# | GDScript | TypeScript | What happened |
 |---|---|---|---|
 | `Left` | `LEFT` | `"left"` | This machine left |
-| `TimedOut` | `TIMED_OUT` | `"timed-out"` | The host stopped answering |
+| `TimedOut` | `TIMED_OUT` | `"timed-out"` | The host never answered, or stopped. `message` says the address and what to check |
 | `WrongBuild` | `WRONG_BUILD` | `"wrong-build"` | The host runs another build of the game. `message` says what differs |
 | `ServerLeft` | `SERVER_LEFT` | `"server-left"` | The host left |
 | `Failed` | `FAILED` | `"failed"` | The match couldn't start or be found |
@@ -111,7 +157,9 @@ A simulated class may hear it as an event of the match's kind too, in a static m
 | `Closed` | `CLOSED` | `"closed"` | The host closed the match to new players |
 | `Denied` | `DENIED` | `"denied"` | The check refused the player. `message` is what it said |
 
-Joining from a match this machine plays by itself leaves that one first, which is heard as a leave of its own.
+Joining, hosting or starting a match ends the one this machine was in with nothing heard: it isn't a disconnect, so a
+menu that writes `message` in a label keeps it. Leaving, a kick, a refused join and a failure are heard, with their
+reasons, and a join that fails is heard once, as its failure.
 
 ## Good to know
 

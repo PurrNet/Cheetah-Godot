@@ -4,7 +4,6 @@
 @tool
 extends EditorPlugin
 
-const AUTOLOAD := "Purr"
 const SETTING := "cheetah/purr_path"
 const CS_SETTING := "cheetah/purr_cs_path"
 
@@ -15,6 +14,9 @@ var _edits: RefCounted   # the host's edits in every editor of its match (notes/
 
 
 func _enter_tree() -> void:
+	var copies: String = load(PurrBuild.RUNNER).other_copies()
+	if copies != "":
+		push_error(copies)
 	var settings := EditorInterface.get_editor_settings()
 	if not settings.has_setting(SETTING):
 		settings.set_setting(SETTING, "")
@@ -53,8 +55,8 @@ func _enter_tree() -> void:
 		ProjectSettings.set_setting(PurrRunner.DESYNC_CHECK_SETTING, false)
 	ProjectSettings.set_initial_value(PurrRunner.DESYNC_CHECK_SETTING, false)
 	ProjectSettings.add_property_info({"name": PurrRunner.DESYNC_CHECK_SETTING, "type": TYPE_BOOL})
-	if not ProjectSettings.has_setting("autoload/" + AUTOLOAD):
-		add_autoload_singleton(AUTOLOAD, "res://addons/purr/runtime/purr_runner.gd")
+	if not ProjectSettings.has_setting("autoload/" + PurrBuild.AUTOLOAD):
+		add_autoload_singleton(PurrBuild.AUTOLOAD, PurrBuild.RUNNER)
 	_dock = PurrDock.new()
 	_dock.name = "Cheetah"
 	add_control_to_bottom_panel(_dock, "Cheetah")
@@ -95,7 +97,7 @@ var _bg_plan: Dictionary = {}
 var _bg_full := false
 var _bg_queued := false
 var _bg_queued_full := false
-var _libraries: PurrBuild.Shared.Watch
+var _libraries: PurrBuild.Shared._Watch
 # A project opened for the first time has its scripts compiled again once Godot has found them all, the addon's too.
 # One of them running on another thread then crashes the editor, so nothing is started on one before that is over.
 const SETTLED_MS := 1000
@@ -105,7 +107,7 @@ var _quiet_since := -1
 var _quiet_frames := 0
 var _check_libraries_at := 0
 var _scan_task := -1
-var _scanning: PurrBuild.Shared.Watch
+var _scanning: PurrBuild.Shared._Watch
 
 
 # The addon's own purr on its way, and any background save/hot-reload build: polled without blocking the editor thread
@@ -129,7 +131,7 @@ func _process(_delta: float) -> void:
 		_check_libraries_at = Time.get_ticks_msec() + 200
 		_scanning = _libraries
 		_scan_task = WorkerThreadPool.add_task(_scanning.scan)
-	var own := PurrToolchain.the()
+	var own: PurrToolchain = PurrToolchain.the()
 	match own.phase:
 		PurrToolchain.Phase.FETCHING:
 			_watching = true
@@ -203,12 +205,27 @@ func _exit_tree() -> void:
 
 
 func _disable_plugin() -> void:
-	if ProjectSettings.has_setting("autoload/" + AUTOLOAD):
-		remove_autoload_singleton(AUTOLOAD)
+	if ProjectSettings.has_setting("autoload/" + PurrBuild.AUTOLOAD):
+		remove_autoload_singleton(PurrBuild.AUTOLOAD)
 
 
 ## Before Play: the game is built, or Play doesn't start and the dock says why
 func _build() -> bool:
+	# `godot --headless --build-solutions`: no panel to show a problem in and no Play to start later, so the build
+	# waits for the addon's purr where it's on its way and says each problem on the console, or Godot says only that
+	# "an EditorPlugin build callback failed"
+	if DisplayServer.get_name() == "headless":
+		_join_bg()
+		var build := PurrBuild.new()
+		build.waits = true
+		var built := build.run(true)
+		for d in build.diagnostics:
+			if d.severity == "error":
+				printerr(PurrDock.line_of(d))
+		_libraries = build.shared.watch
+		if built:
+			_built(build)   # a headless editor's Play too: its games take the host's edits (notes/shared-play.md)
+		return built
 	_play_when_fetched = false
 	var ok := _run(true)
 	# The addon's own purr on its way: no error; the main scene plays when it's here (Provisional: Godot doesn't say

@@ -8,7 +8,9 @@ class_name Geometry
 extends Object
 
 
-class Bounds:
+const Bounds = _Bounds
+# (the class itself is _Bounds: Godot refuses an inner class named like a game's own class_name)
+class _Bounds:
 	extends RefCounted
 	var min: Vector3 = Vector3.ZERO
 	var max: Vector3 = Vector3.ZERO
@@ -21,7 +23,9 @@ class Bounds:
 		return Vector3.ZERO if empty else (max - min) * 0.5
 
 
-class MeshData:
+const MeshData = _MeshData
+# (the class itself is _MeshData: Godot refuses an inner class named like a game's own class_name)
+class _MeshData:
 	extends RefCounted
 	var vertices: Array[Vector3] = []
 	var normals: Array[Vector3] = []
@@ -42,13 +46,13 @@ class MeshData:
 	func add_grid(_center: Vector3, _size: Vector2, _cells: Vector2i, _heights: Array[float] = []) -> void:
 		pass
 
-	func add_sphere(_center: Vector3, _radius: float, _rings: int, _segments: int) -> void:
+	func add_sphere(_center: Vector3, _radius: float, _segments: int, _rings: int) -> void:
 		pass
 
 	func add_cylinder(_center: Vector3, _radius: float, _height: float, _segments: int) -> void:
 		pass
 
-	func append(_other: MeshData) -> void:
+	func append(_other: _MeshData) -> void:
 		pass
 
 	func weld(_tolerance: float = 0.0) -> void:
@@ -69,8 +73,8 @@ class MeshData:
 	func triangle_count() -> int:
 		return indices.size() / 3
 
-	func get_bounds() -> Bounds:
-		return Bounds.new()
+	func get_bounds() -> _Bounds:
+		return _Bounds.new()
 
 	func valid() -> bool:
 		return true

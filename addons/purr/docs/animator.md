@@ -1,0 +1,85 @@
+<!-- Written by the framework's docs tool from its shared page animator.md: edit that page and write it again, not this file. -->
+
+# Animation the match depends on
+
+Most animation is only looks: play it from this machine's code with the engine's own animation, and nothing changes
+(see [What only this machine shows](views.md)).
+
+Use `PurrAnimator` when the match depends on the animation: a sword that hits at a certain frame, a hand bone that
+holds a hitbox, a step that moves the character. `PurrAnimator` runs the state machine inside the match. It is rolled
+back and replayed with the match, it follows the match's time scale, and the bones on screen follow the match's pose.
+
+## Setting it up
+
+1. Under your simulated node, add an `AnimationPlayer`, an `AnimationTree` and a `PurrAnimator`, all as direct
+   children. Add the `Skeleton3D` there too if the bones matter. `PurrAnimator` is a node of the addon's, in the
+   **Add Child Node** dialog.
+2. Build the states in the `AnimationTree`, as a state machine (`AnimationNodeStateMachine`), with 1D blend spaces
+   if you need them. A state named `Any` holds the transitions that can start from every state.
+3. Transitions can use advance conditions, advance expressions and **Switch Mode: At End**.
+4. In the `PurrAnimator`'s Inspector, **Blend Parameters** names the parameter each blend space reads
+   (`{"Move": "Speed"}`: the `Move` state blends by `Speed`), and **Triggers** lists the parameters that reset once a
+   transition uses them (those your code sets with a trigger call are added for you).
+
+Godot's own playback is turned off for these nodes, and the bones follow the match.
+
+## Driving it from simulated code
+
+Set its parameters and read its state in the match, as you would with the engine's own animator:
+
+```gdscript
+class_name Automaton
+extends SimulatedIdentity
+
+@warning_ignore("unused_signal")
+signal swing_hit
+
+@onready var anim: PurrAnimator = $PurrAnimator
+
+var move_speed := 0.0
+var swing_queued := false
+var idle := false
+var swing_hits := 0
+
+
+func _ready() -> void:
+	Simulated.on(tick, _drive)
+	Simulated.on(swing_hit, _on_swing_hit)
+	Simulated.command(swing).with_sender()
+
+
+func swing(_sender: int) -> void:
+	swing_queued = true
+
+
+func _drive(_delta: float) -> void:
+	anim.set_float("speed", move_speed)
+	if swing_queued:
+		anim.set_trigger("swing")
+		swing_queued = false
+	idle = anim.get_current_state_info(0).is_name("Idle")
+
+
+# A Call Method key on the Swing animation that names swing_hit
+func _on_swing_hit() -> void:
+	swing_hits += 1
+```
+
+Read the child with `@onready var anim: PurrAnimator = $PurrAnimator`, or take an `anim: PurrAnimator` parameter in a
+`SimulatedSystem` function. It has `set_float`, `set_bool`, `set_integer`, `set_trigger`, `reset_trigger`,
+`get_current_state_info`, `get_next_state_info`, `get_transition_info`, `is_in_transition`, `play`, `cross_fade` and
+layer weights.
+
+## Clip events
+
+A clip event runs a match event at a moment of an animation, on every machine, when the match's animation crosses it.
+
+A **Call Method** track key that names one of your script's signals emits it in the match, so
+`Simulated.on(swing_hit, _on_swing_hit)` runs at that frame on every machine.
+
+## Bones and time
+
+- **Bones**: the bones of the model are placed from the match's pose every frame, so what a player sees is what the
+  match's hitboxes saw, rollbacks included.
+- **Time**: `PurrAnimator` advances by the match's scaled tick length, so pausing the match (a time scale of `0`)
+  freezes animations and clip events on every machine (see [The match clock](time-scale.md)).

@@ -6,20 +6,20 @@ extends RefCounted
 ## Every player in the match.
 static var all: Audience:
 	get:
-		return Audience.new()
+		return new()
 
 ## No players.
 static var none: Audience:
 	get:
-		return Audience.new()
+		return new()
 
 ## An audience containing only this player.
 static func only(_player: int) -> Audience:
-	return Audience.new()
+	return new()
 
 ## An audience containing every player in the list.
 static func from(_players: Array[int]) -> Audience:
-	return Audience.new()
+	return new()
 
 ## Adds a player to this writable audience.
 func add(_player: int) -> void:

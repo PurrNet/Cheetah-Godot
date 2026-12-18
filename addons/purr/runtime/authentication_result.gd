@@ -15,7 +15,7 @@ var message := ""
 ## Lets the player in. `who` must be unique to the player and never change, like a Steam ID. A player who joins again
 ## with the same account gets their place back.
 static func accept(who: String) -> AuthenticationResult:
-	var result := AuthenticationResult.new()
+	var result := new()
 	if who == "":
 		push_error("Purr: AuthenticationResult.accept() needs the player's account, like a Steam ID. If the check found no one, return AuthenticationResult.deny(\"why\").")
 		result.message = PurrAuthentication.BROKE
@@ -27,6 +27,6 @@ static func accept(who: String) -> AuthenticationResult:
 
 ## Refuses the player and shows them `why`, up to 255 bytes.
 static func deny(why: String) -> AuthenticationResult:
-	var result := AuthenticationResult.new()
+	var result := new()
 	result.message = why
 	return result

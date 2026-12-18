@@ -14,9 +14,11 @@ signal damaged(amount: int)
 
 var hp := 10
 
+
 func _ready() -> void:
 	Simulated.on(damaged, _hurt)                       # the match
 	Simulated.local(damaged, _show_hurt)               # this machine, when it hears the event
+
 
 func _hurt(amount: int) -> void:                       # the match
 	hp -= amount
@@ -24,8 +26,10 @@ func _hurt(amount: int) -> void:                       # the match
 	if hp <= 0:
 		Simulated.view_verified(func(): (get_node("DeathScreen") as Control).show())       # ...once the server confirmed it
 
+
 func _show_hurt(_amount: int) -> void:                 # this machine, when it hears the event
 	(get_node("HitSound") as AudioStreamPlayer3D).play()
+
 
 func _process(_delta: float) -> void:                  # every frame
 	(get_node("GameOver") as Control).visible = hp <= 0
@@ -60,9 +64,11 @@ extends SimulatedIdentity
 var tip := Vector3.ZERO
 var turn := Quaternion.IDENTITY
 
+
 func _ready() -> void:
 	Simulated.position(tip)
 	Simulated.rotation(turn)
+
 
 func _process(_delta: float) -> void:
 	var hook := $Hook as Node3D
@@ -96,13 +102,16 @@ extends SimulatedIdentity
 var heat := 0.0
 var transitions := 0
 
+
 func _ready() -> void:
 	Simulated.changed(heat, _on_heat_changed)
 	Simulated.changed_verified("heat", _on_heat_verified)
 
+
 func _on_heat_changed(old_heat: float, new_heat: float) -> void:
 	if new_heat > old_heat:
 		transitions += 1
+
 
 func _on_heat_verified(old_heat: float, new_heat: float) -> void:
 	if new_heat >= 100.0 and old_heat < 100.0:
@@ -122,6 +131,72 @@ func _hurt(amount: int) -> void:
 	                                                               # a function given to Simulated.local(...), or _process
 ```
 
+## A View with a name
+
+A function registered with `Simulated.view_call(fn)` in `_ready` is a View you call: where the match's code calls it, the call is a `Simulated.view(func(): ...)` around that
+call. Write it for an effect several places start, or one with more than a line to it.
+
+- Its body is this machine's, as a View's lambda is: it reaches Godot's nodes (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`) and changes nothing of the match.
+- Its arguments are worked out in the match, at the call, and handed to it: numbers, bools, text, enums and vectors.
+  A parameter's default is sent where the call leaves it out.
+- Called on another script that extends `SimulatedIdentity` (or one of the simulated bodies)'s object, it runs on that object, on each machine that shows it.
+- A static one needs no object: call it from any of the match's code.
+- `Simulated.view_call_verified(fn)` waits until the server has confirmed the tick, at every call.
+- Called from this machine's own code (a `_process`, a function connected with `Simulated.local(<signal>, fn)` in `_ready`, a View's lambda), it is a plain call.
+- It returns nothing.
+
+Another script that extends `SimulatedIdentity` (or one of the simulated bodies)'s object is an argument it takes, too.
+
+It is local code, so its name starts with `_`, and each parameter has a type. A static one is called by its class,
+`Knight._flash(...)`.
+
+A parameter's default is a literal (`1`, `0.5`, `true`, `"hit"`).
+
+```gdscript
+class_name Knight
+extends SimulatedIdentity
+
+signal damaged(amount: int)
+
+var hp := 10
+var title := "Knight"
+var rival: Knight
+
+
+func _ready() -> void:
+	Simulated.view_call(_play_hit)                     # a View where the match's code calls it
+	Simulated.view_call(_cheer)
+	Simulated.view_call(_flash)
+	Simulated.view_call_verified(_play_death)          # ...once the server confirmed the tick
+	Simulated.on(damaged, _hurt)
+
+
+func _hurt(amount: int) -> void:                       # the match
+	hp -= amount
+	_play_hit(amount)                                  # a View: this knight's node, on each machine
+	if rival != null:
+		rival._cheer(0.5)                              # ...the other knight's node
+	Knight._flash(title, hp)                           # ...no node
+	if hp <= 0:
+		_play_death()
+
+
+func _play_hit(amount: int) -> void:                   # plain GDScript: Godot's nodes, this machine
+	(get_node("AnimationPlayer") as AnimationPlayer).play("stagger" if amount > 3 else "hit")
+
+
+func _cheer(loud: float) -> void:
+	(get_node("Cheer") as AudioStreamPlayer3D).play(loud)
+
+
+static func _flash(who: String, left: int) -> void:
+	print(who, " at ", left)
+
+
+func _play_death() -> void:
+	(get_node("DeathScreen") as Control).show()
+```
+
 ## Static views
 
 A static view runs once per matching entity each frame. All its component parameters come from the same
@@ -138,8 +213,10 @@ receives the signal arguments first, then components from the knight that sent i
 class_name KnightEffects
 extends SimulatedSystem
 
+
 static func _ready() -> void:
 	Simulated.local(func(k: Knight): return k.damaged, show_damage)
+
 
 static func show_damage(amount: int, knight: Knight) -> void:
 	print(knight.name, " took ", amount, " damage")

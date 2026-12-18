@@ -16,7 +16,7 @@ var error := ""
 
 # External .purr files are not resources, so Godot does not send resource_saved for them.
 # A worker checks timestamps and lists changed directories. Guard equal-second saves with a digest.
-class Watch:
+class _Watch:
 	var dirty := false
 	var folders := {}
 	var _files := {}
@@ -73,7 +73,7 @@ class Watch:
 		return false
 
 
-var watch: Watch
+var watch: _Watch
 
 
 func _collect(dir: String, root: String, paths: Dictionary) -> void:
@@ -87,7 +87,7 @@ func _collect(dir: String, root: String, paths: Dictionary) -> void:
 	if root != STAGED and dir != root and "purr.packages" in names:
 		return # This subtree belongs to its package, whether or not the game imports it.
 	for sub in subdirs:
-		if not Watch.project_folder(sub) or d.is_link(sub):
+		if not _Watch.project_folder(sub) or d.is_link(sub):
 			continue
 		_collect(dir.path_join(sub), root, paths)
 	for file in names:
@@ -130,7 +130,7 @@ func _write(path: String, text: String) -> bool:
 func discover() -> Dictionary:
 	var inputs := {}
 	if Engine.is_editor_hint():
-		watch = Watch.new()
+		watch = _Watch.new()
 	_collect("res://", "res://", inputs)
 	has_packages = FileAccess.file_exists(MANIFEST)
 	if watch != null:
@@ -170,24 +170,30 @@ func _key(exe: String, csharp: bool) -> String:
 	return stamp
 
 
-func prepare(exe: String, csharp: bool, inputs: Dictionary = discover()) -> bool:
-	return check(exe, csharp, inputs) and publish()
+## `csharp`: the libraries' C# bindings (PurrShared.g.cs); `gdscript`: their GDScript ones (<Namespace>.purr.gd), and
+## the types and helpers the GDScript lowering reads. A project in both languages gets both.
+func prepare(exe: String, csharp: bool, inputs: Dictionary = discover(), gdscript := true) -> bool:
+	return check(exe, csharp, inputs, gdscript) and publish()
+
+
+# Where each language's bindings are written by purr, and the key they were written for
+static func _out(csharp: bool) -> String:
+	return ProjectSettings.globalize_path("res://.godot/purr/shared.cs.txt" if csharp else "res://.godot/purr/shared.txt")
 
 
 # Safe on a worker. No live script or editor state is touched before publish().
-func check(exe: String, csharp: bool, inputs: Dictionary) -> bool:
+func check(exe: String, csharp: bool, inputs: Dictionary, gdscript := true) -> bool:
 	types.clear()
 	helpers.clear()
 	files.clear()
 	error = ""
 	var staged := {}
 	_collect(STAGED, STAGED, staged)
-	var out := ProjectSettings.globalize_path("res://.godot/purr/shared.txt")
-	var stamp := out + ".key"
+	var stamps := [_out(false) + ".key", _out(true) + ".key"]
 	# Invalidate before changing staged files. A cancelled build must never pair
 	# new files on disk with signatures checked for the previous staging folder.
 	var changed := inputs.size() != staged.size() or not staged.has_all(inputs.keys())
-	if changed and not _write(stamp, ""):
+	if changed and not _invalidate(stamps):
 		return false
 	for key in staged:
 		if not inputs.has(key) and DirAccess.remove_absolute(ProjectSettings.globalize_path(staged[key])) != OK:
@@ -197,55 +203,71 @@ func check(exe: String, csharp: bool, inputs: Dictionary) -> bool:
 		var source := FileAccess.get_file_as_string(inputs[key])
 		if staged.has(key) and source == FileAccess.get_file_as_string(staged[key]):
 			continue
-		if not changed and not _write(stamp, ""):
+		if not changed and not _invalidate(stamps):
 			return false
 		changed = true
 		if not _write(STAGED.path_join(key), source):
 			return false
-	if not inputs.is_empty() or has_packages:
-		# A failed or interrupted check must never leave the old signatures valid.
-		var folder := ProjectSettings.globalize_path(STAGED)
-		DirAccess.make_dir_recursive_absolute(folder)
-		var args := PackedStringArray(["schedule", folder, "--bindings-csharp" if csharp else "--bindings", "--write", out])
-		if has_packages:
-			args.append_array(project_args())
-			args.append_array(["--bindings-deps", ProjectSettings.globalize_path(DEPS)])
-		var before := _key(exe, csharp)
-		if changed or not FileAccess.file_exists(out) or not FileAccess.file_exists(stamp) or FileAccess.get_file_as_string(stamp) != before:
-			if not _write(stamp, ""):
-				return false
-			# Package files are read in place. If the dependency set is new or changed mid-check,
-			# check that set again before caching any declarations for it.
-			for attempt in 2:
-				var lines := []
-				if OS.execute(exe, args, lines, true) != 0:
-					if has_packages:
-						_dependencies() # A broken package still needs watching.
-					error = "".join(lines).replace("\\", "/").replace(folder + "/", "res://").replace(".godot/purr/src/shared/", "res://")
-					return false
-				if has_packages and not FileAccess.file_exists(DEPS):
-					error = "Purr: can't read library dependencies. Update the purr command and build again."
-					return false
-				var after := _key(exe, csharp)
-				if before == after:
-					if not _write(stamp, before):
-						return false
-					break
-				if attempt == 1:
-					error = "Purr: library files changed during the check. Save again."
-					return false
-				before = after
-		var text := FileAccess.get_file_as_string(out)
-		if csharp:
-			files["PurrShared.g.cs"] = "//" + MARK + "\n" + text.replace(folder + "/", "res://")
-		else:
-			var parsed: Variant = JSON.parse_string(text)
-			if not parsed is Dictionary or not parsed.has("declarations"):
-				error = "Purr: can't read library declarations. Update the purr command and build again."
-				return false
-			if not _declare(parsed.declarations):
-				return false
+	if inputs.is_empty() and not has_packages:
+		return true
+	# A failed or interrupted check must never leave the old signatures valid.
+	var folder := ProjectSettings.globalize_path(STAGED)
+	DirAccess.make_dir_recursive_absolute(folder)
+	for cs in [false, true]:
+		if (gdscript if not cs else csharp) and not _bind(exe, cs, folder, changed):
+			return false
 	return true
+
+
+func _invalidate(stamps: Array) -> bool:
+	for stamp in stamps:
+		if not _write(stamp, ""):
+			return false
+	return true
+
+
+# One language's bindings of the staged libraries, checked by purr (again only where something changed)
+func _bind(exe: String, csharp: bool, folder: String, changed: bool) -> bool:
+	var out := _out(csharp)
+	var stamp := out + ".key"
+	var args := PackedStringArray(["schedule", folder, "--bindings-csharp" if csharp else "--bindings", "--write", out])
+	if has_packages:
+		args.append_array(project_args())
+		args.append_array(["--bindings-deps", ProjectSettings.globalize_path(DEPS)])
+	var before := _key(exe, csharp)
+	if changed or not FileAccess.file_exists(out) or not FileAccess.file_exists(stamp) or FileAccess.get_file_as_string(stamp) != before:
+		if not _write(stamp, ""):
+			return false
+		# Package files are read in place. If the dependency set is new or changed mid-check,
+		# check that set again before caching any declarations for it.
+		for attempt in 2:
+			var lines := []
+			if OS.execute(exe, args, lines, true) != 0:
+				if has_packages:
+					_dependencies() # A broken package still needs watching.
+				error = "".join(lines).replace("\\", "/").replace(folder + "/", "res://").replace(".godot/purr/src/shared/", "res://")
+				return false
+			if has_packages and not FileAccess.file_exists(DEPS):
+				error = "Purr: can't read library dependencies. Update the purr command and build again."
+				return false
+			var after := _key(exe, csharp)
+			if before == after:
+				if not _write(stamp, before):
+					return false
+				break
+			if attempt == 1:
+				error = "Purr: library files changed during the check. Save again."
+				return false
+			before = after
+	var text := FileAccess.get_file_as_string(out)
+	if csharp:
+		files["PurrShared.g.cs"] = "//" + MARK + "\n" + text.replace(folder + "/", "res://")
+		return true
+	var parsed: Variant = JSON.parse_string(text)
+	if not parsed is Dictionary or not parsed.has("declarations"):
+		error = "Purr: can't read library declarations. Update the purr command and build again."
+		return false
+	return _declare(parsed.declarations)
 
 
 func publish() -> bool:
@@ -271,6 +293,9 @@ func publish() -> bool:
 		if DirAccess.remove_absolute(ProjectSettings.globalize_path(path)) != OK:
 			error = "Purr: can't delete " + path
 			return false
+		# ...and the id Godot gave it, which would otherwise name a file that's gone
+		if FileAccess.file_exists(path + ".uid"):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path + ".uid"))
 		if Engine.is_editor_hint() and path.ends_with(".gd"):
 			EditorInterface.get_resource_filesystem().update_file(path)
 	for file in files:

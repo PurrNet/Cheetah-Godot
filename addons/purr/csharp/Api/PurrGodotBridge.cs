@@ -2,10 +2,22 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Godot;
 
 namespace PurrNet.Cheetah
 {
+    /// <summary>What the runner asks of the game's C# that is no node's. Called by the addon's own script of the
+    /// game's assembly (csharp/PurrCSharpGlobals.cs), which the runner loads by its path; nothing a game calls.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static class PurrGlobals
+    {
+        public static void DispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
+            => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
+
+        public static void SyncStatics(Godot.Collections.Dictionary singletons) => PurrGodotBridge.SyncStatics(singletons);
+    }
+
     internal static class PurrGodotBridge
     {
         static Node Runner()
@@ -52,6 +64,12 @@ namespace PurrNet.Cheetah
 
         internal static float UnscaledDeltaTime() => FixedDeltaTime();
 
+        internal static float TimeSinceLevelLoad()
+        {
+            var runner = Runner();
+            return runner != null ? runner.Call("match_clock_value", "time_since_level_load").AsSingle() : 0f;
+        }
+
         internal static float UnscaledTime()
         {
             var runner = Runner();
@@ -76,12 +94,16 @@ namespace PurrNet.Cheetah
             return status != null && status.TryGetValue("room", out var v) ? v.AsString() : "";
         }
 
+        // Why there's no runner, and what to do: GDScript's Simulated says it for both languages (the plugin off, or no
+        // autoload in a project set up without the editor)
+        static string NoRunner() => GD.Load<Script>("res://addons/purr/runtime/simulated.gd").Call("_no_runner").AsString();
+
         internal static bool SessionRequest(int kind, string text = "", int number = 0)
         {
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError("Purr: Session needs the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.");
+                GD.PushError("Purr: Session can't reach a match, as " + NoRunner());
                 return false;
             }
             return runner.Call("request", kind, text ?? "", number).AsBool();
@@ -97,7 +119,7 @@ namespace PurrNet.Cheetah
             if (!on || runner == heardFrom) return;
             if (runner == null)
             {
-                GD.PushError("Purr: Session.Disconnected needs the Purr autoload. Turn on the Cheetah plugin in Project Settings > Plugins.");
+                GD.PushError("Purr: Session.Disconnected isn't there, as " + NoRunner());
                 return;
             }
             heardFrom = runner;
@@ -165,7 +187,7 @@ namespace PurrNet.Cheetah
             var runner = Runner();
             if (runner == null)
             {
-                GD.PushError($"Purr: can't send command `{command}` without the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.");
+                GD.PushError($"Purr: can't send command `{command}`, as " + NoRunner());
                 return;
             }
             var arr = new Godot.Collections.Array();
@@ -179,13 +201,144 @@ namespace PurrNet.Cheetah
             runner.Call("command_raw", command, birth, lineage, arr);
         }
 
+        // ---- Workers (PurrTask.cs): started through the runner, and done by what it calls back ----
+
+        static readonly HashSet<string> WorkersSaid = new HashSet<string>(StringComparer.Ordinal); // Each said once
+
+        // Starts the running game's worker `worker` (the name its code has there) for `method` (as the game's C# says
+        // it, for what is said). False where no game runs, which is no fault, and where the game hasn't the worker or
+        // didn't take a value, which is said: the caller runs the method's own C#.
+        internal static bool WorkStart<T>(string worker, string method, int priority, object[] values, out PurrTask<T> task)
+        {
+            task = default;
+            var runner = Runner();
+            var game = runner?.Get("simulation").AsGodotObject();
+            if (game == null || !game.Call("is_running").AsBool())
+                return false;
+            if (!runner.Call("has_worker", worker).AsBool())
+            {
+                if (WorkersSaid.Add(worker))
+                    GD.PushWarning($"Purr: {method} is a [Worker], and the running game hasn't it, so its work runs on Godot's main thread. Build the game again.");
+                return false;
+            }
+            var given = new Godot.Collections.Array();
+            if (values != null)
+            {
+                foreach (var v in values)
+                    given.Add(WorkVariant(v));
+            }
+            var state = new TaskState<T>();
+            long work = runner.Call("work_start", worker, priority, given,
+                Callable.From<long, Variant>((became, value) => WorkDone(state, method, became, value))).AsInt64();
+            if (work == 0)
+            {
+                if (WorkersSaid.Add(worker))
+                    GD.PushWarning($"Purr: {method}'s work runs on Godot's main thread, since the game's worker didn't take what it was passed. The error before this says which value.");
+                return false;
+            }
+            if (state.Waits)
+                state.work = work;
+            task = new PurrTask<T>(state);
+            return true;
+        }
+
+        // What the runner says of a work once: 2 with what the worker returned, 3 for values it refused, 4 for work
+        // the game dropped (it ended, or another build of it was loaded). The runner has ended the work by then.
+        static void WorkDone<T>(TaskState<T> state, string method, long became, Variant value)
+        {
+            state.work = 0;
+            if (became == 2)
+            {
+                try
+                {
+                    state.value = (T)FromVariant(value, typeof(T));
+                    state.Finish();
+                    return;
+                }
+                catch (Exception e) when (e is InvalidCastException || e is NullReferenceException || e is ArgumentException || e is FormatException)
+                {
+                    became = 3;
+                }
+            }
+            if (became == 3)
+                state.Fail(new InvalidOperationException($"{method}'s worker in the running game takes or returns other values than this code's. Build the game again."));
+            else
+                state.Abandon();
+        }
+
+        internal static void WorkEnd(long work) => Runner()?.Call("work_end", work);
+        internal static void WorkPriority(long work, int priority) => Runner()?.Call("work_priority", work, priority);
+
+        // A value a worker is passed, as the runner takes it: nothing for null, a struct as a Dictionary of its
+        // fields, a list as an Array (a packed one where its elements are Godot's own, which crosses whole), a
+        // dictionary as a Dictionary, a set as an Array.
+        static Variant WorkVariant(object v)
+        {
+            switch (v)
+            {
+                case null: return default;
+                case string _: return ToVariant(v);
+                case byte[] a: return a;
+                case int[] a: return a;
+                case long[] a: return a;
+                case float[] a: return a;
+                case double[] a: return a;
+                case Vector2[] a: return a;
+                case Vector3[] a: return a;
+                case Color[] a: return a;
+                case List<byte> l: return l.ToArray();
+                case List<int> l: return l.ToArray();
+                case List<long> l: return l.ToArray();
+                case List<float> l: return l.ToArray();
+                case List<double> l: return l.ToArray();
+                case List<Vector2> l: return l.ToArray();
+                case List<Vector3> l: return l.ToArray();
+                case List<Color> l: return l.ToArray();
+                case System.Collections.IDictionary d:
+                {
+                    var map = new Godot.Collections.Dictionary();
+                    foreach (System.Collections.DictionaryEntry e in d)
+                        map[WorkVariant(e.Key)] = WorkVariant(e.Value);
+                    return map;
+                }
+                case System.Collections.IEnumerable e:
+                {
+                    var list = new Godot.Collections.Array();
+                    foreach (var one in e)
+                        list.Add(WorkVariant(one));
+                    return list;
+                }
+            }
+            var type = v.GetType();
+            if (!type.IsValueType || type.IsPrimitive || type.IsEnum || v is Vector2 || v is Vector3 || v is Vector4 || v is Vector2I || v is Vector3I
+                || v is Quaternion || v is Color || v is PlayerID || v is Entity)
+                return ToVariant(v);
+            var fields = new Godot.Collections.Dictionary();
+            var info = StructInfoFor(type);
+            for (int i = 0; i < info.Fields.Length; i++)
+                fields[info.Fields[i].Field.Name] = WorkVariant(info.Fields[i].Field.GetValue(v));
+            for (int i = 0; i < info.Props.Length; i++)
+                fields[info.Props[i].Prop.Name] = WorkVariant(info.Props[i].Prop.GetValue(v));
+            return fields;
+        }
+
         internal static Found<T> FindAll<T>()
         {
             var list = new List<T>();
             var tree = Engine.GetMainLoop() as SceneTree;
             var root = tree?.CurrentScene;
             if (root != null)
+            {
                 Collect(root, list);
+                // A node kept across scene changes (Reparent(GetTree().Root)) is the match's beside the current scene
+                var top = tree.Root;
+                for (int i = 0; i < top.GetChildCount(); i++)
+                {
+                    var n = top.GetChild(i);
+                    if (n != root && n is ISimulatedNode)
+                        Collect(n, list);
+                }
+            }
             return new Found<T>(list);
         }
 
@@ -211,6 +364,11 @@ namespace PurrNet.Cheetah
             readonly List<Type> with = new List<Type>();
             readonly List<Type> without = new List<Type>();
             readonly bool? owned;
+            // One that waits (`async PurrTask`) isn't called again until it is done: for each node where it runs for
+            // each, and once where it takes nothing
+            readonly bool waits;
+            readonly ConditionalWeakTable<Node, TaskState> began;
+            TaskState once;
 
             public StaticView(MethodInfo method)
             {
@@ -218,6 +376,8 @@ namespace PurrNet.Cheetah
                 types = Array.ConvertAll(method.GetParameters(), p =>
                     p.ParameterType.IsByRef ? p.ParameterType.GetElementType() : p.ParameterType);
                 args = new object[types.Length];
+                waits = method.ReturnType == typeof(PurrTask);
+                if (waits) began = new ConditionalWeakTable<Node, TaskState>();
                 foreach (var a in method.GetCustomAttributesData())
                 {
                     var t = a.AttributeType;
@@ -245,6 +405,8 @@ namespace PurrNet.Cheetah
             {
                 if (type.IsInstanceOfType(root)) return root;
                 if (!typeof(SimulatedComponent).IsAssignableFrom(type)) return null;
+                // A component on a plain node's entity (Carrier): the others are beside it
+                if (root is SimulatedComponent && Carrier(root) is Node up) root = up;
                 for (int i = 0, count = root.GetChildCount(); i < count; i++)
                 {
                     var child = root.GetChild(i);
@@ -253,21 +415,45 @@ namespace PurrNet.Cheetah
                 return null;
             }
 
+            // Whether the node is one the view runs for, with what it takes of it in `args`
+            bool Meets(Node node)
+            {
+                var script = (ISimulatedNode)node;
+                if (owned.HasValue && owned.Value != script.IsOwner) return false;
+                foreach (var t in with) if (Find(t, node) == null) return false;
+                foreach (var t in without) if (Find(t, node) != null) return false;
+                for (int i = 0; i < types.Length; i++)
+                {
+                    args[i] = types[i] == typeof(Entity) ? (object)script.Entity : Find(types[i], node);
+                    if (args[i] == null) return false;
+                }
+                return true;
+            }
+
             public void Invoke(Node node, bool first)
             {
-                if (types.Length == 0 && with.Count == 0 && !first) return;
-                var script = (ISimulatedNode)node;
-                if (owned.HasValue && owned.Value != script.IsOwner) return;
-                foreach (var t in with) if (Find(t, node) == null) return;
-                foreach (var t in without) if (Find(t, node) != null) return;
+                bool each = types.Length != 0 || with.Count != 0;
+                if (!each && !first) return;
                 try
                 {
-                    for (int i = 0; i < types.Length; i++)
+                    bool meets = Meets(node);
+                    if (waits)
                     {
-                        args[i] = types[i] == typeof(Entity) ? (object)script.Entity : Find(types[i], node);
-                        if (args[i] == null) return;
+                        TaskState waiting = once;
+                        if (each) began.TryGetValue(node, out waiting);
+                        if (waiting != null && waiting.Waits)
+                        {
+                            if (!each || meets && waiting.Owned) return;
+                            waiting.Abandon(); // A node it no longer meets, or one that shows another entity now
+                        }
                     }
-                    method.Invoke(null, args);
+                    if (!meets) return;
+                    var returned = method.Invoke(null, args);
+                    if (!waits) return;
+                    var task = Began(returned, each ? node : null);
+                    if (!each) once = task;
+                    else if (task != null) began.AddOrUpdate(node, task);
+                    else began.Remove(node);
                 }
                 finally { Array.Clear(args, 0, args.Length); }
             }
@@ -297,6 +483,7 @@ namespace PurrNet.Cheetah
         {
             public readonly List<StaticView> StaticViews = new List<StaticView>();
             public readonly List<MethodInfo> Views = new List<MethodInfo>();
+            public bool Waits; // One of Views is `async PurrTask`
             public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified)>> LocalHandlers
                 = new Dictionary<string, List<(MethodInfo, Type, bool)>>(StringComparer.Ordinal);
             public readonly Dictionary<string, List<(MethodInfo Method, Type FieldType, int ParamCount, bool Verified)>> LocalChangedHandlers
@@ -317,7 +504,10 @@ namespace PurrNet.Cheetah
             foreach (var m in type.GetMethods(flags))
             {
                 if (m.GetCustomAttribute<ViewAttribute>() != null && m.GetCustomAttribute<NativeAttribute>() == null && m.GetParameters().Length == 0)
+                {
                     info.Views.Add(m);
+                    info.Waits |= m.ReturnType == typeof(PurrTask);
+                }
                 if (m.GetCustomAttribute<LocalAttribute>() != null)
                 {
                     bool verified = m.GetCustomAttribute<VerifiedAttribute>() != null;
@@ -411,9 +601,62 @@ namespace PurrNet.Cheetah
         internal static void DispatchNodeViews(Node node, bool first)
         {
             var info = InfoFor(node.GetType());
-            for (int i = 0; i < info.Views.Count; i++)
-                info.Views[i].Invoke(node, null);
+            if (!info.Waits)
+            {
+                for (int i = 0; i < info.Views.Count; i++)
+                    info.Views[i].Invoke(node, null);
+            }
+            else
+            {
+                if (!NodeWaits.TryGetValue(node, out var waits))
+                    NodeWaits.Add(node, waits = new TaskState[info.Views.Count]);
+                for (int i = 0; i < info.Views.Count; i++)
+                {
+                    if (Waiting(waits[i]))
+                        continue;
+                    waits[i] = Began(info.Views[i].Invoke(node, null), node);
+                }
+            }
+            // A SimulatedComponent child is on its parent's entity: a simulated parent's dispatch runs the static views,
+            // finding the child beside it (StaticView.Find), and on a plain node's entity the first child runs them, so
+            // they run once for the entity
+            if (node is SimulatedComponent && !(Carrier(node) is Node up && FirstComponent(up) == node)) return;
             foreach (var view in info.StaticViews) view.Invoke(node, first);
+        }
+
+        // The tasks of a node's [View]s that wait, in the order of its class's views: a view that waits isn't called
+        // again until it is done
+        static readonly ConditionalWeakTable<Node, TaskState[]> NodeWaits = new ConditionalWeakTable<Node, TaskState[]>();
+
+        // Whether a view's task still waits for the node it was run for. One whose node shows another entity now is
+        // abandoned, which ends its worker, and the view is run again.
+        static bool Waiting(TaskState state)
+        {
+            if (state == null || !state.Waits) return false;
+            if (state.Owned) return true;
+            state.Abandon();
+            return false;
+        }
+
+        // The task a view returned, where it waits, kept with the node it ran for and the entity that node shows
+        static TaskState Began(object returned, Node node)
+        {
+            if (!(returned is PurrTask task) || task.state == null || !task.state.Waits) return null;
+            task.state.owner = node;
+            task.state.began = node is ISimulatedNode shown ? shown.Entity : default;
+            return task.state;
+        }
+
+        // The plain node (no simulated script) whose entity a SimulatedComponent child is on, as the scene's bake makes
+        // one for the components under it; null under a simulated node
+        static Node Carrier(Node component) =>
+            component.GetParent() is Node up && !(up is ISimulatedNode) ? up : null;
+
+        static Node FirstComponent(Node parent)
+        {
+            for (int i = 0, count = parent.GetChildCount(); i < count; i++)
+                if (parent.GetChild(i) is SimulatedComponent child) return child;
+            return null;
         }
 
         internal static void DispatchNodeEvent(Node node, string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -470,6 +713,14 @@ namespace PurrNet.Cheetah
 
         internal static void DispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
         {
+            // A static [ViewCall]'s made event, which names no entity (purr_runner.gd, _raise_step): its number and
+            // the values the call sent, as the runner converted them
+            if (eventName.StartsWith("PurrShown_", StringComparison.Ordinal) || eventName.StartsWith("PurrShownVerified_", StringComparison.Ordinal))
+            {
+                if (fields != null && fields.TryGetValue("line", out var line) && fields.TryGetValue("args", out var args))
+                    DispatchViewCall(Convert.ToInt32(line.Obj), args.Obj as Godot.Collections.Array);
+                return;
+            }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
             InvokeGlobalSubscriptions(shortName, fields, predicted, verified);
@@ -522,14 +773,74 @@ namespace PurrNet.Cheetah
                 handler.DynamicInvoke(HydrateEvent(eventType, fields));
         }
 
-        internal static void DispatchShownOnce(Node node, int line, Godot.Collections.Array args)
+        // Whether the node's class has the line and played it: the runner says a line nothing played (purr_runner.gd)
+        internal static bool DispatchShownOnce(Node node, int line, Godot.Collections.Array args)
         {
-            if (!(node is IShownOnce shown)) return;
+            if (!(node is IShownOnce shown)) return false;
             var arr = new object[args?.Count ?? 0];
             for (int i = 0; i < arr.Length; i++)
                 arr[i] = args[i].Obj;
             var values = new ShownValues(arr);
-            shown.PurrPlay(line, ref values);
+            return shown.PurrPlay(line, ref values);
+        }
+
+        // ---- Static [ViewCall]s ----
+
+        // What plays a class's static [ViewCall]s: the `Purr__Called` the generator writes in a part of the class
+        // (Generator.Shown.cs), false for a number the class hasn't
+        delegate bool ViewCalls(int line, ref ShownValues values);
+
+        // Every such class of the game's assemblies, found once, and each number by the class that played it
+        static List<ViewCalls> viewCallClasses;
+        static readonly Dictionary<int, ViewCalls> viewCallOf = new Dictionary<int, ViewCalls>();
+        // The numbers no class plays, each said once
+        static readonly HashSet<int> viewCallsUnplayed = new HashSet<int>();
+
+        static List<ViewCalls> ViewCallClasses()
+        {
+            if (viewCallClasses != null) return viewCallClasses;
+            var found = new List<ViewCalls>();
+            var api = typeof(PurrGodotBridge).Assembly;
+            string apiName = api.GetName().Name;
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                // The game's code: the assembly this is compiled into, and those built against it
+                if (assembly != api && !Array.Exists(assembly.GetReferencedAssemblies(), r => r.Name == apiName)) continue;
+                Type[] types;
+                try { types = assembly.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var type in types)
+                {
+                    if (type == null || type.ContainsGenericParameters) continue;
+                    var plays = type.GetMethod("Purr__Called", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
+                        null, new[] { typeof(int), typeof(ShownValues).MakeByRefType() }, null);
+                    if (plays != null && plays.ReturnType == typeof(bool))
+                        found.Add((ViewCalls)Delegate.CreateDelegate(typeof(ViewCalls), plays));
+                }
+            }
+            return viewCallClasses = found;
+        }
+
+        internal static void DispatchViewCall(int line, Godot.Collections.Array args)
+        {
+            var arr = new object[args?.Count ?? 0];
+            for (int i = 0; i < arr.Length; i++)
+                arr[i] = args[i].Obj;
+            var values = new ShownValues(arr);
+            if (viewCallOf.TryGetValue(line, out var known))
+            {
+                known(line, ref values);
+                return;
+            }
+            foreach (var plays in ViewCallClasses())
+            {
+                if (!plays(line, ref values)) continue;
+                viewCallOf[line] = plays;
+                return;
+            }
+            // The game was built from other scripts than the assembly Godot loaded
+            if (viewCallsUnplayed.Add(line))
+                GD.PushError($"Purr: the game sent the static [ViewCall] number {line}, which no class of the C# Godot loaded has. The C# scripts changed since the game or the C# solution was built. Build the solution (Build, at the editor's top right, or `dotnet build`), then run again.");
         }
 
         static object HydrateEvent(Type eventType, Godot.Collections.Dictionary fields)
@@ -722,6 +1033,15 @@ namespace PurrNet.Cheetah
 
         static object FromVariant(Variant v, Type target)
         {
+            // A `T?`: nothing, the value, or as the game keeps one (a worker's result): its value and whether it's there
+            var maybe = Nullable.GetUnderlyingType(target);
+            if (maybe != null)
+            {
+                if (v.Obj == null) return null;
+                if (v.Obj is Godot.Collections.Dictionary kept && kept.Count == 2 && kept.TryGetValue("ok", out var there) && kept.TryGetValue("value", out var held))
+                    return there.AsBool() ? FromVariant(held, maybe) : null;
+                return FromVariant(v, maybe);
+            }
             if (target == typeof(byte)) return unchecked((byte)v.AsInt32());
             if (target == typeof(sbyte)) return unchecked((sbyte)v.AsInt32());
             if (target == typeof(short)) return unchecked((short)v.AsInt32());
@@ -835,6 +1155,9 @@ namespace PurrNet.Cheetah
             if (v is string s) return s;
             if (v is Vector2 v2) return v2;
             if (v is Vector3 v3) return v3;
+            if (v is Vector4 v4) return v4;
+            if (v is Vector2I v2i) return v2i;
+            if (v is Vector3I v3i) return v3i;
             if (v is Quaternion q) return q;
             if (v is Color c) return c;
             if (v is Enum) return Convert.ToInt32(v);

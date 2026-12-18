@@ -10,6 +10,8 @@ var hash := ""
 var types: Array = []
 var prefabs: Array = []
 var commands: Array = []
+var workers: Array = []   # [{name, inputs, result}]: the types of what a worker takes and returns (-1: none)
+var _workers := {}        # name: the worker's place
 var _index := {}   # name: the type's place
 var _owners := {}  # a local-fields type's place: the name of the type whose local fields they are
 
@@ -18,13 +20,16 @@ static func parse(text: String) -> PurrSchema:
 	var json = JSON.parse_string(text)
 	if typeof(json) != TYPE_DICTIONARY:
 		return null
-	var s := PurrSchema.new()
+	var s := new()
 	s.game = json.get("game", "")
 	s.tick_rate = int(json.get("tickRate", 0))
 	s.hash = json.get("hash", "")
 	s.types = json.get("types", [])
 	s.prefabs = json.get("prefabs", [])
 	s.commands = json.get("commands", [])
+	s.workers = json.get("workers", [])
+	for i in s.workers.size():
+		s._workers[s.workers[i].get("name", "")] = i
 	for i in s.types.size():
 		var t: Dictionary = s.types[i]
 		s._index[t.get("name", "")] = i
@@ -41,6 +46,15 @@ func type_at(place: int) -> Dictionary:
 ## The place of the type named `name`, -1 for none
 func type_named(name: String) -> int:
 	return _index.get(name, -1)
+
+
+## The place of the worker named `name`, -1 for none
+func worker_named(name: String) -> int:
+	return _workers.get(name, -1)
+
+
+func worker_at(place: int) -> Dictionary:
+	return workers[place] if place >= 0 and place < workers.size() else {}
 
 
 func local_owner(name: String) -> String:
@@ -60,9 +74,11 @@ const GODOT_TYPES := {"float2": "Vector2", "float3": "Vector3", "float4": "Vecto
 	"int3": "Vector3i", "quaternion": "Quaternion", "Entity": "a node of the match"}
 
 
-## A command's bytes from what this machine's code passed, in its fields' order: its declared defaults, then each
-## value written over its field. "" in `error` when every value fit; else which and what it takes. `entity_of` turns
-## a node into its entity ({birth, lineage}), or {} where it has none.
+## A command's bytes, or a worker's values', from what this machine's code passed, in its fields' order: its declared
+## defaults, then each value written over its field, then what text, lists and maps hold (how many entries, each
+## one's place and size, their bytes: purr_view_cmd_finish's layout, purr/embed_view.h). "" in `error` when every
+## value fit; else which and what it takes. `entity_of` turns a node into its entity ({birth, lineage}), or {} where
+## it has none.
 func encode(t: Dictionary, values: Array, entity_of: Callable) -> Dictionary:
 	var bytes := PackedByteArray()
 	bytes.resize(int(t.get("size", 0)))
@@ -76,16 +92,101 @@ func encode(t: Dictionary, values: Array, entity_of: Callable) -> Dictionary:
 			names.append("%s: %s" % [f.name, GODOT_TYPES.get(f.type, f.type)])
 		return {"error": "takes %d value%s (%s), but %d %s passed" % [fields.size(), "" if fields.size() == 1 else "s",
 			", ".join(names) if not names.is_empty() else "none", values.size(), "was" if values.size() == 1 else "were"]}
+	var entries: Array = []
 	for i in fields.size():
 		var f: Dictionary = fields[i]
-		var why := _put(bytes, int(f.offset), f, values[i], entity_of)
+		var why := _put(bytes, int(f.offset), f, values[i], entity_of, entries)
 		if why != "":
 			return {"error": "`%s` %s, but got %s (%s)" % [f.name, why, var_to_str(values[i]), type_string(typeof(values[i]))]}
+	if not entries.is_empty():
+		var table := PackedByteArray()
+		table.resize(4 + entries.size() * 8)
+		table.encode_u32(0, entries.size())
+		var tail := PackedByteArray()
+		for i in entries.size():
+			while tail.size() % 8 != 0:
+				tail.append(0)
+			table.encode_u32(4 + i * 8, tail.size())
+			table.encode_u32(8 + i * 8, entries[i].size())
+			tail.append_array(entries[i])
+		bytes.append_array(table)
+		bytes.append_array(tail)
 	return {"bytes": bytes, "error": ""}
 
 
-# One value into its field; what it takes where it doesn't fit
-func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable) -> String:
+## The packed arrays a list takes whole
+const PACKED := [TYPE_PACKED_BYTE_ARRAY, TYPE_PACKED_INT32_ARRAY, TYPE_PACKED_INT64_ARRAY, TYPE_PACKED_FLOAT32_ARRAY,
+	TYPE_PACKED_FLOAT64_ARRAY, TYPE_PACKED_STRING_ARRAY, TYPE_PACKED_VECTOR2_ARRAY, TYPE_PACKED_VECTOR3_ARRAY,
+	TYPE_PACKED_COLOR_ARRAY]
+## What a list or a map holds, by its Purr name: [kind, dim, size], as a field of it would say
+const ELEMENTS := {"int": ["int", 1, 4], "float": ["float", 1, 4], "bool": ["bool", 1, 1], "long": ["long", 1, 8],
+	"double": ["double", 1, 8], "byte": ["byte", 1, 1], "string": ["text", 1, 8], "float2": ["float", 2, 8],
+	"float3": ["float", 3, 12], "float4": ["float", 4, 16], "int2": ["int", 2, 8], "int3": ["int", 3, 12],
+	"quaternion": ["plain", 1, 16], "Color": ["plain", 1, 16], "PlayerID": ["plain", 1, 4], "Entity": ["entity", 1, 16]}
+
+
+## A field for one value of the type named `type`, as a list's element or a map's key or value: {} for a type that
+## isn't a plain value or text
+static func element(type: String) -> Dictionary:
+	var e: Array = ELEMENTS.get(type, [])
+	return {"name": "", "type": type, "kind": e[0], "dim": e[1], "size": e[2], "offset": 0} if not e.is_empty() else {}
+
+
+## What `List<float>` holds ("float"), given "List<": "" for a type that isn't one
+static func inner(type: String, opens: String) -> String:
+	var plain := type.get_slice("#", 0)   # a layout's tag (`#map-order-2`) isn't its name
+	return plain.substr(opens.length(), plain.length() - opens.length() - 1).strip_edges() if plain.begins_with(opens) and plain.ends_with(">") else ""
+
+
+## What `Map<int, float>` is keyed by and holds (["int", "float"]): [] for a type that isn't one
+static func pair(type: String) -> Array:
+	var both := inner(type, "Map<")
+	var depth := 0
+	for i in both.length():
+		var ch := both[i]
+		if ch == "<":
+			depth += 1
+		elif ch == ">":
+			depth -= 1
+		elif ch == "," and depth == 0:
+			return [both.substr(0, i).strip_edges(), both.substr(i + 1).strip_edges()]
+	return []
+
+
+# A list's elements' bytes where a packed array has them as the game does: one copy, no walk. Empty for any other.
+func _whole(v, tv: int, ef: Dictionary) -> PackedByteArray:
+	var fits := false
+	match tv:
+		TYPE_PACKED_FLOAT32_ARRAY: fits = ef.kind == "float" and ef.dim == 1
+		TYPE_PACKED_INT32_ARRAY: fits = ef.kind == "int" and ef.dim == 1
+		TYPE_PACKED_BYTE_ARRAY: fits = ef.kind == "byte"
+		TYPE_PACKED_VECTOR2_ARRAY: fits = ef.kind == "float" and ef.dim == 2
+		TYPE_PACKED_VECTOR3_ARRAY: fits = ef.kind == "float" and ef.dim == 3
+		TYPE_PACKED_COLOR_ARRAY: fits = ef.type == "Color"
+	if not fits:
+		return PackedByteArray()
+	var body: PackedByteArray = v.to_byte_array()
+	# A Godot built with double precision keeps a vector's parts as doubles: those are walked
+	return body if body.size() == v.size() * int(ef.size) else PackedByteArray()
+
+
+# Text's bytes, a list's elements or a map's entries, kept after the values: its place there, counted from 1 (0: none)
+func _add_entry(entries: Array, body: PackedByteArray) -> int:
+	if body.is_empty():
+		return 0
+	entries.append(body)
+	return entries.size()
+
+
+func _put_handle(bytes: PackedByteArray, at: int, f: Dictionary, handle: int) -> void:
+	for k in int(f.get("size", 4)):
+		bytes[at + k] = 0
+	bytes.encode_u32(at, handle)
+
+
+# One value into its field; what it takes where it doesn't fit. Text, a list and a map go in `entries`, and the field
+# holds which.
+func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable, entries: Array) -> String:
 	var dim := int(f.get("dim", 0))
 	var kind: String = f.get("kind", "")
 	var type: String = f.get("type", "")
@@ -158,8 +259,55 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable
 				return "is a node in the match or null"
 			bytes.encode_u64(at, e.get("birth", 0))
 			bytes.encode_u64(at + 8, e.get("lineage", 0))
+		"text":
+			if tv != TYPE_STRING and tv != TYPE_STRING_NAME:
+				return "is a String"
+			_put_handle(bytes, at, f, _add_entry(entries, String(v).to_utf8_buffer()))
+		"list":
+			var ef := element(inner(type, "List<"))
+			if ef.is_empty():
+				return "is a %s, which Godot can't pass" % type
+			if tv != TYPE_ARRAY and not tv in PACKED:
+				return "is an Array"
+			var body := _whole(v, tv, ef)
+			if body.is_empty() and v.size() > 0:
+				var each := int(ef.size)
+				body.resize(v.size() * each)
+				body.fill(0)
+				for i in v.size():
+					var why := _put(body, i * each, ef, v[i], entity_of, entries)
+					if why != "":
+						return "holds values each of which %s ([%d] isn't)" % [why, i]
+			_put_handle(bytes, at, f, _add_entry(entries, body))
+		"map":
+			var of := pair(type)
+			var kf := element(of[0]) if of.size() == 2 else {}
+			var vf := element(of[1]) if of.size() == 2 else {}
+			if kf.is_empty() or vf.is_empty():
+				return "is a %s, which Godot can't pass" % type
+			if tv != TYPE_DICTIONARY:
+				return "is a Dictionary"
+			# Its entries as the game reads them: how many, the keys side by side to a multiple of 8, then the values
+			var keys: Array = v.keys()
+			var body := PackedByteArray()
+			if not keys.is_empty():
+				var keys_size := (keys.size() * int(kf.size) + 7) & ~7
+				body.resize(8 + keys_size + keys.size() * int(vf.size))
+				body.fill(0)
+				body.encode_u32(0, keys.size())
+				for i in keys.size():
+					var why := _put(body, 8 + i * int(kf.size), kf, keys[i], entity_of, entries)
+					if why != "":
+						return "has keys each of which %s (%s isn't)" % [why, var_to_str(keys[i])]
+					why = _put(body, 8 + keys_size + i * int(vf.size), vf, v[keys[i]], entity_of, entries)
+					if why != "":
+						return "has values each of which %s ([%s] isn't)" % [why, var_to_str(keys[i])]
+			_put_handle(bytes, at, f, _add_entry(entries, body))
 		_:
-			return "is a %s, which commands from Godot can't send" % type
+			if kind == "plain" and type == "PlayerID" and tv == TYPE_INT and v >= 0 and v <= 0xFFFFFFFF:
+				bytes.encode_u32(at, v)
+				return ""
+			return "is a %s, which Godot can't pass" % type
 	return ""
 
 

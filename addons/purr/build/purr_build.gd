@@ -19,6 +19,9 @@ const HOST_MIGRATION := "cheetah/host_migration"
 const MAX_PLAYERS := "cheetah/max_players"
 ## Project Settings > Cheetah > Max Rewind: historical collider query window in seconds (0 disables history)
 const MAX_REWIND := "cheetah/max_rewind"
+## The autoload that runs the game (PurrRunner), and its script
+const AUTOLOAD := "Purr"
+const RUNNER := "res://addons/purr/runtime/purr_runner.gd"
 
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
@@ -46,7 +49,7 @@ static func find_purr() -> String:
 	if env != "":
 		return env
 	# A purr that happens to be on the PATH is another version's: a released addon's own comes first
-	var own := PurrToolchain.the()
+	var own: PurrToolchain = PurrToolchain.the()
 	if own.named():
 		return own.command() if own.phase == PurrToolchain.Phase.READY else ""
 	var exe := "purr.exe" if OS.get_name() == "Windows" else "purr"
@@ -57,12 +60,67 @@ static func find_purr() -> String:
 	return ""
 
 
-func _uses_csharp() -> bool:
-	if PurrBuildCSharp.find_scripts("res://").is_empty():
+## The project's simulated scripts by language: {"gd": [res:// paths], "cs": [res:// paths]}. A game's simulation is
+## in one of them; scripts that aren't simulated (a HUD, a menu, a view) are in either, and mix freely. Its GDScript is
+## only looked through where it has simulated C# (the GDScript build reads it anyway).
+func simulated_languages() -> Dictionary:
+	var cs := PurrBuildCSharp.find_scripts("res://")
+	var paths := PackedStringArray()
+	if not cs.is_empty():
+		var gd := []
+		_find_scripts("res://", gd)
+		for s in gd:
+			paths.append(s.path)
+	return {"gd": paths, "cs": cs}
+
+
+## What's wrong with a project whose simulation is in both languages, "" for one that isn't
+static func mixed_languages(found: Dictionary) -> String:
+	if found.gd.is_empty() or found.cs.is_empty():
+		return ""
+	return ("Purr: this project has simulated GDScript (%s) and simulated C# (%s), and a game's simulation is written in one "
+		+ "language. Keep the simulated scripts of one language and make the others plain, as a HUD, a menu or a view is (those "
+		+ "mix freely with either, and call the simulation's commands and read its state), or move them to the other "
+		+ "language. A .purr library is reachable from both.") % [_listed(found.gd), _listed(found.cs)]
+
+
+static func _listed(paths: PackedStringArray) -> String:
+	var shown := paths.slice(0, 5)
+	return ", ".join(shown) + ((" and %d more" % (paths.size() - shown.size())) if paths.size() > shown.size() else "")
+
+
+## Which bindings the project's .purr libraries get: C# where it's a .NET project (a .csproj), GDScript where it has a
+## script of its own in GDScript, or isn't a .NET project. Both where both: the libraries are reachable from either.
+func _bindings() -> Dictionary:
+	var csharp := false
+	for file in DirAccess.get_files_at("res://"):
+		if file.get_extension() == "csproj":
+			csharp = true
+	return {"cs": csharp, "gd": not csharp or _has_gd("res://")}
+
+
+## The runner's autoload, `Purr`, which plays the game. The plugin adds it when the editor opens the project; a project set
+## up without the editor (project.godot written by hand, `--import`, then a build from a script) gets it from its first
+## build, so what that build makes runs.
+static func add_autoload() -> void:
+	if ProjectSettings.has_setting("autoload/" + AUTOLOAD):
+		return
+	ProjectSettings.set_setting("autoload/" + AUTOLOAD, "*" + RUNNER)
+	if ProjectSettings.save() != OK:
+		push_error("Purr: can't save project.godot, so the game has no Purr autoload to run it. Add `%s=\"*%s\"` under [autoload] in project.godot." % [AUTOLOAD, RUNNER])
+
+
+func _has_gd(dir: String) -> bool:
+	var d := DirAccess.open(dir)
+	if d == null:
 		return false
-	var gd_scripts := []
-	_find_scripts("res://", gd_scripts)
-	return gd_scripts.is_empty()
+	for file in d.get_files():
+		if file.get_extension() == "gd" and not file.ends_with(".purr.gd"):
+			return true
+	for sub in d.get_directories():
+		if not sub.begins_with(".") and not (dir == "res://" and sub == "addons") and not d.is_link(sub) and _has_gd(dir.path_join(sub)):
+			return true
+	return false
 
 
 # On first import Godot must see the generated class_name scripts before it loads the main scene.
@@ -70,14 +128,26 @@ func import_libraries() -> bool:
 	var exe := find_purr()
 	if exe == "" or not FileAccess.file_exists(exe):
 		return true # The normal build waits for the toolchain.
+	diagnostics.clear()
+	# A C# project's lowering, said as the addon starts rather than after its first `dotnet build`
+	if not PurrBuildCSharp.find_scripts("res://").is_empty() and PurrBuildCSharp.find_purr_cs(exe) == "":
+		_general(PurrBuildCSharp.missing_purr_cs(exe))
+		return false
 	var inputs := shared.discover()
-	return publish_libraries(shared.check(exe, (not inputs.is_empty() or shared.has_packages) and _uses_csharp(), inputs))
+	var bindings := _bindings()
+	return publish_libraries(shared.check(exe, bindings.cs, inputs, bindings.gd))
 
 
 # No scene access or editor settings on this path. Safe to run on the save worker.
 func check_libraries() -> bool:
-	cs_build = PurrBuildCSharp.new() if _uses_csharp() else null
-	return shared.check(purr_path, cs_build != null, shared.discover())
+	var found := simulated_languages()
+	var mixed := mixed_languages(found)
+	cs_build = PurrBuildCSharp.new() if mixed == "" and not found.cs.is_empty() else null
+	if mixed != "":
+		shared.error = mixed
+		return false
+	var bindings := _bindings()
+	return shared.check(purr_path, bindings.cs, shared.discover(), bindings.gd)
 
 
 func publish_libraries(checked: bool) -> bool:
@@ -97,7 +167,7 @@ func publish_libraries(checked: bool) -> bool:
 func prepare(full: bool, release := false, server := "", system := "") -> Dictionary:
 	var begun := begin(full)
 	if waiting and waits:
-		var own := PurrToolchain.the()
+		var own: PurrToolchain = PurrToolchain.the()
 		while own.phase == PurrToolchain.Phase.FETCHING:
 			OS.delay_msec(50)
 		waiting = false
@@ -112,13 +182,18 @@ func prepare(full: bool, release := false, server := "", system := "") -> Dictio
 	return bake(full, release, server, system)
 
 
+## A build in this process failed and said why: the runner started after it (a script's `godot --script` run that builds,
+## then quits) has nothing to add about the game that isn't there (runtime/purr_runner.gd)
+const FAILED_MARK := &"purr_build_failed"
+
+
 func begin(full: bool) -> bool:
 	diagnostics.clear()
 	output = ""
 	ok = false
 	waiting = false
 	purr_path = find_purr()
-	var own := PurrToolchain.the()
+	var own: PurrToolchain = PurrToolchain.the()
 	if purr_path == "" and own.named():
 		if own.missing != "":
 			_general("Purr: " + own.missing)
@@ -140,7 +215,7 @@ func begin(full: bool) -> bool:
 
 
 func compile_csharp(exe: String, release := false) -> bool:
-	if cs_build.compile_scripts(exe, RELEASE_OUT if release else OUT, SOURCE):
+	if cs_build.compile_scripts(exe, purr_path, RELEASE_OUT if release else OUT, SOURCE):
 		return true
 	diagnostics.append_array(cs_build.diagnostics)
 	output = cs_build.output
@@ -186,7 +261,8 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 		_general("Purr: couldn't start %s. Check that it's a purr for this system." % purr_path)
 		return false
 	if code != 0 and _errors() == 0:
-		_general("Purr: purr %s failed with code %d:\n%s" % [args[0], code, output.strip_edges()])
+		# `purr unity` is the command that builds a host's game, Godot's too: the developer is told of the build
+		_general("Purr: building the game failed (purr %s, code %d):\n%s" % [args[0], code, output.strip_edges()])
 	var authenticator := PurrAuthentication.named()
 	var why := PurrAuthentication.problem(authenticator) if authenticator != "" else ""
 	if why != "":
@@ -196,6 +272,16 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 
 
 func run(full: bool, release := false, server := "", system := "") -> bool:
+	add_autoload()
+	var built := _run(full, release, server, system)
+	if not built and not waiting and not Engine.is_editor_hint():
+		Engine.set_meta(FAILED_MARK, true)
+	elif built and full and server == "" and Engine.has_meta(FAILED_MARK):
+		Engine.remove_meta(FAILED_MARK)
+	return built
+
+
+func _run(full: bool, release: bool, server: String, system: String) -> bool:
 	var plan := prepare(full, release, server, system)
 	if not plan.get("ok", false):
 		return false
@@ -213,10 +299,11 @@ func run(full: bool, release := false, server := "", system := "") -> bool:
 ## Lowers every simulated script and the main scene into res://.godot/purr/src: the lowering, or null after saying
 ## what's wrong
 func lower_project() -> PurrLower:
+	var errors_before := _errors()
 	var scripts := []
-	_find_scripts("res://", scripts)
-	var scene := _main_scene(scripts)
 	var lower := PurrLower.new()
+	_find_scripts("res://", scripts, lower.plain_scripts)
+	var scene := _main_scene(scripts)
 	lower.shared_types = shared.types
 	lower.shared_helpers = shared.helpers
 	var actions := {}
@@ -229,6 +316,10 @@ func lower_project() -> PurrLower:
 	var title: String = ProjectSettings.get_setting("application/config/name", "Game")
 	var simulated := _simulated_paths(scripts)
 	lower.scene_reader = func(path: String) -> Dictionary: return _scene_root(path, simulated)
+	# A scene simulated code changes to: its nodes as the main scene's (notes/godot/scene-loads.md)
+	lower.main_scene = ProjectSettings.get_setting("application/run/main_scene", "")
+	lower.level_reader = func(path: String): return _scene_nodes(path, simulated)
+	lower.levels_finder = func() -> Array: return _level_scenes(simulated)
 	lower.gravity = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
@@ -247,7 +338,7 @@ func lower_project() -> PurrLower:
 			continue
 		diagnostics.append({"file": e.file, "line": e.line, "col": e.col, "severity": "error", "code": e.code,
 			"message": e.message, "notes": []})
-	if not lower.errors.is_empty():
+	if not lower.errors.is_empty() or _errors() > errors_before:   # or a scene's node in the wrong place
 		return null
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SOURCE))
 	var cs_scene := SOURCE.path_join("scene.purr")
@@ -259,7 +350,7 @@ func lower_project() -> PurrLower:
 		PurrBuildAnimator.write_clips(lower._baked_animators.values(), SOURCE)
 	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
 	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
-	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines)):
+	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines, lower.host_names())):
 		return null
 	# Built-in packages used by the game (physics, geometry, chunks, behaviortrees)
 	var packages := SOURCE.path_join("purr.packages")
@@ -281,13 +372,15 @@ func lower_project() -> PurrLower:
 	elif FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
-		"nodes": lower.nodes, "scenes": lower.scenes, "components": lower.components, "views": lower.views, "system_views": lower.system_views}, "  "))
+		"nodes": lower.nodes, "scenes": lower.scenes, "levels": _levels_shown(lower.levels), "components": lower.components, "views": lower.views, "system_views": lower.system_views,
+		"screen": lower.screen_sampler()}, "  "))
 	return lower
 
 
 ## game.purr.map, as Unity's lowered C# has its own: a line for each line of game.purr a script's line became,
-## `purr line<TAB>path<TAB>line<TAB>column` (the script's path as this machine has it; the column 1)
-static func lines_map(lines: Array) -> String:
+## `purr line<TAB>path<TAB>line<TAB>column` (the script's path as this machine has it; the column 1), and a
+## `name<TAB>Purr's<TAB>GDScript's` line for each function purr may name in a message
+static func lines_map(lines: Array, names := {}) -> String:
 	var out := PackedStringArray()
 	var paths := {}
 	for i in lines.size():
@@ -299,6 +392,8 @@ static func lines_map(lines: Array) -> String:
 		if not paths.has(file):
 			paths[file] = ProjectSettings.globalize_path(file).replace("\\", "/")
 		out.append("%d\t%s\t%d\t1" % [i + 1, paths[file], line])
+	for purr: String in names:
+		out.append("name\t%s\t%s" % [purr, names[purr]])
 	return "\n".join(out) + "\n"
 
 
@@ -332,8 +427,10 @@ const CLASS_NAME := "(?m)^class_name\\s+(\\w+)"
 
 
 # The project's simulated scripts: every .gd outside addons/ and .godot/ that extends a Simulated base, or a script
-# that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down
-func _find_scripts(dir: String, out: Array) -> void:
+# that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down. `plain` takes the others that say
+# `worker`: a plain script starts a simulated script's worker too, which the lowering has to know of
+# (PurrLower.plain_scripts).
+func _find_scripts(dir: String, out: Array, plain = null) -> void:
 	var all := []
 	_gd_files(dir, all)
 	var simulated := {}   # path: true
@@ -360,6 +457,8 @@ func _find_scripts(dir: String, out: Array) -> void:
 	for s in all:
 		if simulated.has(s.path):
 			out.append(s)
+		elif plain != null and s.text.contains("worker"):
+			plain.append(s)
 
 
 # The project's events autoloads: each script that extends SimulatedEvents, with the name Project Settings' Autoload
@@ -464,28 +563,121 @@ static func _simulated_paths(scripts: Array) -> Dictionary:
 # The main scene's nodes the match has, as the scene places them: those that carry a simulated script, and the static
 # bodies (scenery, whatever their script)
 func _main_scene(scripts: Array) -> Array:
-	var simulated := _simulated_paths(scripts)
-	var path: String = ProjectSettings.get_setting("application/run/main_scene", "")
+	var found = _scene_nodes(ProjectSettings.get_setting("application/run/main_scene", ""), _simulated_paths(scripts))
+	return found if found != null else []
+
+
+## A scene's nodes the match has, as the scene places them (the main scene's, or a level's simulated code changes to);
+## null where there's no scene at `path`
+func _scene_nodes(path: String, simulated: Dictionary):
 	if path == "" or not ResourceLoader.exists(path):
-		return []
+		return null
 	var packed := load(path) as PackedScene
 	if packed == null:
-		return []
+		return null
 	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
 	var out := []
 	_walk(root, root, simulated, out)
-	root.free()
+	free_instance(root)
 	return out
 
 
-func _walk(root: Node, node: Node, simulated: Dictionary, out: Array) -> void:
+## Frees a scene the build instantiated to read, with the nodes its scripts made as their fields' first values
+## (`var hud := Label.new()`) and never put under it: nothing else frees those, and they'd be leaked at exit
+static func free_instance(root: Node) -> void:
+	var made: Array[Node] = []
+	_made_by_fields(root, root, made)
+	root.free()
+	for n in made:
+		if is_instance_valid(n):
+			n.free()
+
+
+static func _made_by_fields(root: Node, node: Node, made: Array[Node]) -> void:
+	if node.get_script() != null:
+		for p in node.get_property_list():
+			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE and (p.type == TYPE_OBJECT or p.type == TYPE_ARRAY):
+				var value: Variant = node.get(p.name)
+				for v: Variant in (value if value is Array else [value]):
+					if v is Node and is_instance_valid(v) and v != root and v.get_parent() == null and not made.has(v):
+						made.append(v)
+						_made_by_fields(root, v, made)
+	for child in node.get_children():
+		_made_by_fields(root, child, made)
+
+
+# The project's scenes a change to a path worked out as the game runs may load: each one with a node of the match whose
+# root isn't a simulated node (that's a scene code instantiates). Provisional: Godot has no list of a game's levels, as
+# Unity's Build Settings is one
+func _level_scenes(simulated: Dictionary) -> Array:
+	var paths := []
+	_scene_files("res://", paths)
+	var out := []
+	for path in paths:
+		var packed := load(path) as PackedScene
+		if packed == null:
+			continue
+		var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+		var script := root.get_script() as Script
+		var plain := script == null or not simulated.has(script.resource_path)
+		var some := []
+		if plain:
+			var said := diagnostics.size()
+			_walk(root, root, simulated, some)
+			diagnostics.resize(said)   # a stray component is said when the level is read for the build, not here too
+		free_instance(root)
+		if plain and some.any(func(n): return n.get("class", "") != ""):
+			out.append(path)
+	return out
+
+
+func _scene_files(dir: String, out: Array) -> void:
+	var d := DirAccess.open(dir)
+	if d == null:
+		return
+	for sub in d.get_directories():
+		if sub.begins_with(".") or (dir == "res://" and sub == "addons") or d.is_link(sub):
+			continue
+		_scene_files(dir.path_join(sub), out)
+	for file in d.get_files():
+		if file.get_extension() == "tscn":
+			out.append(dir.path_join(file))
+
+
+# What the runner needs of each level (godot.json's `levels`, PurrRunner._show_level): its path, and its nodes and
+# components as the main scene's are listed
+static func _levels_shown(levels: Array) -> Array:
+	return levels.map(func(l: Dictionary) -> Dictionary: return {"path": l.path, "nodes": l.nodes, "components": l.components})
+
+
+func _walk(root: Node, node: Node, simulated: Dictionary, out: Array, above := {}) -> void:
+	if _is_component_node(node, simulated) and (above.is_empty() or above.has("joint")):
+		_stray_component(root, node)
 	var d := describe(root, node, simulated)
 	if not d.is_empty():
 		out.append(d)
 		out.append_array(d.get("more", []))   # a TileMapLayer's other physics layers, each a body of its own
 		d.erase("more")
 	for child in node.get_children():
-		_walk(root, child, simulated, out)
+		_walk(root, child, simulated, out, d)
+
+
+# Whether a node's script is a SimulatedComponent's
+static func _is_component_node(node: Node, simulated: Dictionary) -> bool:
+	var script := node.get_script() as Script
+	if script == null:
+		return false
+	var kind = simulated.get(script.resource_path)
+	return (typeof(kind) == TYPE_STRING and kind == "component") or is_component_script(script)
+
+
+# A SimulatedComponent whose parent the match has no entity for: its fields would go nowhere
+func _stray_component(root: Node, node: Node) -> void:
+	var where := root.scene_file_path if root.scene_file_path != "" else str(ProjectSettings.get_setting("application/run/main_scene", ""))
+	var cls := (node.get_script() as Script).get_global_name()
+	diagnostics.append({"file": where, "line": 0, "col": 0, "severity": "error", "code": "",
+		"message": "Purr: %s (%s, a SimulatedComponent) isn't right under a simulated node, whose entity its fields go on. Move it under the simulated node or body it belongs to, in %s." % [
+			str(root.get_path_to(node)), cls if cls != "" else node.get_script().resource_path.get_file(), where], "notes": []})
 
 
 # A scene code instantiates: its root, described as a node of the main scene is
@@ -494,13 +686,15 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 	if packed == null:
 		return {}
 	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+	if _is_component_node(root, simulated):
+		_stray_component(root, root)
 	var d := describe(root, root, simulated)
 	if not d.is_empty():
 		# Its nodes under the root the match has (bodies, simulated nodes, joints), each placed in the root's own frame,
 		# as code puts the root where it wants it
 		var nested := []
 		for child in root.get_children():
-			_walk(root, child, simulated, nested)
+			_walk(root, child, simulated, nested, d)
 		if root is Node2D:
 			var to_root_2d := PurrBuild2D.from_root(root as Node2D)
 			for n in nested:
@@ -514,7 +708,7 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 				at.position = to_root * (at.position as Vector3)
 				at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
 		d["nested"] = nested
-	root.free()
+	free_instance(root)
 	return d
 
 
@@ -600,16 +794,25 @@ static func _child_components(root: Node, node: Node, simulated: Dictionary) -> 
 	return comps
 
 
-## The nodes a script's slots hold in the Inspector: {field: the node's path from the root, or an array of them}
+## The nodes a script's slots hold in the Inspector: {field: the node's path from the root, or an array of them, where
+## an empty slot is "" (the null entity, so the others keep their index)}. A SimulatedComponent child is named by its
+## parent, whose entity it is on (notes/godot/components.md).
 static func links(root: Node, fields: Dictionary) -> Dictionary:
 	var out := {}
 	for name in fields:
 		var v = fields[name]
 		if v is Node:
-			out[name] = str(root.get_path_to(v))
+			out[name] = _link_path(root, v)
 		elif v is Array and v.any(func(one): return one is Node):
-			out[name] = v.filter(func(one): return one is Node).map(func(one): return str(root.get_path_to(one)))
+			out[name] = v.map(func(one): return _link_path(root, one) if one is Node else "")
 	return out
+
+
+static func _link_path(root: Node, node: Node) -> String:
+	var s := node.get_script() as Script
+	if s != null and node != root and node.get_parent() != null and is_component_script(s):
+		node = node.get_parent()
+	return str(root.get_path_to(node))
 
 
 ## A Joint3D as the match has it: {path, joint: {kind, a, b (paths from the root, "" for the world), position, rotation
@@ -801,6 +1004,24 @@ static func _body(node: Node) -> Dictionary:
 	return b
 
 
+## A file a diagnostic names, as every diagnostic names one: `res://ball.gd` for a file of the project, whether
+## purr said it from the folder it ran in (`ball.gd`) or whole (`D:/game/ball.gd`); a file outside it, whole
+static func res_path(file: String) -> String:
+	var f := file.replace("\\", "/")
+	if f == "" or f.begins_with("res://"):
+		return f
+	var root := ProjectSettings.globalize_path("res://").replace("\\", "/")
+	if not root.ends_with("/"):
+		root += "/"
+	var windows := OS.get_name() == "Windows"
+	if (f.to_lower() if windows else f).begins_with(root.to_lower() if windows else root):
+		return "res://" + f.substr(root.length())
+	# Godot runs a project in its folder, purr in Godot's
+	if f.is_relative_path() and FileAccess.file_exists("res://" + f.simplify_path()):
+		return "res://" + f.simplify_path()
+	return f
+
+
 # Reads `res://.godot/purr/src/game.purr.map` (emitted by purr-cs --line-map) so C# Purr diagnostics map back to .cs lines.
 static func _load_line_map() -> Dictionary:
 	var path := SOURCE.path_join(GAME + ".map")
@@ -818,8 +1039,7 @@ static func _load_line_map() -> Dictionary:
 		var f := parts[1].replace("\\", "/")
 		if f == "":
 			continue
-		if f.begins_with(root):
-			f = "res://" + f.substr(root.length())
+		f = res_path(f)
 		map[pline] = {"file": f, "line": int(parts[2]), "col": int(parts[3])}
 	return map
 
@@ -856,6 +1076,8 @@ func _read(text: String, lower: PurrLower) -> void:
 					d.file = from.file
 					d.line = from.line
 					d.col = int(from.get("col", 1))
+					if lower != null:   # said in GDScript's words, of the script it came from
+						d.message = PurrLower.gd_words(d.message, true)
 					d.notes.append("in the generated Purr (res://.godot/purr/src/game.purr:%d:%d)" % [at, col])
 				else:
 					d.file = SOURCE.path_join(GAME)
@@ -864,6 +1086,8 @@ func _read(text: String, lower: PurrLower) -> void:
 							d.notes.append("in Project Settings > Cheetah. Fix the setting and build again.")
 						else:
 							d.notes.append("in code generated from the main scene or the Input Map. Change them and build again. If it stays, report it as an addon bug.")
+			if d.file == file:
+				d.file = res_path(file)
 			diagnostics.append(d)
 			last = d
 			continue

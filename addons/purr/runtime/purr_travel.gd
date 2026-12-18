@@ -14,13 +14,13 @@ enum State { OFF, NONE, LIVE, PAUSED, REPLAY }
 var problem := ""
 ## Who is told the match's state: the editor
 var tell := func(state: Dictionary) -> void: EngineDebugger.send_message(NAME + ":state", [state, problem])
-var _runner: PurrRunner
+var _runner: Node   # the PurrRunner: not named, as the runner names this class, and a cycle of names leaks both at exit
 var _show := -1      # the tick to show at the next frame: a drag asks for many between two, and the last is enough
 var _since := 0.0
 var _keeping := false
 
 
-func follow(runner: PurrRunner) -> void:
+func follow(runner: Node) -> void:
 	_runner = runner
 	runner.add_child(self)
 

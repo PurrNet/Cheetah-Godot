@@ -15,7 +15,7 @@ var say := func(what: String, data: Array) -> void:
 		session.send_message(PurrTravel.NAME + ":" + what, data)
 ## The buttons, by what they do
 var buttons := {}
-var bar: Bar
+var bar: _Bar
 var note: Label
 var _where: Label
 var _keep: SpinBox
@@ -51,7 +51,7 @@ func _init() -> void:
 	_keep.value = float(settings.get_setting(KEEP_SETTING)) if settings.has_setting(KEEP_SETTING) else KEEP_SECONDS
 	_keep.value_changed.connect(_kept)
 	row.add_child(_keep)
-	bar = Bar.new()
+	bar = _Bar.new()
 	bar.chosen.connect(_chosen)
 	add_child(bar)
 	note = Label.new()
@@ -172,7 +172,7 @@ func _choose(save: bool) -> void:
 
 
 ## The ticks kept, as a bar with the tick shown marked: clicked or dragged, it asks for another
-class Bar extends Control:
+class _Bar extends Control:
 	signal chosen(tick: int)
 	var _state := {}
 	var _dragging := false

@@ -10,14 +10,18 @@ enum PathStatus {
 }
 
 ## Result of [method NavMesh.raycast].
-class Hit extends RefCounted:
+const Hit = _Hit
+# (the class itself is _Hit: Godot refuses an inner class named like a game's own class_name)
+class _Hit extends RefCounted:
 	## True when the ray left the walkable surface before reaching the target.
 	var hit: bool = false
 	## Where the ray hit the walkable boundary (or the target if clear).
 	var point: Vector3 = Vector3.ZERO
 
 ## Result of [method NavMesh.nearest].
-class NearestPoint extends RefCounted:
+const NearestPoint = _NearestPoint
+# (the class itself is _NearestPoint: Godot refuses an inner class named like a game's own class_name)
+class _NearestPoint extends RefCounted:
 	## True when a walkable triangle was found.
 	var found: bool = false
 	## Triangle index on the NavMesh, or -1 if none.
@@ -26,7 +30,9 @@ class NearestPoint extends RefCounted:
 	var point: Vector3 = Vector3.ZERO
 
 ## A navigation mesh of triangles. Up is +Y and triangles face up.
-class NavMesh extends RefCounted:
+const NavMesh = _NavMesh
+# (the class itself is _NavMesh: Godot refuses an inner class named like a game's own class_name)
+class _NavMesh extends RefCounted:
 	var vertices: Array[Vector3] = []
 	var indices: Array[int] = []
 	var areas: Array[int] = []
@@ -34,8 +40,8 @@ class NavMesh extends RefCounted:
 	var built: bool = false
 
 	## Builds a NavMesh from a [Geometry.MeshData] surface.
-	static func from_mesh(_mesh: Geometry.MeshData) -> NavMesh:
-		return NavMesh.new()
+	static func from_mesh(_mesh: Geometry.MeshData) -> _NavMesh:
+		return new()
 
 	## Number of triangles in the mesh.
 	func triangle_count() -> int:
@@ -46,13 +52,13 @@ class NavMesh extends RefCounted:
 		return false
 
 	## Nearest point on a walkable triangle matching [param mask] (-1 matches every area).
-	func nearest(_point: Vector3, _mask: int = -1) -> NearestPoint:
-		return NearestPoint.new()
+	func nearest(_point: Vector3, _mask: int = -1) -> _NearestPoint:
+		return _NearestPoint.new()
 
 	## Finds the shortest path from [param from] to [param to] and writes it into [param corners].
 	func find_path(_from: Vector3, _to: Vector3, _corners: Array[Vector3], _mask: int = -1) -> PathStatus:
 		return PathStatus.INVALID
 
 	## Casts a ray along the walkable surface from [param from] to [param to].
-	func raycast(_from: Vector3, _to: Vector3, _mask: int = -1) -> Hit:
-		return Hit.new()
+	func raycast(_from: Vector3, _to: Vector3, _mask: int = -1) -> _Hit:
+		return _Hit.new()

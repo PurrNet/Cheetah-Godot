@@ -80,7 +80,7 @@ func _materialize() -> void:
 	_singletons = {}
 	_events = []
 	if _lazy_sim != null and _lazy_schema != null and _lazy_sim.is_running():
-		var full := PurrPacket.read(_lazy_sim.view(), _lazy_schema)
+		var full := read(_lazy_sim.view(), _lazy_schema)
 		_entities = full._entities
 		_singletons = full._singletons
 		_events = full._events
@@ -88,7 +88,7 @@ func _materialize() -> void:
 
 
 static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
-	var p := PurrPacket.new()
+	var p := new()
 	if bytes.is_empty():
 		return p
 	if bytes.size() < HEADER or bytes.decode_u32(0) != MAGIC:
@@ -164,6 +164,81 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 				r += record
 		at = _align8(body + size)
 	return p
+
+
+## What a worker returned (PurrWebSimulation.work_result): its result's packet has one singleton, of the worker's
+## result type, whose `value` it is. [whether it could be read, the value]: text a String, a map a Dictionary, a list
+## an Array, or a packed array where Godot has one of its elements.
+static func read_result(bytes: PackedByteArray, schema: PurrSchema) -> Array:
+	if schema == null or bytes.size() < HEADER or bytes.decode_u32(0) != MAGIC or bytes.decode_u32(4) != VERSION:
+		return [false, null]
+	var p := new()
+	var field := {}
+	var value_at := -1
+	var at := _align8(HEADER + bytes.decode_u32(36) * ENTITY)
+	for s in bytes.decode_u32(40):
+		if at + SECTION > bytes.size():
+			return [false, null]
+		var kind := bytes.decode_u32(at)
+		if kind == STRINGS:
+			p._strings_at = at
+		elif kind == SINGLETON and value_at < 0:
+			var t: Dictionary = schema.type_at(bytes.decode_u32(at + 4))
+			if t.get("kind", "") == "work":
+				for f in t.get("fields", []):
+					if f.name == "value" and at + SECTION + int(f.offset) + int(f.size) <= bytes.size():
+						field = f
+						value_at = at + SECTION + int(f.offset)
+		at = _align8(at + SECTION + bytes.decode_u32(at + 16))
+	if value_at < 0:
+		return [false, null]
+	return [true, p._value(bytes, bytes, value_at, field, schema, 0)]
+
+
+# A value at `at` in `from` (the packet, or an entry of its STRINGS), whole: what text, a list and a map hold is in
+# the packet's STRINGS, by the handle the field has
+func _value(bytes: PackedByteArray, from: PackedByteArray, at: int, f: Dictionary, schema: PurrSchema, depth: int) -> Variant:
+	var kind: String = f.get("kind", "")
+	if kind != "text" and kind != "list" and kind != "map":
+		return schema._field(from, at, f)
+	var body := _entry(bytes, from.decode_u32(at)) if depth < 16 else PackedByteArray()
+	if kind == "text":
+		return body.get_string_from_utf8()
+	var type: String = f.get("type", "")
+	if kind == "list":
+		var ef := PurrSchema.element(PurrSchema.inner(type, "List<"))
+		if ef.is_empty():
+			return []
+		# Numbers in one copy, as the packed array Godot has of them
+		if ef.kind == "float" and ef.dim == 1:
+			return body.to_float32_array()
+		if ef.kind == "int" and ef.dim == 1:
+			return body.to_int32_array()
+		return _each(bytes, body, ef, schema, depth)
+	var out := {}
+	var of := PurrSchema.pair(type)
+	var kf := PurrSchema.element(of[0]) if of.size() == 2 else {}
+	var vf := PurrSchema.element(of[1]) if of.size() == 2 else {}
+	if kf.is_empty() or vf.is_empty() or body.size() < 8:
+		return out
+	var count := body.decode_u32(0)
+	var keys_size := (count * int(kf.size) + 7) & ~7
+	if 8 + keys_size + count * int(vf.size) > body.size():
+		return out
+	for i in count:
+		out[_value(bytes, body, 8 + i * int(kf.size), kf, schema, depth + 1)] = _value(bytes, body, 8 + keys_size + i * int(vf.size), vf, schema, depth + 1)
+	return out
+
+
+# A list's elements, one at a time
+func _each(bytes: PackedByteArray, body: PackedByteArray, ef: Dictionary, schema: PurrSchema, depth: int) -> Array:
+	var out := []
+	var each := int(ef.size)
+	@warning_ignore("integer_division")
+	out.resize(body.size() / each)
+	for i in out.size():
+		out[i] = _value(bytes, body, i * each, ef, schema, depth + 1)
+	return out
 
 
 # STRINGS carries list payloads and UTF-8 bytes. The field stores a one-based entry handle.

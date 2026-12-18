@@ -29,9 +29,9 @@ enum Reason {
 ##       if reason == Session.Reason.DENIED: login.show_error(message))
 static var disconnected: Signal:
 	get:
-		var runner := _runner()
+		var runner: Variant = _runner()
 		if runner == null:
-			push_error("Purr: Session.disconnected needs the Purr autoload. Turn on the Cheetah plugin in Project Settings > Plugins.")
+			push_error("Purr: Session.disconnected isn't there, as " + Simulated._no_runner())
 			return Signal()
 		return runner.disconnected
 
@@ -39,7 +39,7 @@ static var disconnected: Signal:
 ## What others join with: a room code, or "<address>:<port>" on Godot's UDP. "" while the match isn't open.
 static var room: String:
 	get:
-		var runner := _runner()
+		var runner: Variant = _runner()
 		return str(runner.status.get("room", "")) if runner else ""
 
 
@@ -100,86 +100,86 @@ static func unban(player: int) -> bool:
 
 ## Keeps the last `seconds` of ticks for time travel and recording. 0 turns it off.
 static func set_time_travel(seconds: float) -> void:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	if runner:
 		runner.set_time_travel(seconds)
 
 
 ## Pauses the match or recording, to look at earlier ticks.
 static func pause() -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.pause() if runner else false
 
 
 ## Resumes the match from its latest tick, or the recording.
 static func resume() -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.resume() if runner else false
 
 
 ## While paused, moves one tick forward.
 static func step() -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.step() if runner else false
 
 
 ## While paused or replaying, shows the world after `tick` ticks.
 static func show_tick(tick: int) -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.show_tick(tick) if runner else false
 
 
 ## While paused on an earlier tick, continues the match from there.
 static func continue_from_here() -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.continue_from_here() if runner else false
 
 
 ## Returns the current recording (`.purrrec`), or nothing if time travel is off.
 static func recording() -> PackedByteArray:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.recording() if runner else PackedByteArray()
 
 
 ## Saves the current recording (`.purrrec`) to `path`.
 static func save_recording(path: String) -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.save_recording(path) if runner else false
 
 
 ## Replays a `.purrrec` recording from its first tick, paused.
 static func replay(bytes: PackedByteArray) -> bool:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.replay(bytes) if runner else false
 
 
 ## Stops the replay and returns to the match.
 static func end_replay() -> void:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	if runner:
 		runner.end_replay()
 
 
 ## The time travel state: `first`, `kept`, `last`, `shown`, `hash`, `paused` and more.
 static func travel() -> Dictionary:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.travel() if runner else {}
 
 
 ## The full state at the shown tick.
 static func inspect_packet() -> PackedByteArray:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	return runner.inspect_packet() if runner else PackedByteArray()
 
 
-static func _runner() -> PurrRunner:
+static func _runner() -> Node:
 	var tree := Engine.get_main_loop() as SceneTree
-	return tree.root.get_node_or_null("Purr") as PurrRunner if tree else null
+	return tree.root.get_node_or_null("Purr") if tree else null
 
 
-static func _ask(kind: PurrRunner.Request, text := "", number := 0) -> bool:
-	var runner := _runner()
+static func _ask(kind: int, text := "", number := 0) -> bool:
+	var runner: Variant = _runner()
 	if runner == null:
-		push_error("Purr: Session needs the Purr autoload. Turn the Cheetah plugin on in Project Settings > Plugins.")
+		push_error("Purr: Session can't reach a match, as " + Simulated._no_runner())
 		return false
 	return runner.request(kind, text, number)

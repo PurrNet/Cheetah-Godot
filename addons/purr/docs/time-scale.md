@@ -28,20 +28,25 @@ var ticks := 0
 var raw_dt := 0.0
 var raw_t := 0.0
 
+
 func _ready() -> void:
 	Simulated.on(tick, _sample)
 	Simulated.command(pause).with_sender()
 	Simulated.command(slow).with_sender()
 	Simulated.command(resume).with_sender()
 
+
 func pause(_sender: int) -> void:
 	Match.time_scale = 0.0
+
 
 func slow(_sender: int) -> void:
 	Match.time_scale = 0.5
 
+
 func resume(_sender: int) -> void:
 	Match.time_scale = 1.0
+
 
 func _sample(_delta: float) -> void:
 	step = Match.delta_time
@@ -59,6 +64,8 @@ func _sample(_delta: float) -> void:
 ## Clock members
 
 Every engine has the same ten members on `Match`, in its own casing.
+
+`Match.time_since_level_load`, the match's time since its scene last changed, is in [Scene loads](scene-loads.md).
 
 | Member | Type | Meaning |
 |---|---|---|
@@ -83,3 +90,9 @@ Every engine has the same ten members on `Match`, in its own casing.
   now (faster than `1` would run more than one fixed physics step per tick).
 - **Physics and waits**: while paused (`0`), per-tick methods still run with a `0` scaled delta, commands and events
   still arrive (so a command can resume the match), the physics step is held, and timed waits pause until resumed.
+- **Real seconds while slowed**: to time something in seconds the scale doesn't stretch (slow motion that lasts three
+  seconds), add up the unscaled delta (`unscaledDeltaTime`, `unscaled_delta_time`, `UnscaledDeltaTime`) or compare the
+  unscaled time.
+
+- **A tick function's `delta`** (`func _move(delta: float)`) is `Match.delta_time`: the tick's length times the scale,
+  `0` while paused. Move by it as you would by Godot's `delta`, and the move follows slow motion and pausing.

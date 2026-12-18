@@ -22,6 +22,13 @@ minutes.
 3. Turn on **Project > Project Settings > Plugins > PurrNet Cheetah**.
 4. Press Play.
 
+By hand instead: unzip it and copy its `addons/purr` folder into your project's `addons` folder, so that the file
+`res://addons/purr/plugin.cfg` exists. One copy only: a folder one level too deep (`addons/purr/purr/` or
+`addons/addons/purr/`) beside another makes Godot load the addon twice. Then tick the plugin as in step 3.
+
+On a machine that never opens the editor (a CI runner), write the plugin's two lines into `project.godot` yourself:
+[Tests without a window](docs/testing.md#set-up-the-project-without-the-editor).
+
 The addon downloads `purr`, which builds your game, the first time it's needed. Play waits until it is there.
 
 To update, close Godot, delete `addons/purr`, and copy the new one in its place. Copied over the old one, files the new

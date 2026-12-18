@@ -111,6 +111,37 @@ public partial class Forge : SimulatedIdentity
 
 A field-change handler accepts `()`, `(newValue)`, or `(oldValue, newValue)` matching the watched field's type (numbers, booleans, enums, vectors, rotations, colors, entities, or plain structs).
 
+The analyzer checks the field's name and the handler's signature as you type.
+
+### Watching a static field
+
+A static field of a simulated class is one value for the whole match. A static `[OnChanged]` method watches it, with
+the same three signatures:
+
+```csharp
+public partial class Convoy : SimulatedIdentity
+{
+    public static int Scrap;          // the match's: every machine has the same
+    [Local] public static int Shown;  // this machine's own
+
+    [OnChanged(nameof(Scrap))]
+    static void ScrapMatch(int now)
+    {
+        if (now >= 10) Scrap = 0;
+    }
+
+    [OnChanged(nameof(Scrap)), Local]
+    static void ScrapHere(int now) => Shown = now;
+}
+```
+
+- The method is static exactly where the field is: a mix is an error that says which to change (PCS0555).
+- **An instance `[OnChanged, Local]` method is this machine's C#**, on the object that shows the entity: it reaches
+  Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script).
+- **A static `[OnChanged, Local]` method has no object**, so it is compiled with the simulation's code and reaches none
+  of them (PCS0510). It changes `[Local]` static fields, as above. For a sound, a HUD or a log, read the static field in
+  a `[View]` method (or unmarked `_Process`).
+
 ## A line left in the match
 
 In the match's code, a line that reaches Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script) is refused at its line.
@@ -123,6 +154,58 @@ The error (PCS0548) says where it goes, with the wrap first among its fixes:
     Hp -= d.Amount;
     Animator.Play("hit");   // error (PCS0548): wrap it where it is, View(() => Animator.Play("hit"));
 }                           // or write it in an [On<Damage>, Local] method, or in a [View] / _Process
+```
+
+## A View with a name
+
+A method marked `[ViewCall]` is a View you call: where the match's code calls it, the call is a `View(() => ...)` around that
+call. Write it for an effect several places start, or one with more than a line to it.
+
+- Its body is this machine's, as a View's lambda is: it reaches Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script) and changes nothing of the match.
+- Its arguments are worked out in the match, at the call, and handed to it: numbers, bools, text, enums and vectors.
+  A parameter's default is sent where the call leaves it out.
+- Called on another class that derives from `SimulatedIdentity` (or one of the simulated Godot body base classes)'s object, it runs on that object, on each machine that shows it.
+- A static one needs no object: call it from any of the match's code.
+- `[ViewCall, Verified]` waits until the server has confirmed the tick, at every call.
+- Called from this machine's own code (a `[View]` method (or unmarked `_Process`), a method marked `[On<T>, Local]`, a View's lambda), it is a plain call.
+- It returns nothing.
+
+Its class is `partial`, and a class of static ones `static partial`. A class that derives from `SimulatedIdentity` (or one of the simulated Godot body base classes)'s object isn't an argument
+it takes: call the method on that object (`rival.Cheer(0.5f)`), or pass the values of it the method needs.
+
+```csharp
+public struct Damage : IEvent
+{
+    public int Amount;
+}
+
+public partial class Knight : SimulatedIdentity
+{
+    public int Hp = 10;
+    public string Title = "Knight";
+    public Knight Rival;
+    [Export] public AnimationPlayer Animator;
+    [Export] public AudioStreamPlayer3D CheerSound;
+    [Export] public DeathScreen DeathScreen;
+
+    [ViewCall] void PlayHit(int amount) => Animator.Play(amount > 3 ? "stagger" : "hit");
+    [ViewCall] public void Cheer(float loud) => CheerSound.Play(loud);
+    [ViewCall, Verified] void PlayDeath() => DeathScreen.Open();      // once the server confirmed the tick
+
+    [On<Damage>] void Hurt(Damage d)                                  // the match
+    {
+        Hp -= d.Amount;
+        PlayHit(d.Amount);                          // a View: this knight's node, on each machine
+        if (Rival != null) Rival.Cheer(0.5f);       // ...the other knight's node
+        Scoreboard.Flash(Title, Hp);                // ...no node
+        if (Hp <= 0) PlayDeath();
+    }
+}
+
+public static partial class Scoreboard
+{
+    [ViewCall] public static void Flash(string who, int hp) => GD.Print(who, " at ", hp);
+}
 ```
 
 ## Static views
@@ -139,6 +222,8 @@ Keep simulation changes in ticks, commands or simulated events.
 What the lambda reads of the match is handed to it: numbers, bools, enums, vectors, rotations and colors, and an
 entity. A line inside the lambda that changes the match is an error; one that calls the match's code says to work its
 value out on the line before.
+
+Text is handed too, as the line had it.
 
 ## Native views and parallel `[Local]` loops (`[View, Native]`)
 

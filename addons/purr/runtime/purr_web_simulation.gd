@@ -267,6 +267,39 @@ const _JS_BRIDGE := """
 			var ptr = x.purr_page_inspect();
 			var len = ptr ? x.purr_page_inspect_size() : 0;
 			return toB64(ptr, len);
+		},
+		work: function (worker, priority, b64) {
+			var x = prog();
+			if (!x || !x.purr_page_work) return '';
+			var bytes = fromB64(b64);
+			var at = bytes.length ? copyIn(x, bytes) : 0;
+			if (bytes.length && !at) return '';
+			var low = x.purr_page_work(worker, priority, at, bytes.length) >>> 0;
+			var high = x.purr_page_work_high() >>> 0;
+			return low || high ? low + ':' + high : '';
+		},
+		workNext: function () {
+			var x = prog();
+			if (!x || !x.purr_page_work_next) return '';
+			var low = x.purr_page_work_next() >>> 0;
+			var high = x.purr_page_work_high() >>> 0;
+			return low || high ? low + ':' + high : '';
+		},
+		workResult: function (low, high) {
+			var x = prog();
+			if (!x || !x.purr_page_work_result) return '0:';
+			var state = x.purr_page_work_result(low, high) >>> 0;
+			var ptr = state === 2 ? x.purr_page_work_result_bytes() : 0;
+			var len = ptr ? x.purr_page_work_result_size() : 0;
+			return state + ':' + toB64(ptr, len);
+		},
+		workEnd: function (low, high) {
+			var x = prog();
+			if (x && x.purr_page_work_end) x.purr_page_work_end(low, high);
+		},
+		workPriority: function (low, high, priority) {
+			var x = prog();
+			if (x && x.purr_page_work_priority) x.purr_page_work_priority(low, high, priority);
 		}
 	};
 	return true;
@@ -811,6 +844,83 @@ func send_command(cmd_name: String, birth: int, lineage: int, values: Array) -> 
 		_error = "Purr: command `%s`: %s" % [cmd_name, encoded.error]
 		return false
 	return command(type_id, birth, lineage, encoded.bytes as PackedByteArray)
+
+
+# ---------------------------------------------------------------------------
+# Long work on the game's worker threads, as PurrSimulation has it (notes/godot/extension.md): the page's
+# purr_page_work exports. A work's number is 64 bits and a page's numbers 32, so it crosses in two halves.
+
+## The place of the game's worker named `worker_name`, -1 for none
+func worker(worker_name: String) -> int:
+	if _schema == null:
+		schema()
+	return _schema.worker_named(worker_name) if _schema != null else -1
+
+
+## Starts the worker at `place` at `priority` (0 normal, 1 urgent, 2 background) with `values`, one for each of its
+## parameters in their order: the work's number, or 0, said, for values that aren't its and a game that didn't take it
+func work(place: int, priority: int, values: Array) -> int:
+	if not _running or not _bridge_ready or _schema == null:
+		_error = "Purr: work() needs a running game. Call open() first, and wait for the page's game to load."
+		return 0
+	var w := _schema.worker_at(place)
+	if w.is_empty() or priority < 0 or priority > 2:
+		_error = ("Purr: work() was asked for worker %d at priority %d, and the game has %d workers and priorities 0 to 2. Take the worker's number from worker(name)." % [place, priority, _schema.workers.size()])
+		return 0
+	var b64 := ""
+	var inputs := int(w.get("inputs", -1))
+	if inputs >= 0:
+		var encoded := _schema.encode(_schema.type_at(inputs), values, func(v): return v if typeof(v) == TYPE_DICTIONARY else {})
+		if encoded.error != "":
+			_error = ("Purr: worker `%s` %s." % [w.get("name", ""), encoded.error])
+			return 0
+		b64 = Marshalls.raw_to_base64(encoded.bytes as PackedByteArray)
+	elif not values.is_empty():
+		_error = ("Purr: worker `%s` takes no values, but %d %s passed." % [w.get("name", ""), values.size(), "was" if values.size() == 1 else "were"])
+		return 0
+	var number := _work_number(str(JavaScriptBridge.eval("window.__purrGodot.work(%d, %d, %s)" % [place, priority, JSON.stringify(b64)], true)))
+	if number == 0:
+		_error = ("Purr: the game didn't start worker `%s`. A worker starts once the game runs: wait for the runner's first frame, or build the game again if it has run." % w.get("name", ""))
+	return number
+
+
+## The next work that stopped being pending since this was last asked, each given once: 0 for none
+func work_next() -> int:
+	if not _running or not _bridge_ready:
+		return 0
+	return _work_number(str(JavaScriptBridge.eval("window.__purrGodot.workNext()", true)))
+
+
+## What became of `work` (1 pending, 2 a result, 3 refused, 4 dropped, 0 unknown) and, with a result, what the worker
+## returned: [state, value]
+func work_result(work_number: int) -> Array:
+	if not _running or not _bridge_ready:
+		return [0, null]
+	var said := str(JavaScriptBridge.eval("window.__purrGodot.workResult(%d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true))
+	var state := int(said.get_slice(":", 0))
+	if state != 2:
+		return [state, null]
+	if _schema == null:
+		schema()
+	var read := PurrPacket.read_result(Marshalls.base64_to_raw(said.get_slice(":", 1)), _schema)
+	return [2, read[1]] if read[0] else [3, null]   # not a packet of this build's: said by what waits for it
+
+
+## Done with `work`: its result is freed, and one still pending is abandoned
+func work_end(work_number: int) -> void:
+	if _running and _bridge_ready:
+		JavaScriptBridge.eval("window.__purrGodot.workEnd(%d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true)
+
+
+## Another priority for `work` while it waits for a thread
+func work_priority(work_number: int, priority: int) -> void:
+	if _running and _bridge_ready and priority >= 0 and priority <= 2:
+		JavaScriptBridge.eval("window.__purrGodot.workPriority(%d, %d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF, priority], true)
+
+
+# A work's number from its halves as the page says them ("low:high"): 0 for none
+static func _work_number(said: String) -> int:
+	return int(said.get_slice(":", 0)) | (int(said.get_slice(":", 1)) << 32) if said != "" else 0
 
 
 func background(hidden: bool) -> void:

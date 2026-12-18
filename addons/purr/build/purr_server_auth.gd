@@ -332,17 +332,17 @@ func _csharp(stem: String, release: bool) -> bool:
 
 
 # Whether any of the game's C# names an authenticator at all: without one its C# isn't built again
-static func names_authenticator(dir: String) -> bool:
+# (A static var keeping the RegEx, read here, would tie this script to itself and leak it at exit: it's made per look)
+static func names_authenticator(dir: String, naming: RegEx = null) -> bool:
+	if naming == null:
+		naming = RegEx.create_from_string("\\bauthenticator\\s*=\\s*typeof\\b")
 	for file in DirAccess.get_files_at(dir):
-		if file.get_extension() == "cs" and _naming.search(FileAccess.get_file_as_string(dir.path_join(file))):
+		if file.get_extension() == "cs" and naming.search(FileAccess.get_file_as_string(dir.path_join(file))):
 			return true
 	for sub in DirAccess.get_directories_at(dir):
-		if not sub.begins_with(".") and not (dir == "res://" and sub == "addons") and names_authenticator(dir.path_join(sub)):
+		if not sub.begins_with(".") and not (dir == "res://" and sub == "addons") and names_authenticator(dir.path_join(sub), naming):
 			return true
 	return false
-
-
-static var _naming := RegEx.create_from_string("\\bauthenticator\\s*=\\s*typeof\\b")
 
 
 # What a compiler or purr-auth said, each problem at its line

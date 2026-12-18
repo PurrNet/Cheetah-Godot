@@ -1,0 +1,51 @@
+<!-- Written by the framework's docs tool from its shared page settings.md: edit that page and write it again, not this file. -->
+
+# A game's settings
+
+What the match is (how fast it ticks, how many play, whether another player takes it over when its host leaves) is
+set once for the whole game. Every machine in a match needs a build with the same settings; the host's tick rate is
+the one every player uses.
+
+| Setting | What it does |
+|---|---|
+| Tick rate | Ticks per second, from 1 to 1000. The match's delta time is one tick. A change takes effect in the next match |
+| Max players | The most players in a match. Network traffic grows with the square of it. Players need builds with the same value to play together |
+| Max rewind | How many seconds back physics queries can look, for lag compensation ([Physics](physics.md)). `0` keeps no collider history |
+| Host migration | When the host leaves, another player's machine takes the match over ([Where a match is played](network.md#when-the-host-leaves)). It can only restore what that player could see, so leave it off in a game that hides state from players ([Visibility](visibility.md)) |
+| Authenticator | Who may join ([Who may join a match](who-joins.md)). Without one, anyone can join |
+
+One line of C#, once, in any script of the game:
+
+```csharp
+using Godot;
+using PurrNet.Cheetah;
+
+[assembly: Settings(tickRate = 30, maxPlayers = 4, hostMigration = true)]
+
+public partial class Ship : SimulatedIdentity
+{
+    public float Speed = 5f;
+
+    [Simulate]
+    void Fly() => Position += Vector3.Forward * Speed * Match.DeltaTime;
+}
+```
+
+A field you leave out keeps its default.
+
+| Field | What it does | Default |
+|---|---|---|
+| `tickRate` | Tick rate. `Match.deltaTime` (`Match.DeltaTime` in Godot) is one tick | `60` |
+| `maxPlayers` | Max players, from 1 to 65536 | `16` |
+| `prediction` | How clients keep up. `Prediction.Rollback` has little or no input delay: a client guesses others' inputs and runs ticks again when a guess was wrong. `Prediction.Delay` never guesses, and delays input until it reaches the host in time | `Prediction.Rollback` |
+| `predictionRange` | With `Prediction.Rollback`, how far from this player's objects a client predicts, in world units; objects farther away show their last confirmed state. Needs a place (a `Transform`, a node's position) | everything is predicted |
+| `maxRewind` | Max rewind, in seconds | `0` |
+| `hostMigration` | Host migration | `false` |
+| `shards` | Splits the world between several servers by position, for worlds too big for one. Needs `reach` | `false` |
+| `reach` | With `shards`, how far anything in the game can see or act, in world units | none |
+| `authenticator` | Who may join: `typeof` a `MatchAuthenticator<T>` of yours | anyone can join |
+
+A game with no `[assembly: Settings(...)]` takes **Project Settings > Cheetah**, as GDScript does (below): Max
+Players (4 unless you change it), Host Migration and Max Rewind, and ticks 60 times a second. Once the game has the
+attribute, the attribute is all its settings: a field it leaves out has the attribute's default, not the Project
+Settings' value. The game's title is Godot's **Application > Config > Name**.

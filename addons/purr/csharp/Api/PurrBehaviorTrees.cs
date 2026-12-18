@@ -4,7 +4,7 @@
 //       g => g.HandleStunned(), g => g.Chase(), g => g.Patrol());
 // Note: Selector/Sequence resume a Running leaf directly on the next tick without re-checking earlier siblings;
 // return BehaviorStatus.Success from per-tick priority leaves (or call Brain.Reset(this) on interrupts).
-// See addons/purr/csharp/docs/getting-started.md.
+// See addons/purr/csharp/docs/behavior-trees.md.
 
 using System;
 

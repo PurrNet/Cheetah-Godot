@@ -20,7 +20,7 @@ var _map: Dictionary = {}
 
 
 func _init() -> void:
-	name = "Purr"
+	name = "Cheetah"
 	var bar := HBoxContainer.new()
 	add_child(bar)
 	_record = CheckButton.new()

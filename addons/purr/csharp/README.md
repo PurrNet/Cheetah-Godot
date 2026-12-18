@@ -4,10 +4,15 @@ Write deterministic, server-authoritative, predicted, and rollback-capable multi
 
 ## Documentation
 
-- [Getting Started with Godot C#](docs/getting-started.md): `.csproj` setup, scene-authored `SimulatedIdentity` and pure ECS C#, input, events, `Snap()`, reading `/root/Purr`, and networking.
-- [Views and Local Code](docs/views.md): separating visual-only Godot code from simulation.
-- [Time Scale and Clock](docs/time-scale.md): `Match.DeltaTime`, `Match.TimeScale`, and pausing.
-- [Who May Join a Match](docs/who-joins.md): `MatchAuthenticator`, your own check of a Steam account or a login, and `Session.Disconnected`.
+[The guides](docs/index.md): every page, each in Godot C#. Start with [Your first game](docs/getting-started.md)
+(install, the `.csproj` line, two scripts, press Play, and play with someone); then [Simulated scripts](docs/scripts.md),
+[Spawning, owners and finding objects](docs/spawning.md), [Input](docs/input.md), [Commands and ownership](docs/commands.md), [Events](docs/events.md),
+[What only this machine shows](docs/views.md), [Random numbers](docs/random.md), [Who may join](docs/who-joins.md) and
+[Testing](docs/testing.md).
+
+Your simulated C# is lowered by `purr-cs`, which comes with `purr` (the addon fetches both, and runs `purr-cs.dll` with
+your .NET SDK's `dotnet`). A game's simulation is in one language: simulated C# beside simulated GDScript is refused,
+naming both; plain scripts of either language mix freely with it.
 
 ## `.csproj` setup
 

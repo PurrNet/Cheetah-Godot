@@ -2,34 +2,35 @@
 ##   Match.time_scale = 0.0          # pauses the match (0 to 1, set in simulated code)
 ##   var step := Match.delta_time    # the tick's length, scaled by Match.time_scale
 ##   var now := Match.time           # the match's scaled time in seconds
+##   var since := Match.time_since_level_load   # ...since the match last changed scene
 ##   var tick := Match.tick          # the current tick number
 class_name Match
 extends Object
 
-static var _scaled := false
-static var _delta_time := 0.0
-static var _time := 0.0
-static var _fixed_time := 0.0
-
 ## The match's time scale: 0 pauses, 1 is full speed. Only simulated code can set it.
-static var time_scale: float = 1.0
+static var time_scale: float:
+	get:
+		return float(_clock().get("time_scale", 1.0))
+	set(value):
+		var clock := _clock()
+		if not clock.is_empty():
+			clock.time_scale = value
 
 
-static func _reset() -> void:
-	_scaled = false
-	time_scale = 1.0
-	_delta_time = 0.0
-	_time = 0.0
-	_fixed_time = 0.0
+# What the match said of its clock last (Godot.MatchTime), kept by the runner: a static var here, read by this script's
+# own functions, would tie the script to itself and leak it at exit. {} with no runner.
+static func _clock() -> Dictionary:
+	var runner: Variant = _runner()
+	return runner.clock if runner else {}
 
 
-static func _runner() -> PurrRunner:
+static func _runner() -> Node:
 	var tree := Engine.get_main_loop() as SceneTree
-	return tree.root.get_node_or_null("Purr") as PurrRunner if tree else null
+	return tree.root.get_node_or_null("Purr") if tree else null
 
 
 static func _tick_dt() -> float:
-	var runner := _runner()
+	var runner: Variant = _runner()
 	var rate := 0
 	if runner:
 		if runner.tick_rate > 0:
@@ -44,7 +45,8 @@ static func _tick_dt() -> float:
 ## The tick's length in seconds, scaled by `Match.time_scale`.
 static var delta_time: float:
 	get:
-		return _delta_time if _scaled else _tick_dt() * time_scale
+		var clock := _clock()
+		return float(clock.delta_time) if clock.get("scaled", false) else _tick_dt() * time_scale
 
 ## The length of a tick and fixed step in seconds, without `Match.time_scale`.
 static var fixed_delta_time: float:
@@ -54,12 +56,21 @@ static var fixed_delta_time: float:
 ## The match's time in seconds since it started, scaled by `Match.time_scale`.
 static var time: float:
 	get:
-		return _time if _scaled else float(tick) * _tick_dt()
+		var clock := _clock()
+		return float(clock.time) if clock.get("scaled", false) else float(tick) * _tick_dt()
+
+## The match's time in seconds since it last changed scene (`change_scene_to_file`, `change_scene_to_packed`,
+## `reload_current_scene` in simulated code), and since it started before the first change. Unity's
+## `Time.timeSinceLevelLoad`, in the match's time.
+static var time_since_level_load: float:
+	get:
+		return time - float(_clock().get("level_at", 0.0))
 
 ## The match's time at the last fixed step in seconds.
 static var fixed_time: float:
 	get:
-		return _fixed_time if _scaled else float(tick) * _tick_dt()
+		var clock := _clock()
+		return float(clock.fixed_time) if clock.get("scaled", false) else float(tick) * _tick_dt()
 
 ## The tick's length in seconds, not scaled. Only in a match that sets `Match.time_scale`.
 static var unscaled_delta_time: float:
@@ -74,7 +85,7 @@ static var unscaled_time: float:
 ## The current tick number, counting from 0.
 static var tick: int:
 	get:
-		var runner := _runner()
+		var runner: Variant = _runner()
 		return runner.packet.tick if runner and runner.packet else 0
 
 ## The length of a tick in seconds.

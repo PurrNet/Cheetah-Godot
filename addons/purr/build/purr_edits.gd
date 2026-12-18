@@ -14,7 +14,7 @@ const ONLY := "and only the code inside methods can change while others are in t
 
 
 ## A build of the game this run of the editor made
-class Build:
+class _Build:
 	var identity := ""        # its simulation's, as hex: what a match says it runs
 	var layout := ""
 	var pack := ""
@@ -24,8 +24,8 @@ class Build:
 	var failure := ""
 
 	## `before`: one it may share files with; `scenes`: whose godot.json it has, as none was baked for it
-	static func of(source: String, out: String, before: Build, scenes: Build = null) -> Build:
-		var b := Build.new()
+	static func of(source: String, out: String, before: _Build, scenes: _Build = null) -> _Build:
+		var b := new()
 		b.identity = _identity(out)
 		if b.identity == "":
 			b.failure = "the build doesn't say its simulation's identity: use the same purr as the host"
@@ -39,7 +39,7 @@ class Build:
 		b._read(source, "", before)
 		return b
 
-	func _read(root: String, under: String, before: Build) -> void:
+	func _read(root: String, under: String, before: _Build) -> void:
 		for sub in DirAccess.get_directories_at(root.path_join(under)):
 			if not sub.begins_with("."):
 				_read(root, under + sub + "/", before)
@@ -73,7 +73,7 @@ class Build:
 		return [of.get("scene"), of.get("nodes"), of.get("scenes"), of.get("components")] if of is Dictionary else []
 
 	## Why a match that runs `then` can't take this in, "" when it can
-	func unlike(then: Build) -> String:
+	func unlike(then: _Build) -> String:
 		if then.files.get("purr.packages") != files.get("purr.packages"):
 			return "the game's packages changed, " + ONLY
 		for name in files:
@@ -97,7 +97,7 @@ var _machine := Crypto.new().generate_random_bytes(16).hex_encode()
 var _debugger: EditorDebuggerPlugin
 var _note: Callable   # says a line in the Cheetah panel
 var _builds := {}     # this run's, by identity: what a match runs is one of them
-var _newest: Build
+var _newest: _Build
 var _purr := ""
 var _project_args := PackedStringArray()
 var _kept: Array[String] = []   # identities whose files are in FOLDER
@@ -115,7 +115,7 @@ func _init(debugger: EditorDebuggerPlugin, note: Callable) -> void:
 
 ## The project was built for the running game
 func built(purr: String, project_args: PackedStringArray) -> void:
-	var build := Build.of(ProjectSettings.globalize_path(PurrBuild.SOURCE), ProjectSettings.globalize_path(PurrBuild.OUT), _newest)
+	var build := _Build.of(ProjectSettings.globalize_path(PurrBuild.SOURCE), ProjectSettings.globalize_path(PurrBuild.OUT), _newest)
 	if build.failure != "":
 		return   # a match that asks for it says so
 	_purr = purr
@@ -208,7 +208,7 @@ func _start(id: int) -> void:
 func _edit(id: int, running: String) -> void:
 	if _newest == null or _newest.identity == running:
 		return
-	var then: Build = _builds.get(running)
+	var then: _Build = _builds.get(running)
 	if then == null:
 		_send(id, "held", ["this editor didn't build what the match runs: stop the game and play again"])
 		return
@@ -233,7 +233,7 @@ func _folder_of(identity: String) -> String:
 
 
 # A build's files where games take it from, whatever is built next
-func _keep(build: Build) -> bool:
+func _keep(build: _Build) -> bool:
 	var folder := _folder_of(build.identity)
 	DirAccess.make_dir_recursive_absolute(folder)
 	var f := FileAccess.open(folder.path_join("godot.json"), FileAccess.WRITE)
@@ -243,7 +243,7 @@ func _keep(build: Build) -> bool:
 	if build.identity in _kept:
 		_kept.erase(build.identity)
 	elif build.library == "" \
-			or DirAccess.copy_absolute(build.library, folder.path_join("game" + Build._suffix())) != OK:
+			or DirAccess.copy_absolute(build.library, folder.path_join("game" + _Build._suffix())) != OK:
 		return false
 	_kept.append(build.identity)
 	while _kept.size() > KEPT:
@@ -273,7 +273,7 @@ func _next_job() -> void:
 func _lay(job: Dictionary) -> String:
 	if job.identity in _kept:
 		return ""
-	var then: Build = _builds.get(job.running)
+	var then: _Build = _builds.get(job.running)
 	if then == null:
 		return "this machine's editor didn't build what the match runs: stop the game, play and join again"
 	if (job.bytes as PackedByteArray).is_empty():
@@ -323,7 +323,7 @@ func _made(job: Dictionary, said: Dictionary) -> void:
 	if said.code != 0:
 		why = "the edit didn't build: " + str(said.output).strip_edges().left(350)
 	else:
-		var build := Build.of(job.source, job.out, job.then, job.then)   # the scenes are this project's
+		var build := _Build.of(job.source, job.out, job.then, job.then)   # the scenes are this project's
 		if build.failure != "":
 			why = build.failure
 		elif build.identity != job.identity:

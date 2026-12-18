@@ -45,11 +45,7 @@ namespace PurrNet.Cheetah
         public void _PurrDispatchViews(bool first = true) => PurrGodotBridge.DispatchNodeViews(this, first);
         public void _PurrDispatchEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchNodeEvent(this, eventName, fields, predicted, verified);
-        public void _PurrDispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
-            => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
-        public void _PurrSyncStatics(Godot.Collections.Dictionary singletons)
-            => PurrGodotBridge.SyncStatics(singletons);
-        public void _PurrPlayOnce(int line, Godot.Collections.Array args)
+        public bool _PurrPlayOnce(int line, Godot.Collections.Array args)
             => PurrGodotBridge.DispatchShownOnce(this, line, args);
     }
 }

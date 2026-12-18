@@ -1,0 +1,52 @@
+<!-- Written by the framework's docs tool from its shared page random.md: edit that page and write it again, not this file. -->
+
+# Random numbers
+
+In simulated code, the engine's own random calls give the match's numbers: every machine rolls the same ones, and a
+rollback replays the same values. Write them as you always do. The server seeds each match as it starts, so two
+matches roll differently.
+
+```csharp
+public partial class Wanderer : SimulatedIdentity
+{
+    [Export] public float ArenaHalfSize = 8f;
+    public Vector3 Target;
+    public int Kind;
+    public bool Bonus;
+
+    [Simulate]
+    void Pick()
+    {
+        float x = (float)GD.RandRange(-ArenaHalfSize, ArenaHalfSize);
+        float z = (float)GD.RandRange(-ArenaHalfSize, ArenaHalfSize);
+        Target = new Vector3(x, 0, z);
+        Kind = GD.RandRange(0, 2);        // 0, 1 or 2: both ends in, as Godot's
+        Bonus = GD.Randf() < 0.05f;
+    }
+}
+```
+
+`GD.Randf()`, `GD.Randi()` and `GD.RandRange(from, to)` roll the match's numbers:
+
+- `GD.Randf()`: a `float` from 0 up to 1.
+- `GD.RandRange(from, to)` of two `double`s: a `double` between them.
+- `GD.RandRange(from, to)` of two `int`s: from `from` to `to`, both ends included, either way round, each value as
+  likely, as Godot's: `GD.RandRange(1, 6)` rolls a die, and `GD.RandRange(int.MinValue, int.MaxValue)` can give
+  either end.
+- `GD.Randi()`: any non-negative `int`.
+
+`PurrNet.Cheetah.Random` rolls the same numbers in Unity's spelling: `Random.NextFloat()` (0 up to 1),
+`Random.NextInt()` (any non-negative `int`), `Random.Range(min, max)` of two `float`s, and of two `int`s from `min` up
+to `max`, `max` left out, as Unity's `Random.Range` is (`Random.Range(10, 20)` gives 10 to 19). Write
+`PurrNet.Cheetah.Random` in full where the file has `using System;`, whose `Random` is another class.
+
+`GD.Seed` and `GD.Randomize` are refused in simulated code, as is any other `GD` call that isn't `GD.Print`, with the
+calls to use instead: the match seeds its rolls as it starts, and a roll depends on the tick, the object and the
+method it's in, so the order machines run things in can't change it. A generator of your own (an xorshift in a field)
+works too, but there's no need.
+
+## What only this machine shows
+
+In this machine's code, a `[View]` method (or unmarked `_Process`), a method marked `[On<T>, Local]` or a View, the same calls are the engine's own: each
+machine rolls its own numbers. Use them for what only shows, such as a particle's jitter or which of three hit
+sounds plays.
