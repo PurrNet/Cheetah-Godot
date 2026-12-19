@@ -12,6 +12,7 @@ var _source := ""
 var _toks: Array = []
 var _i := 0
 var _bound_sim := {}     # function names bound with Simulated.on / Simulated.command (own or inherited)
+var _local_commands := {} # Typed signatures, arbitrary local bodies
 var _bound_local := {}   # function names bound with Simulated.local / Simulated.verified
 var _view_calls := {}    # function names registered with Simulated.view_call / Simulated.view_call_verified
 var _misplaced: Array = []
@@ -27,6 +28,7 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 	_i = 0
 	_bound_sim = inherited_bound.duplicate()
 	_bound_local = {}
+	_local_commands = {}
 	_view_calls = {}
 	_misplaced = []
 	var c := {"file": file, "name": "", "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
@@ -505,7 +507,11 @@ func _parse_reg_stmt(c: Dictionary) -> void:
 			elif cur.callee.name == "command":
 				c.commands.append(rec)
 				if cur.args.size() >= 1 and cur.args[0].k == "name":
-					_bound_sim[cur.args[0].id] = true
+					if chain.any(func(mark: Dictionary) -> bool: return mark.name == "local"):
+						_local_commands[cur.args[0].id] = true
+						_bound_local[cur.args[0].id] = true
+					else:
+						_bound_sim[cur.args[0].id] = true
 			else:
 				c.bindings.append(rec)
 				if cur.callee.name in ["on", "local", "verified", "changed", "changed_local", "changed_verified"] and cur.args.size() >= 2 and cur.args[1].k == "name":
@@ -764,6 +770,9 @@ func _var_decl(class_level := false) -> Dictionary:
 	# A class-level `_`-prefixed field is local-only (never lowered into the match): skip its type/initializer
 	# (including `@onready var _visual: Node3D = $Visual`) and any indented getter/setter block.
 	if class_level and name.text.begins_with("_"):
+		# A local field can refer to a simulated node. Keep just its explicit class for view diagnostics.
+		if _is(_peek(), ":") and _toks[_i + 1].k == "ident":
+			v.type = _toks[_i + 1].text
 		_skip_func(false)
 		return v
 	if _accept(":="):
@@ -818,16 +827,19 @@ func _end_line() -> void:
 func _func(has_rpc: bool, is_static := false) -> Dictionary:
 	var t: Dictionary = _expect("func")
 	var name := _expect_ident()
+	var signature := _i
 	var f := {"name": name.text, "params": [], "ret": "", "body": [], "line": t.line, "read": false, "static": is_static}
 	if name.text == "_ready" or name.text == "_order":
 		var at := _skip_func(false)   # `_ready` was already scanned in Pass 1; `_order` is refused by lowering
+		f.view_tokens = _toks.slice(at, _i)
 		f.scene_changes = _scene_changes(at, _i)
 		return f
 	var is_sim: bool = _bound_sim.has(name.text) or (not name.text.begins_with("_") and not _bound_local.has(name.text))
 	var static_view: bool = is_static and (name.text == "_process" or _bound_local.has(name.text))
-	if _view_calls.has(name.text) and not is_sim and not static_view and not has_rpc:
-		# A view call (`Simulated.view_call`): local code, whose parameters say what a call from simulated code sends
-		f["view_call"] = true
+	if not has_rpc and (_local_commands.has(name.text) or (_view_calls.has(name.text) and not is_sim and not static_view)):
+		# Both stay in Godot. Only a view call also receives a message from the simulation.
+		if _view_calls.has(name.text):
+			f["view_call"] = true
 		_expect("(")
 		while not _is(_peek(), ")") and _peek().k != "eof":
 			var vp := _expect_ident()
@@ -846,10 +858,14 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 		if _accept("->"):
 			f.ret = _type()
 		_skip_func(true)
+		f.view_tokens = _toks.slice(signature, _i)
+		f.scene_changes = _scene_changes(signature, _i)
 		return f
 	if (not is_sim and not static_view) or has_rpc:
 		# Skip view functions (`_` not bound as simulated, or bound as local/verified) and `@rpc` (refused by lowering)
 		var from := _skip_func(true)
+		if not has_rpc:
+			f.view_tokens = _toks.slice(from, _i)
 		f.scene_changes = _scene_changes(from, _i)
 		return f
 	f.read = true

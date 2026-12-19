@@ -219,9 +219,13 @@ func _build() -> bool:
 		var build := PurrBuild.new()
 		build.waits = true
 		var built := build.run(true)
+		var explained := false
 		for d in build.diagnostics:
 			if d.severity == "error":
 				printerr(PurrDock.line_of(d))
+				explained = true
+		if not built and not explained:
+			printerr("Cheetah: simulation build failed. Run the separate build steps in the Testing guide.\n" + build.output.strip_edges())
 		_libraries = build.shared.watch
 		if built:
 			_built(build)   # a headless editor's Play too: its games take the host's edits (notes/shared-play.md)

@@ -172,6 +172,34 @@ with `Remove` and one who sits down put in with `Add`, and the audience is hande
 A command that changes who sees what runs on the host alone, as every command does in a match that hides state
 (below), so its sender can't learn more than the audience lets them.
 
+## Predicting without a secret
+
+A hidden component is absent on that client. Test for it before reading it. A missing reserve price doesn't
+mean the reserve is zero. Keep the public auction clock running everywhere, calculate the sale where the
+reserve exists, and announce the result on a [verified event](events.md).
+
+Keep the presence check close to the work that needs the secret. For example, if only the hacker sees a laser
+grid, skipping the whole tick when the grid is missing also skips the thief's public movement and timers.
+Run those independently. Let the grid decide whether to raise the alarm and expose only the intended result.
+Every public change that depends on a secret can cost a correction on a machine without it.
+
+In the network status, **repairs** counts corrections applied to a player's projection. One repair can cover
+several ticks. **Ticks run again** (`againTicks` or `again_ticks`) counts prediction work repeated after
+corrections or wrong guesses. Both can grow with zero **world resends** (replacement worlds) and zero
+**resyncs** (recovery from a full-world hash mismatch). If one role repeats far more ticks, look for public
+work behind a check for a component that role lacks.
+
+## Comparing hashes
+
+Time travel hashes the world held on this machine at the shown tick. In a full-world match, compare the same
+match and build after both peers have verified the chosen tick. Check that both actually show that tick.
+
+With visibility, the server keeps private rules and each guest holds a projection. The network checks that
+guest against the server's projection for that player. The host and guest can have different time travel
+hashes even when everyone sees every object. Turning off hiding at runtime leaves the projection code in place.
+Compare confirmed public results at the same tick and check each role's access separately. For a full-world
+control, build both peers without visibility references.
+
 ## Good to know
 
 - **The host sees everything.** A player who hosts runs the match on their machine, so it has every object (as does the

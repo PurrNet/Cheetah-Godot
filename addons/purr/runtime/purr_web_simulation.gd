@@ -95,6 +95,12 @@ const _JS_BRIDGE := """
 			window.Purr.frame();
 			return 0.0;
 		},
+		devConsole: function (line, mode) {
+			var x = prog();
+			if (!x || !x.purr_page_console) return '';
+			var ptr = x.purr_page_console(copyStr(x, line || ' '), mode);
+			return ptr ? cstr(memU8(), ptr, 16384) : '';
+		},
 		schema: function () {
 			var x = prog();
 			if (!x) return '';
@@ -405,6 +411,12 @@ func abi() -> int:
 
 func last_error() -> String:
 	return _error
+
+
+func dev_console(line: String, mode: int) -> String:
+	if not _running or not _bridge_ready:
+		return ""
+	return str(JavaScriptBridge.eval("window.__purrGodot.devConsole(%s, %d)" % [JSON.stringify(line), mode], true))
 
 
 func schema() -> String:

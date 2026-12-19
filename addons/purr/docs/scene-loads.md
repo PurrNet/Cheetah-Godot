@@ -2,7 +2,7 @@
 
 # Restarting, the next level, and scenes beside each other
 
-> **Partly built in Godot** (Scene changes from simulated code): get_tree().change_scene_to_file, change_scene_to_packed and reload_current_scene() in simulated GDScript are the match's, with Unity's meaning; keeping a node across a change (Unity's DontDestroyOnLoad) waits on the owner's pick of its Godot spelling.
+> **Partly built in Godot** (Scene changes from simulated code): You can restart or replace the current scene and keep nodes across changes with `reparent(get_tree().root)`. Godot has one current scene. To load another part of a level alongside it, instantiate a PackedScene and free it when done.
 
 Simulated code changes the match's scenes with the engine's own call: the level again, the next level, a scene loaded
 beside the others and unloaded. A load is the match's: it happens on every machine at the same tick, at the end of

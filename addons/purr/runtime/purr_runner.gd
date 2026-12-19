@@ -60,12 +60,19 @@ var _monitors: PurrProfile._Monitors   # a debug build's Debugger > Monitors (pu
 var simulation: Object
 var schema: PurrSchema
 var packet: PurrPacket
+var _joined_room := ""   # Some transports only report the code on the host
 var _status_dirty := true
 var _status_cache: Dictionary = {}
 var status: Dictionary:
 	get:
 		if _status_dirty and simulation != null:
 			_status_cache = simulation.status()
+			if _joined_room != "":
+				var state := int(_status_cache.get("state", -1))
+				if state == 0 or _status_cache.get("server", false):
+					_joined_room = ""
+				elif state == 2 and _status_cache.get("room", "") == "":
+					_status_cache.room = _joined_room
 			_status_dirty = false
 		return _status_cache
 	set(value):
@@ -98,6 +105,19 @@ static func project_key() -> String:
 func _ready() -> void:
 	if Engine.is_editor_hint() or Engine.get_main_loop() is PurrAuthenticatorServer:
 		return   # ...or beside a dedicated server, where the project runs to check who joins, and is in no match
+	if get_tree().has_meta(&"purr_initial_build") and get_parent() == get_tree().root and name == &"Purr":
+		get_tree().remove_meta(&"purr_initial_build")
+		# quit() in _initialize still allows ready and a final frame. Only open a match if the script continues.
+		get_tree().process_frame.connect(_after_build_frame, CONNECT_ONE_SHOT)
+		return
+	_open_match()
+
+
+func _after_build_frame() -> void:
+	get_tree().process_frame.connect(_open_match, CONNECT_ONE_SHOT)
+
+
+func _open_match() -> void:
 	var copies := other_copies()
 	if copies != "":
 		push_error(copies)
@@ -111,6 +131,14 @@ func _ready() -> void:
 		_reset_clock()
 		simulation = ClassDB.instantiate("PurrSimulation")
 	var folder := game_folder()
+	if (OS.has_feature("editor") and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER)
+			and not Engine.has_meta(&"purr_build_failed")
+			and (OS.get_cmdline_args().has("--script") or OS.get_cmdline_args().has("-s"))):
+		var changed: String = load("res://addons/purr/build/purr_build.gd").new().stale_input()
+		if changed != "":
+			_fail("Cheetah: stale simulation (%s). Rebuild with tests/build_game.gd as in the Testing guide before running this test." % changed)
+			get_tree().quit(1)
+			return
 	if not simulation.open(folder, arguments, tick_rate, project_key()):
 		# A script's run that built the game, failed and said why (PurrBuild.FAILED_MARK), then quits: the game that
 		# isn't there is that build's, and saying so again reads as another failure
@@ -2032,10 +2060,14 @@ func _process(delta: float) -> void:
 	var viewport := get_viewport()
 	var size := viewport.get_visible_rect().size
 	var mouse := viewport.get_mouse_position()
-	simulation.input_mouse(mouse.x, mouse.y, Input.get_mouse_button_mask(), Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
-	if _screen_script != null:
-		_sample_screen(viewport, mouse)
-	_send_gamepad()
+	if _console and _console.opened:
+		simulation.input_mouse(0, 0, 0, false)
+		simulation.input_gamepad(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
+	else:
+		simulation.input_mouse(mouse.x, mouse.y, Input.get_mouse_button_mask(), Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
+		if _screen_script != null:
+			_sample_screen(viewport, mouse)
+		_send_gamepad()
 	if _network:
 		_network.before_frame(simulation)
 	simulation.frame(delta, size.x, size.y)
@@ -2136,8 +2168,33 @@ func held_keys() -> Array:
 	return _keys_down.keys()
 
 
+var _console: Variant
+
+
 func _input(event: InputEvent) -> void:
 	if simulation == null:
+		return
+	if OS.is_debug_build() and event is InputEventKey:
+		var stroke := event as InputEventKey
+		var toggle := stroke.physical_keycode == KEY_QUOTELEFT and stroke.pressed and not stroke.echo
+		var shortcut := stroke.physical_keycode >= KEY_F1 and stroke.physical_keycode <= KEY_F12 and stroke.pressed
+		if not _console and (toggle or (shortcut and FileAccess.file_exists("user://cheetah-console-v1.txt"))):
+			_console = load("res://addons/purr/runtime/dev_console.gd").new()
+			add_child(_console)
+			_console.setup(simulation)
+		if shortcut and _console and not _console.opened and _console.shortcut(stroke):
+			get_viewport().set_input_as_handled()
+			return
+		if toggle:
+			_console.toggle()
+			for held: Array in _keys_down:
+				simulation.input_key(held[0], held[1], false)
+			_keys_down.clear()
+			get_viewport().set_input_as_handled()
+			return
+	if _console and _console.opened:
+		if _console.call("capture", event):
+			get_viewport().set_input_as_handled()
 		return
 	if _joypad(event):
 		return
@@ -2210,6 +2267,10 @@ func request(kind: Request, text := "", number := 0) -> bool:
 	if simulation == null or not simulation.request(kind, text, number):
 		push_error(simulation.last_error() if simulation else "Purr: the game isn't running")
 		return false
+	if kind == Request.JOIN:
+		_joined_room = text
+	elif kind == Request.START or kind == Request.CONNECT or kind == Request.LEAVE or kind == Request.END:
+		_joined_room = ""
 	return true
 
 

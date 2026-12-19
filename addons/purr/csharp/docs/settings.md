@@ -49,3 +49,7 @@ A game with no `[assembly: Settings(...)]` takes **Project Settings > Cheetah**,
 Players (4 unless you change it), Host Migration and Max Rewind, and ticks 60 times a second. Once the game has the
 attribute, the attribute is all its settings: a field it leaves out has the attribute's default, not the Project
 Settings' value. The game's title is Godot's **Application > Config > Name**.
+
+For a headless build, set `cheetah/max_players` in `project.godot` before building. For example, to allow eight
+players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host_migration`,
+`cheetah/max_rewind` (seconds), `cheetah/authenticator` and `cheetah/debug/desync_check`.

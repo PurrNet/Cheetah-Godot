@@ -70,6 +70,11 @@ in the match by themselves. A game is 3D or 2D: its simulated bodies are all of 
 The simulated classes give your script these, so your own fields and functions need other names (Godot refuses a
 second `alive`, say):
 
+In a GDScript view or test, `player.get("IsOwner")` reads the C# boolean. `OwnerId` is a C# `PlayerID`
+struct that Godot cannot pass as a Variant, so `player.get("OwnerId")` returns `null` even for an owned player.
+For the number, add `public long OwnerNumber() => unchecked((long)OwnerId.Id);` to your C# player and call
+`player.call("OwnerNumber")` from GDScript. Godot integers are signed, so the cast preserves all 64 bits.
+
 | Name | What it is |
 |---|---|
 | `OwnerId` | The player who owns the node, `default` for nobody ([Owners](spawning.md#owners)) |

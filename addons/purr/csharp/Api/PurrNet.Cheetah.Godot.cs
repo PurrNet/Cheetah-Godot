@@ -45,6 +45,7 @@ namespace PurrNet.Cheetah
 
     public enum Prediction { Rollback = 0, Delay = 1 }
 
+    [AttributeUsage(AttributeTargets.Method)] public sealed class DevAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class SimulateAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class ViewAttribute : Attribute { }
     /// <summary>
@@ -391,7 +392,8 @@ namespace PurrNet.Cheetah
         public static bool Start() => PurrGodotBridge.SessionRequest(1);
         public static bool Join(string code) => PurrGodotBridge.SessionRequest(2, code);
         public static bool ConnectTo(string address, int port = 7777) => PurrGodotBridge.SessionRequest(3, address, port);
-        public static bool Leave() => PurrGodotBridge.SessionRequest(4);
+        /// <summary>Leaves this match and starts a fresh solo match.</summary>
+        public static bool Leave() => PurrGodotBridge.SessionRequest(4) && Start();
         public static bool Open(int port = 0) => PurrGodotBridge.SessionRequest(5, "", port);
         public static bool Close() => PurrGodotBridge.SessionRequest(6);
         public static bool Kick(PlayerID player, string message = "") => PurrGodotBridge.SessionRequest(7, message, (int)player.Id);

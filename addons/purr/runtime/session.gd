@@ -36,7 +36,7 @@ static var disconnected: Signal:
 		return runner.disconnected
 
 
-## What others join with: a room code, or "<address>:<port>" on Godot's UDP. "" while the match isn't open.
+## What others join with: a room code, or "<address>:<port>" on Godot's UDP. A guest can read the joined code once connected.
 static var room: String:
 	get:
 		var runner: Variant = _runner()
@@ -68,9 +68,9 @@ static func connect_to(address: String, port: int = 7777) -> bool:
 	return _ask(PurrRunner.Request.CONNECT, address, port)
 
 
-## Leaves the current match.
+## Leaves this match and starts a fresh solo match.
 static func leave() -> bool:
-	return _ask(PurrRunner.Request.LEAVE)
+	return _ask(PurrRunner.Request.LEAVE) and start()
 
 
 ## Ends the match for every player. Only the host can.

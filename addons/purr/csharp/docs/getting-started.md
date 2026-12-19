@@ -70,6 +70,11 @@ public partial class Mover : SimulatedIdentity
 A class that derives from `SimulatedIdentity` (or one of the simulated Godot body base classes) is part of the match. The server is in charge of it, your own moves show at once, and every
 machine ends up with the same result.
 
+The match reads the devices bound to each Input Map action. For a scripted key press in GDScript, send an
+`InputEventKey` with `physical_keycode` set to the bound key and `pressed = true` through
+`Input.parse_input_event()`. Send the release after the match has advanced. An `InputEventAction` has no
+device state for the match to sample.
+
 Something has to make a player for each person who joins.
 
 Save it as `Spawner.cs`:
@@ -123,7 +128,9 @@ environment variable outside the editor) to its `purr-cs.dll`.
 
 ## 5. Play with someone
 
-Add a `CanvasLayer` named `Menu` to `main.tscn`, with this script.
+Add a `CanvasLayer` named `Menu` to `main.tscn`, with this script. Create the controls when the menu enters
+the tree. The build instantiates the scene to read it without running the ready callback, so controls created
+in field initializers can be left without a parent.
 
 Save it as `Menu.cs`:
 
@@ -133,11 +140,13 @@ using PurrNet.Cheetah;
 
 public partial class Menu : CanvasLayer
 {
-    readonly Label line = new Label();
-    readonly LineEdit code = new LineEdit { PlaceholderText = "Room code" };
+    Label line = null!;
+    LineEdit code = null!;
 
     public override void _Ready()
     {
+        line = new Label();
+        code = new LineEdit { PlaceholderText = "Room code" };
         var box = new VBoxContainer();
         AddChild(box);
         box.AddChild(line);

@@ -29,7 +29,7 @@ public partial class Knight : SimulatedIdentity
 
     [On<Damage>, Local] void ShowHurt(Damage d) => HitSound.Play();    // this machine, when it hears the event
 
-    [View] void Show() => GameOverPanel.Visible = Hp <= 0;       // this machine, every frame
+    [View] void UpdateGameOver() => GameOverPanel.Visible = Hp <= 0;       // this machine, every frame
 }
 ```
 
@@ -62,7 +62,7 @@ public partial class Crane : SimulatedIdentity
     [Rotation] public Quaternion Turn = Quaternion.Identity;
     [Export] public Node3D Hook;
 
-    [View] void Show()
+    [View] void UpdateHook()
     {
         Hook.Position = Tip;
         Hook.Quaternion = Turn;
@@ -214,7 +214,7 @@ A static view runs once per matching entity each frame. All its component parame
 entity. If one is missing, the view skips that entity. The class containing the method adds no filter.
 Keep simulation changes in ticks, commands or simulated events.
 
-`[View] static void Show(Crate crate)` receives each shown crate. Use the script class that extends
+`[View] static void DisplayCrate(Crate crate)` receives each shown crate. Use the script class that extends
 `SimulatedRigidBody3D` to read the body.
 
 ## What a View is handed

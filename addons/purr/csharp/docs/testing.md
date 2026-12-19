@@ -3,8 +3,8 @@
 # Testing your game
 
 A test plays the match as a player would: it starts the match, presses keys, lets ticks run and reads what the match
-did. The match runs the same way in a test as in Play, so what a test reads is what a player gets. The tests below
-play [the arena shooter](shooter.md).
+did. The match runs the same way in a test as in Play, so what a test reads is what a player gets.
+The web examples use the starter's `Runner`. The other examples play [the arena shooter](shooter.md).
 
 ## Tests without a window
 
@@ -44,23 +44,31 @@ func _initialize() -> void:
 	var ok := build.run(true)
 	for problem in build.diagnostics:
 		printerr(PurrDock.line_of(problem))
+	if not ok and build.diagnostics.is_empty():
+		printerr("Simulation build failed. " + build.output)
 	quit(0 if ok and build.diagnostics.is_empty() else 1)
 ```
 
 `PurrDock.line_of(problem)` is the line the Cheetah panel shows: the script and line, the problem's code, the message
 and its notes. The build fails on a warning too, so a test runs only a game with no problem.
 
-Three commands, in this order:
+Use the .NET edition of Godot. Run from the project directory in a shell with `&&` (including PowerShell 7).
 
 ```
-godot --headless --path . --import
-godot --headless --path . --build-solutions --quit
+godot --headless --path . --import &&
+dotnet build &&
+godot --headless --path . --script res://tests/build_game.gd &&
 godot --headless --path . --script res://tests/drive.gd
 ```
 
-`--build-solutions` runs `dotnet build` and then the game's build, as Play does, and prints each problem at its `.cs`
-line; it exits with an error when either fails. `build_game.gd` above is the game's build alone, after a `dotnet build`
-of your own. The first build on a machine waits while `purr` (and `purr-cs`, beside it) downloads.
+This splits `godot --headless --path . --build-solutions --quit` into two steps when Godot says only
+`An EditorPlugin build callback failed`. Read the .NET compiler output first. After it succeeds, `build_game.gd`
+prints the simulation diagnostics. The first simulation build waits for `purr` and `purr-cs` to download.
+
+**Repeat the whole chain after editing simulation code, scenes or resources.** Running a test with
+`--script` skips Play's build. With the default debug build, Cheetah stops the test with exit code 1 if it
+detects a stale simulation. The error names the changed input or a missing build record. Rebuild once after
+upgrading from a version without that record. You can edit a plain GDScript test and rerun it on its own.
 
 ### A test
 
@@ -216,13 +224,50 @@ The host checks what both machines did; a joiner that should check something of 
 
 - **`bind_address`** is the address Godot's network listens on: `"*"`, every address of the machine (the default), or
   `"127.0.0.1"`, this machine alone. On one machine set it on both, before `Session.open` and `Session.join`.
-- `purr.status` says how the connection is doing (`ping_ms`, `player`, `verified_tick`...), and `reason` there is why a
-  join failed: print it when a test doesn't join.
+- Check `purr.status.state == 2` and `not purr.status.server` before selecting the guest's owned player.
+  In games with spare player nodes, count assigned owners. Capture the disconnect reason when it arrives.
+- Use physical key events for tests. An `InputEventAction` alone may leave the simulated input unchanged.
+  Give the guest its own log with `--log-file` when launching it from the host.
 - On two computers, leave `bind_address` as it is and join the host's address on the network:
   `Session.join("192.168.1.20:47123")`.
 - **Over PurrNet's relay** instead, the host's `Session.open()` gives `Session.room` a moment later, and the joiner
   `Session.join(room)` with it: pass the room on the joiner's command line, after `--`, and read it with
   `OS.get_cmdline_user_args()`.
+
+### Compare the same tick on both machines
+
+Once connected, call `root.get_node("Purr").set_time_travel(10.0)` on each machine. Have the host send a future
+tick (for example `Match.tick + 240`) to the client through a fresh test file or a test message. After distinct
+inputs, wait with a timeout until both have verified that tick and it is still in both histories. Run this
+function on each side with the same number.
+
+```gdscript
+func report_tick(agreed: int) -> void:
+	var purr := root.get_node("Purr") as PurrRunner
+	var deadline := Time.get_ticks_msec() + 10000
+	while int(purr.status.get("verified_tick", -1)) < agreed and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if int(purr.status.get("verified_tick", -1)) < agreed:
+		printerr("Tick was never verified: ", agreed)
+		quit(1)
+		return
+	if not purr.pause():
+		printerr(purr.travel().why)
+		quit(1)
+		return
+	await process_frame
+	if not purr.show_tick(agreed) or purr.travel().shown != agreed:
+		printerr("Could not show tick ", agreed)
+		quit(1)
+		return
+	print("tick ", agreed, " hash ", purr.travel().hash)
+	purr.resume()
+```
+
+Capture stdout and stderr from both processes. Fail on either nonzero exit, timeout, missing report or mismatched
+tick or hash when both machines simulate the full world. A matching hash checks only that snapshot.
+Before reading node fields, wait with a deadline for `Match.tick == agreed` while paused. The presentation
+can take several frames to catch up with `travel().shown`. Read the fields before resuming.
 
 ## Find what doesn't agree: the desync check
 
@@ -253,6 +298,11 @@ On the machine that runs the match, the runner can record every tick, show an ea
 recording while it checks that each tick comes out the same: the world after each replayed tick has the hash it had
 when it was played.
 
+Compare hashes across machines only for the same verified tick of the same full world. With visibility filtering,
+the server holds private state and each player can have a different world. Compare the public fields that should
+agree and check separately that private data stays hidden. A zero live hash is insufficient evidence of agreement.
+Pause and select a tick kept by both machines before reading the hash.
+
 The debugger's **Time Travel** tab pauses the match, steps it, drags it back and goes on from an earlier tick, and
 saves or opens a recording. Its **Cheetah** tab shows where each tick's time goes, at your script's lines. A test does
 the same from code:
@@ -260,19 +310,18 @@ the same from code:
 ```csharp
 Session.SetTimeTravel(10f);                  // once the match runs: keep the last ten seconds, which pausing needs
 // ... play something ...
-Session.Pause();
+if (!Session.Pause()) throw new System.InvalidOperationException("Session.Pause() failed");
 byte[] recording = Session.Recording();      // the match from its start
 int last = Session.Travel().Last;
-Session.ShowTick(last);
+if (!Session.ShowTick(last)) throw new System.InvalidOperationException("Session.ShowTick(last) failed");
 string played = Session.Travel().Hash;       // the world after the last tick
 
-Session.Replay(recording);
-Session.ShowTick(Session.Travel().Last);     // every tick up to it is made again and checked
+if (!Session.Replay(recording)) throw new System.InvalidOperationException("Session.Replay(recording) failed");
+if (!Session.ShowTick(last)) throw new System.InvalidOperationException("Session.ShowTick(last) failed");
 // ... a frame later ...
 var travel = Session.Travel();
-// travel.Differs: the first tick that came out otherwise, 0 for none
-// travel.Unreadable: the first tick this build couldn't replay, 0 for none
-// travel.Hash == played
+if (travel.Differs != 0 || travel.Unreadable != 0 || travel.Hash != played)
+    throw new System.InvalidOperationException($"Replay differs at or before tick {last}");
 
 Session.EndReplay();                         // back to the match, paused where it was
 Session.Resume();
@@ -292,8 +341,7 @@ match runs, as pausing needs it.
 | `Session.EndReplay()` | back to the match, paused where it was |
 
 Each but `Recording()` and `EndReplay()` returns `false` when it can't be done. `Session.Travel()` (a `TravelInfo`)
-says where it is: `State`, `First`, `Kept`, `Last`, `Shown`, `Paused`, `Replaying`, `Hash` (the world shown, the same
-on every machine for the same tick), and while replaying `Checked`, `Differs` (with `Expected` and `Got`),
+says where it is: `State`, `First`, `Kept`, `Last`, `Shown`, `Paused`, `Replaying`, `Hash` (the selected snapshot), and while replaying `Checked`, `Differs` (with `Expected` and `Got`),
 `Unreadable` and `OtherBuild`. `Why` says why the match can't pause, and `Refused` why the last recording wasn't
 taken.
 

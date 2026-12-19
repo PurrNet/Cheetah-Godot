@@ -62,7 +62,7 @@ static func _walk_cs(dir: String, re: RegEx, out: PackedStringArray) -> void:
 	for file in d.get_files():
 		if file.get_extension() == "cs":
 			var path := dir.path_join(file)
-			if re.search(FileAccess.get_file_as_string(path)):
+			if re == null or re.search(FileAccess.get_file_as_string(path)):
 				out.append(path)
 
 
@@ -162,13 +162,17 @@ func compile_scripts(purr_cs: String, purr_path: String, out_dir: String, src_di
 	var lines := []
 	var code := OS.execute(cmd, args, lines, true)
 	output = "".join(lines)
+	return _compiler_result(code, cmd, root)
+
+
+func _compiler_result(code: int, cmd: String, root: String) -> bool:
 	_parse_diagnostics(output, root)
 	if code == -1:
 		diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
 			"message": "Purr: couldn't start %s to compile C# scripts. purr-cs runs on .NET 8 or newer: install the .NET SDK (as Godot's C# needs), make sure `dotnet` is on PATH, restart Godot and build again." % cmd, "notes": []})
 		return false
 	if code != 0:
-		if diagnostics.is_empty():
+		if not diagnostics.any(func(d: Dictionary) -> bool: return d.severity == "error"):
 			diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "",
 				"message": "Purr: purr-cs failed with code %d:\n%s" % [code, output.strip_edges()], "notes": []})
 		return false
@@ -632,7 +636,7 @@ func _levels_of(game_text: String, main_path: String, export_scenes: Dictionary,
 			var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
 			if root != null:
 				_walk_cs_scene(root, root, by_path, by_name, shapes, lv.nodes, lv.fixed, lv.joints, {})
-				root.free()
+				_build().free_instance(root)
 		# A node's number is the main scene's path's hash there; a level's, its scene's and its path's
 		for n in lv.nodes + lv.fixed:
 			n.id = _node_id("%s::%s" % [path, n.path])
@@ -659,7 +663,7 @@ static func _level_scenes(by_path: Dictionary, by_name: Dictionary) -> Array:
 		if root == null:
 			continue
 		var some := _ident_of(root, by_path, by_name).is_empty() and _has_ident(root, by_path, by_name)
-		root.free()
+		_build().free_instance(root)
 		if some:
 			out.append(path)
 	return out
@@ -734,7 +738,7 @@ static func _nodes_without(packed: PackedScene, field: String) -> PackedStringAr
 			var at := str(root.get_path_to(node))
 			out.append(at if at == str(node.name) else "%s (%s)" % [node.name, at])
 		stack.append_array(node.get_children())
-	root.free()
+	_build().free_instance(root)
 	out.sort()
 	return out
 

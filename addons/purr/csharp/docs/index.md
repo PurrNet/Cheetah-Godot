@@ -31,6 +31,7 @@ joining. Then read [Simulated scripts](scripts.md).
 | [The match clock, pausing and slow motion](time-scale.md) | The match's time, and pausing it on every machine |
 | [Waiting in the match's time](coroutines.md) | Waits and timers that agree on every machine |
 | [Random numbers](random.md) | Random numbers every machine draws alike |
+| [Cheats and developer tools](dev.md) | Inspect a match and send development commands from the console |
 | [Lists, maps and sets in match state](collections.md) | Collections in the match, and what each engine takes |
 | [Text and numbers](text.md) | Text and numbers written the same on every machine |
 | [What this machine saved](saved.md) | A high score or a setting, this machine's and out of the match |

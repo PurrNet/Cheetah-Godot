@@ -47,6 +47,11 @@ func _move(delta: float) -> void:
 A script that extends `SimulatedIdentity` (or one of the simulated bodies) is part of the match. The server is in charge of it, your own moves show at once, and every
 machine ends up with the same result.
 
+The match reads the devices bound to each Input Map action. For a scripted key press in GDScript, send an
+`InputEventKey` with `physical_keycode` set to the bound key and `pressed = true` through
+`Input.parse_input_event()`. Send the release after the match has advanced. An `InputEventAction` has no
+device state for the match to sample.
+
 Something has to make a player for each person who joins.
 
 Save it as `spawner.gd`:
@@ -91,18 +96,22 @@ Cheetah panel lists it, and a double-click opens the line.
 
 ## 5. Play with someone
 
-Add a `CanvasLayer` named `Menu` to `main.tscn`, with this script.
+Add a `CanvasLayer` named `Menu` to `main.tscn`, with this script. Create the controls when the menu enters
+the tree. The build instantiates the scene to read it without running the ready callback, so controls created
+in field initializers can be left without a parent.
 
 Save it as `menu.gd`:
 
 ```gdscript
 extends CanvasLayer
 
-var _line := Label.new()
-var _code := LineEdit.new()
+var _line: Label
+var _code: LineEdit
 
 
 func _ready() -> void:
+	_line = Label.new()
+	_code = LineEdit.new()
 	var box := VBoxContainer.new()
 	add_child(box)
 	box.add_child(_line)

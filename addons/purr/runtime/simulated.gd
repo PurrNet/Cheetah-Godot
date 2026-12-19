@@ -30,11 +30,37 @@ class _Order:
 class _Command:
 	extends RefCounted
 
+	var fn: Callable
+	var development := false
+	var networked := false
+
 	func with_sender() -> _Command:
+		networked = true
+		return self
+
+	func dev() -> _Command:
+		development = true
 		return self
 
 	func with_ownership() -> _Command:
+		networked = true
 		return self
+
+	func local() -> void:
+		if Engine.is_editor_hint() or not OS.is_debug_build():
+			return
+		if not development or networked or not fn.is_valid():
+			push_error("Use Simulated.command(fn).dev().local() without a sender or ownership.")
+			return
+		var loop := Engine.get_main_loop()
+		var commands: Array = loop.get_meta(&"_purr_local_commands", [])
+		for i in range(commands.size() - 1, -1, -1):
+			if not commands[i].is_valid():
+				commands.remove_at(i)
+		if not commands.has(fn):
+			commands.append(fn)
+		loop.set_meta(&"_purr_local_commands", commands)
+		loop.set_meta(&"_purr_local_revision", int(loop.get_meta(&"_purr_local_revision", 0)) + 1)
 
 
 
@@ -161,10 +187,12 @@ static func verified(source: Variant, fn: Callable) -> void:
 		copy.connect(fn)
 
 
-## Declares a command. Call it at the top of `_ready()` and add `.with_sender()` or `.with_ownership()`.
-## Send it with `Simulated.send_command(node.fn, [args])`.
-static func command(_fn: Callable) -> _Command:
-	return _Command.new()
+## Declare a match command at the top of `_ready()` with `.with_sender()` or `.with_ownership()`.
+## Use `Simulated.command(fn).dev().local()` to call a typed method from this machine’s console.
+static func command(fn: Callable) -> _Command:
+	var entry := _Command.new()
+	entry.fn = fn
+	return entry
 
 
 ## Sends a command to a node, with its values in order:

@@ -188,6 +188,8 @@ const FAILED_MARK := &"purr_build_failed"
 
 
 func begin(full: bool) -> bool:
+	_full = full
+	_debug_inputs.clear()
 	diagnostics.clear()
 	output = ""
 	ok = false
@@ -215,6 +217,8 @@ func begin(full: bool) -> bool:
 
 
 func compile_csharp(exe: String, release := false) -> bool:
+	if _full and not release:
+		_debug_inputs = _sources(true)
 	if cs_build.compile_scripts(exe, purr_path, RELEASE_OUT if release else OUT, SOURCE):
 		return true
 	diagnostics.append_array(cs_build.diagnostics)
@@ -222,7 +226,98 @@ func compile_csharp(exe: String, release := false) -> bool:
 	return false
 
 
+const INPUTS := OUT + "/simulation-inputs.json"
+var _full := false
+var _debug_inputs := {}
+
+
+# C# partial classes and helpers can contribute without any simulation attribute.
+# GDScript tests and views, in contrast, are outside the simulated script set.
+func _sources(compiling_csharp := false) -> Dictionary:
+	var inputs := {}
+	var csharp := compiling_csharp or not PurrBuildCSharp.find_scripts().is_empty()
+	if not compiling_csharp:
+		var scripts := []
+		_find_scripts("res://", scripts)
+		if not csharp:
+			scripts.append_array(_events_scripts())
+		for script in scripts:
+			inputs[script.path] = script.text.sha256_text()
+	if csharp:
+		var cs := PackedStringArray()
+		PurrBuildCSharp._walk_cs("res://", null, cs)
+		for path in cs:
+			inputs[path] = FileAccess.get_sha256(path)
+	_library_inputs(inputs)
+	return inputs
+
+
+static func _library_inputs(inputs: Dictionary) -> void:
+	var libraries := Shared.new()
+	for path in libraries.discover().values():
+		inputs[path] = FileAccess.get_sha256(path)
+	if libraries.has_packages:
+		inputs[Shared.MANIFEST] = FileAccess.get_sha256(Shared.MANIFEST)
+		for path in libraries._dependencies():
+			inputs[path] = FileAccess.get_sha256(path) if FileAccess.file_exists(path) else ""
+
+
+static func _resource(inputs: Dictionary, reference: String) -> void:
+	var path := reference.get_slice("::", 0)
+	if path.begins_with("uid://"):
+		var uid := ResourceUID.text_to_id(path)
+		path = ResourceUID.get_id_path(uid) if ResourceUID.has_id(uid) else reference.get_slice("::", 2)
+	if path == "" or inputs.has(path) or path.get_extension() not in ["tscn", "scn", "tres", "res"]:
+		return
+	inputs[path] = FileAccess.get_sha256(path) if FileAccess.file_exists(path) else ""
+	if FileAccess.file_exists(path):
+		for dependency in ResourceLoader.get_dependencies(path):
+			_resource(inputs, dependency)
+
+
+static func _main_input(inputs: Dictionary) -> void:
+	var main := str(ProjectSettings.get_setting("application/run/main_scene", ""))
+	inputs["application/run/main_scene"] = main
+	_resource(inputs, main)
+
+
+static func _baked_inputs(inputs: Dictionary) -> void:
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(OUT + "/godot.json"))
+	if data is Dictionary:
+		for key in ["scenes", "levels"]:
+			for entry in data.get(key, []):
+				_resource(inputs, str(entry.get("path", "")))
+
+
+func stale_input() -> String:
+	if not FileAccess.file_exists(INPUTS):
+		return "missing simulation input record" if FileAccess.file_exists(OUT + "/schema.json") else ""
+	var saved: Variant = JSON.parse_string(FileAccess.get_file_as_string(INPUTS))
+	if not saved is Dictionary or not saved.has("application/run/main_scene"):
+		return "invalid simulation input record"
+	var current := _sources()
+	_main_input(current)
+	_baked_inputs(current)
+	for path in saved:
+		if current.get(path) != saved[path]:
+			return str(path)
+	for path in current:
+		if not saved.has(path):
+			return str(path)
+	return ""
+
+
+var dev_export := false
+
+
 func bake(full: bool, release := false, server := "", system := "") -> Dictionary:
+	var debug_client := full and not release and server == ""
+	if debug_client:
+		if cs_build == null:
+			_library_inputs(_debug_inputs)
+		_main_input(_debug_inputs)
+	else:
+		_debug_inputs.clear()
 	var lower: PurrLower = null
 	if cs_build != null:
 		if not cs_build.bake(RELEASE_OUT if release else OUT, SOURCE):
@@ -232,6 +327,8 @@ func bake(full: bool, release := false, server := "", system := "") -> Dictionar
 		lower = lower_project()
 		if lower == null:
 			return {"ok": false}
+	if debug_client:
+		_baked_inputs(_debug_inputs)
 	var src := ProjectSettings.globalize_path(SOURCE)
 	var out := ProjectSettings.globalize_path(RELEASE_OUT if release else OUT)
 	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
@@ -240,6 +337,8 @@ func bake(full: bool, release := false, server := "", system := "") -> Dictionar
 		if PurrTargets.flag(system) != "":
 			args.append(PurrTargets.flag(system))
 	args.append_array(shared.project_args())
+	if full and (not release or dev_export):
+		args.append("--dev")
 	if full and release:
 		args.append("--release")
 	return {"ok": true, "purr_path": purr_path, "args": args, "lower": lower}
@@ -268,11 +367,18 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	if why != "":
 		_general(why)
 	ok = code == 0 and why == ""
+	if ok and not _debug_inputs.is_empty():
+		ok = _write(INPUTS, JSON.stringify(_debug_inputs))
 	return ok
 
 
 func run(full: bool, release := false, server := "", system := "") -> bool:
 	add_autoload()
+	# SceneTree._initialize runs before the autoload enters the tree, even when the script quits there.
+	if full and server == "" and not Engine.is_editor_hint():
+		var tree := Engine.get_main_loop() as SceneTree
+		if tree != null and not tree.root.is_inside_tree():
+			tree.set_meta(&"purr_initial_build", true)
 	var built := _run(full, release, server, system)
 	if not built and not waiting and not Engine.is_editor_hint():
 		Engine.set_meta(FAILED_MARK, true)
@@ -327,6 +433,9 @@ func lower_project() -> PurrLower:
 	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, 4)), 1)
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts()
+	if not _debug_inputs.is_empty():
+		for script in scripts + lower.events_scripts:
+			_debug_inputs[script.path] = script.text.sha256_text()
 	lower.lower(scripts, scene, actions, title)
 	var has_other_errors := false
 	for e in lower.errors:
@@ -427,9 +536,8 @@ const CLASS_NAME := "(?m)^class_name\\s+(\\w+)"
 
 
 # The project's simulated scripts: every .gd outside addons/ and .godot/ that extends a Simulated base, or a script
-# that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down. `plain` takes the others that say
-# `worker`: a plain script starts a simulated script's worker too, which the lowering has to know of
-# (PurrLower.plain_scripts).
+# that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down. `plain` takes possible worker calls
+# and physics reads in the remaining scripts (PurrLower.plain_scripts).
 func _find_scripts(dir: String, out: Array, plain = null) -> void:
 	var all := []
 	_gd_files(dir, all)
@@ -457,7 +565,7 @@ func _find_scripts(dir: String, out: Array, plain = null) -> void:
 	for s in all:
 		if simulated.has(s.path):
 			out.append(s)
-		elif plain != null and s.text.contains("worker"):
+		elif plain != null and (s.text.contains("worker") or PurrLower.has_physics_read(s.text)):
 			plain.append(s)
 
 
@@ -586,24 +694,41 @@ func _scene_nodes(path: String, simulated: Dictionary):
 ## (`var hud := Label.new()`) and never put under it: nothing else frees those, and they'd be leaked at exit
 static func free_instance(root: Node) -> void:
 	var made: Array[Node] = []
-	_made_by_fields(root, root, made)
+	_made_by_fields(root, root, made, {})
 	root.free()
 	for n in made:
 		if is_instance_valid(n):
 			n.free()
 
 
-static func _made_by_fields(root: Node, node: Node, made: Array[Node]) -> void:
-	if node.get_script() != null:
+static func _made_by_fields(root: Node, node: Node, made: Array[Node], inspection: Dictionary) -> void:
+	var script := node.get_script() as Script
+	if script != null:
+		if script.is_class("CSharpScript") and script.can_instantiate():
+			if not inspection.has("bridge"):
+				inspection.bridge = null
+				var bridge := load("res://addons/purr/csharp/PurrCSharpGlobals.cs") as Script
+				if bridge != null and bridge.can_instantiate():
+					var globals: Object = bridge.new()
+					if globals.has_method(&"_PurrBuildControls"):
+						inspection.bridge = globals
+			if inspection.bridge != null:
+				for control: Node in inspection.bridge.call(&"_PurrBuildControls", node):
+					_collect_unparented(root, control, made, inspection)
 		for p in node.get_property_list():
 			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE and (p.type == TYPE_OBJECT or p.type == TYPE_ARRAY):
 				var value: Variant = node.get(p.name)
 				for v: Variant in (value if value is Array else [value]):
-					if v is Node and is_instance_valid(v) and v != root and v.get_parent() == null and not made.has(v):
-						made.append(v)
-						_made_by_fields(root, v, made)
+					if v is Node and is_instance_valid(v):
+						_collect_unparented(root, v, made, inspection)
 	for child in node.get_children():
-		_made_by_fields(root, child, made)
+		_made_by_fields(root, child, made, inspection)
+
+
+static func _collect_unparented(root: Node, node: Node, made: Array[Node], inspection: Dictionary) -> void:
+	if node != root and node.get_parent() == null and not made.has(node):
+		made.append(node)
+		_made_by_fields(root, node, made, inspection)
 
 
 # The project's scenes a change to a path worked out as the game runs may load: each one with a node of the match whose

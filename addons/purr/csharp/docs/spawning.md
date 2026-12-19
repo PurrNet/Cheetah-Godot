@@ -33,6 +33,9 @@ Use the new node only between instantiating it and adding it (`add_child`/`AddCh
 nodes, colliders and Inspector values, so what the editor shows is what spawns; what you set before adding it goes
 over them.
 
+Keep `Instantiate<T>()`, the assignments and `AddSibling` or `AddChild` together in one block. Decide whether to
+spawn before calling `Instantiate<T>()`. If a value depends on a condition, compute it first.
+
 ## Removing it when they leave
 
 In the player's own script, every player object hears that a player left; the one they owned destroys itself:

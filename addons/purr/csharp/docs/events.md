@@ -85,7 +85,11 @@ public partial class Arena : SimulatedIdentity
 }
 ```
 
-A handler of an event sent to the whole match runs for each entity of its class; a `static` one runs once.
+Each `Match.Send` queues one event. At the end of the tick, `Begin` runs once for every matching `Arena` entity.
+A `static` handler with only the event or singleton parameters runs once per send, even if there are no arenas.
+
+Use separate event types for broadcasts and targeted sends when a handler needs an entity. For example, send
+`RoundOver` to the match and `Hit` to one player. To wait inside a handler, send a separate event to that entity.
 
 ## Built-in events
 

@@ -3,8 +3,8 @@
 # Testing your game
 
 A test plays the match as a player would: it starts the match, presses keys, lets ticks run and reads what the match
-did. The match runs the same way in a test as in Play, so what a test reads is what a player gets. The tests below
-play [the arena shooter](shooter.md).
+did. The match runs the same way in a test as in Play, so what a test reads is what a player gets.
+The web examples use the starter's `Runner`. The other examples play [the arena shooter](shooter.md).
 
 ## Tests without a window
 
@@ -41,23 +41,35 @@ func _initialize() -> void:
 	var ok := build.run(true)
 	for problem in build.diagnostics:
 		printerr(PurrDock.line_of(problem))
+	if not ok and build.diagnostics.is_empty():
+		printerr("Simulation build failed. " + build.output)
 	quit(0 if ok and build.diagnostics.is_empty() else 1)
 ```
 
 `PurrDock.line_of(problem)` is the line the Cheetah panel shows: the script and line, the problem's code, the message
 and its notes. The build fails on a warning too, so a test runs only a game with no problem.
 
-Four commands, in this order:
+Run from the project directory in a shell with `&&` (including PowerShell 7). The chain stops on failure.
 
 ```
-godot --headless --path . --import
-godot --headless --path . --script res://tests/build_game.gd
-godot --headless --path . --script res://tests/test_arena.gd
+godot --headless --path . --import &&
+godot --headless --path . --script res://tests/build_game.gd &&
+godot --headless --path . --script res://tests/test_arena.gd &&
 godot --headless --path . --quit-after 60
 ```
 
-The first imports the project, the second builds the game, the third runs your test, and the last plays the main scene
-for 60 frames. The first build on a machine waits while `purr` downloads.
+The last command plays the main scene for 60 frames. The first build waits for `purr` to download.
+
+If every assertion passes but Godot 4.7.2 on Windows exits with `0xC0000005`, check for two scripts that extend
+the same GDScript base and export typed references to each other. Loading those scripts can crash Godot at exit
+even without an addon. Break the cycle where one node only needs to tell the other something. For example, keep
+the game's reference to a paddle and have the paddle emit a match signal for pause or restart. The game handles
+the signal with `Simulated.on`. Check the process exit code as well as the assertions.
+
+**Repeat the whole chain after editing simulation code, scenes or resources.** Running a test with
+`--script` skips Play's build. With the default debug build, Cheetah stops the test with exit code 1 if it
+detects a stale simulation. The error names the changed input or a missing build record. Rebuild once after
+upgrading from a version without that record. You can edit a plain GDScript test and rerun it on its own.
 
 ### A test
 
@@ -145,7 +157,23 @@ func _check(ok: bool, what: String) -> void:
   them.
 
 - **Load your own autoload's scripts with `load(...)`**, for the same reason as `Purr`: the autoload isn't there yet
-  when Godot reads the test's own file.
+  when Godot reads the test's own file. This includes indirect dependencies. If `ArenaManager` uses an
+  autoload through another class, a type annotation, `as ArenaManager` or `preload` can pull it in too soon.
+  Load the scene inside the deferred function and use a base type there.
+
+```gdscript
+extends SceneTree
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+func _run() -> void:
+	var arena: Node = load("res://main.tscn").instantiate()
+	root.add_child(arena)
+	var manager: Node = arena.get_node("ArenaManager")
+	print(manager.get("score"))
+	quit()
+```
 
 ### Two machines
 
@@ -174,11 +202,20 @@ func _run() -> void:
 	var client := OS.create_process(OS.get_executable_path(), ["--headless", "--path",
 		ProjectSettings.globalize_path("res://"), "--script", "res://tests/client.gd"])
 	var deadline := Time.get_ticks_msec() + 60000
+	if client <= 0:
+		quit(1)
+		return
+	var saw_both := false
 	while OS.is_process_running(client) and Time.get_ticks_msec() < deadline:
+		saw_both = saw_both or Simulated.find_all(Player).size() == 2
 		await process_frame
-	var players := Simulated.find_all(Player).size()
-	print("host: %d players, the client said %d" % [players, OS.get_process_exit_code(client)])
-	quit(0 if OS.get_process_exit_code(client) == 0 else 1)
+	if OS.is_process_running(client):
+		OS.kill(client)
+		quit(1)
+		return
+	var result := OS.get_process_exit_code(client)
+	print("host saw both players: %s, client exit: %d" % [saw_both, result])
+	quit(0 if saw_both and result == 0 else 1)
 ```
 
 ```gdscript
@@ -200,16 +237,22 @@ func _run() -> void:
 	purr.bind_address = "127.0.0.1"
 	purr.godot_network = true
 	Session.join("127.0.0.1:%d" % PORT)
-	# Joined once this machine owns a player of its own
+	# A solo player can already be owned while the connection is starting.
 	var deadline := Time.get_ticks_msec() + 30000
-	var mine: Player = null
-	while mine == null and Time.get_ticks_msec() < deadline:
+	while Time.get_ticks_msec() < deadline:
 		await process_frame
-		for p: Player in Simulated.find_all(Player):
+		if purr.status.get("state", 0) != 2 or purr.status.get("server", true):
+			continue
+		var players = Simulated.find_all(Player)
+		if players.size() != 2:
+			continue
+		for p: Player in players:
 			if p.is_owner:
-				mine = p
-	print("client: %s" % ("joined" if mine != null else "didn't join: " + str(purr.status)))
-	quit(0 if mine != null else 1)
+				print("client joined as ", p.owner_id)
+				quit(0)
+				return
+	printerr("client didn't join: ", purr.status)
+	quit(1)
 ```
 
 ```
@@ -218,13 +261,50 @@ godot --headless --path . --script res://tests/host.gd
 
 - **`bind_address`** is the address Godot's network listens on: `"*"`, every address of the machine (the default), or
   `"127.0.0.1"`, this machine alone. On one machine set it on both, before `Session.open` and `Session.join`.
-- `purr.status` says how the connection is doing (`ping_ms`, `player`, `verified_tick`...), and `reason` there is why a
-  join failed: print it when a test doesn't join.
+- Check `purr.status.state == 2` and `not purr.status.server` before selecting the guest's owned player.
+  In games with spare player nodes, count assigned owners. Capture the disconnect reason when it arrives.
+- Use physical key events for tests. An `InputEventAction` alone may leave the simulated input unchanged.
+  Give the guest its own log with `--log-file` when launching it from the host.
 - On two computers, leave `bind_address` as it is and join the host's address on the network:
   `Session.join("192.168.1.20:47123")`.
 - **Over PurrNet's relay** instead, the host's `Session.open()` gives `Session.room` a moment later, and the joiner
   `Session.join(room)` with it: pass the room on the joiner's command line, after `--`, and read it with
   `OS.get_cmdline_user_args()`.
+
+### Compare the same tick on both machines
+
+Once connected, call `root.get_node("Purr").set_time_travel(10.0)` on each machine. Have the host send a future
+tick (for example `Match.tick + 240`) to the client through a fresh test file or a test message. After distinct
+inputs, wait with a timeout until both have verified that tick and it is still in both histories. Run this
+function on each side with the same number.
+
+```gdscript
+func report_tick(agreed: int) -> void:
+	var purr := root.get_node("Purr") as PurrRunner
+	var deadline := Time.get_ticks_msec() + 10000
+	while int(purr.status.get("verified_tick", -1)) < agreed and Time.get_ticks_msec() < deadline:
+		await process_frame
+	if int(purr.status.get("verified_tick", -1)) < agreed:
+		printerr("Tick was never verified: ", agreed)
+		quit(1)
+		return
+	if not purr.pause():
+		printerr(purr.travel().why)
+		quit(1)
+		return
+	await process_frame
+	if not purr.show_tick(agreed) or purr.travel().shown != agreed:
+		printerr("Could not show tick ", agreed)
+		quit(1)
+		return
+	print("tick ", agreed, " hash ", purr.travel().hash)
+	purr.resume()
+```
+
+Capture stdout and stderr from both processes. Fail on either nonzero exit, timeout, missing report or mismatched
+tick or hash when both machines simulate the full world. A matching hash checks only that snapshot.
+Before reading node fields, wait with a deadline for `Match.tick == agreed` while paused. The presentation
+can take several frames to catch up with `travel().shown`. Read the fields before resuming.
 
 ## Find what doesn't agree: the desync check
 
@@ -255,6 +335,11 @@ On the machine that runs the match, the runner can record every tick, show an ea
 recording while it checks that each tick comes out the same: the world after each replayed tick has the hash it had
 when it was played.
 
+Compare hashes across machines only for the same verified tick of the same full world. With visibility filtering,
+the server holds private state and each player can have a different world. Compare the public fields that should
+agree and check separately that private data stays hidden. A zero live hash is insufficient evidence of agreement.
+Pause and select a tick kept by both machines before reading the hash.
+
 The debugger's **Time Travel** tab pauses the match, steps it, drags it back and goes on from an earlier tick, and
 saves or opens a recording. Its **Cheetah** tab shows where each tick's time goes, at your script's lines. A test does
 the same from code:
@@ -262,15 +347,23 @@ the same from code:
 ```gdscript
 Purr.set_time_travel(10.0)                   # once the match runs: keep the last ten seconds, which pausing needs
 # ... play something ...
-Purr.pause()
+if not Purr.pause():
+	get_tree().quit(1)
+	return
 var recording := Purr.recording()            # the match from its start
 var last: int = Purr.travel().last
-Purr.show_tick(last)
+if not Purr.show_tick(last):
+	get_tree().quit(1)
+	return
 var played: String = Purr.travel().hash      # the world after the last tick
 
-Purr.replay(recording)
-Purr.show_tick(Purr.travel().last)           # every tick up to it is made again and checked
-await process_frame
+if not Purr.replay(recording):
+	get_tree().quit(1)
+	return
+if not Purr.show_tick(last):
+	get_tree().quit(1)
+	return
+await get_tree().process_frame
 var travel := Purr.travel()
 assert(travel.differs == 0)                  # the first tick that came out otherwise, 0 for none
 assert(travel.unreadable == 0)               # the first tick this build couldn't replay, 0 for none
@@ -294,8 +387,7 @@ match runs, as pausing needs it.
 | `Purr.end_replay()` | back to the match, paused where it was |
 
 Each but `recording()` and `end_replay()` returns `false` when it can't be done. `Purr.travel()` is a `Dictionary` of
-where it is: `state`, `first`, `kept`, `last`, `shown`, `paused`, `replaying`, `hash` (the world shown, the same on
-every machine for the same tick), and while replaying `checked`, `differs` (with `expected` and `got`),
+where it is: `state`, `first`, `kept`, `last`, `shown`, `paused`, `replaying`, `hash` (the selected snapshot), and while replaying `checked`, `differs` (with `expected` and `got`),
 `unreadable` and `other_build`. `why` says why the match can't pause, and `refused` why the last recording wasn't
 taken.
 

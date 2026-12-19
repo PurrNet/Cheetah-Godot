@@ -25,8 +25,22 @@ public partial class Lobby : Control
 
 The room is empty until the match is open: show it every frame, not on the line after the call.
 
-Leaving puts this machine back where Play started it: alone, in a new match of its own, with you as its host. That
-match is new, so `Match.tick` (in C# `Match.Tick`) starts again at 0.
+A guest can read the joined code in `Session.room` (C# `Session.Room`) once connected. Use it for the room label.
+A solo match can have an empty code, and a successful join request can still be waiting for the host.
+
+To hide the menu when a guest is playing, read `Purr.status` each frame. In C# use
+`GetNode<Node>("/root/Purr").Get("status").AsGodotDictionary()`. The `state` entry is 0 for offline, 1 while
+connecting and 2 while playing. A guest has `state` equal to 2 and `server` false. A solo player also has
+`state` equal to 2, with `server` true. On a host, `open` tells you whether it accepts new players.
+
+`Session.leave()` (C# `Session.Leave()`) starts a fresh solo match with you as host and the tick back at 0.
+You can omit the extra start call. Handle `Session.disconnected` (C# `Session.Disconnected`) to capture the
+reason and message when you leave or a join fails. A later frame may already describe another match.
+
+**A refused join leaves you offline** (`state` 0). The previous solo match is gone. Keep the menu outside the
+match so it can show the message and let the player retry. To resume solo, call `Session.start()` (C# `Session.Start()`)
+from the disconnect handler after a refusal such as Full or Closed. Skip that call on Left because leave already
+starts a match. Wait for state 2 before looking for the new match's objects.
 
 The host also decides who stays:
 
@@ -52,8 +66,9 @@ Every machine in a match needs a build with the same number. The game's other se
 
 ## Rooms on PurrNet's relay
 
-`Session.Open()` with nothing else set up opens a room on PurrNet's relay, and the room is its code. A player anywhere
-joins with that code, and nobody opens a port.
+Call `Session.Open()` with the default transport to open a room on PurrNet's relay.
+
+A player anywhere can join with the room code. Nobody needs to forward a port.
 
 Until you link your PurrNet project, rooms are on PurrNet's shared test relay, which is not for a released game.
 
@@ -106,8 +121,7 @@ on their machine, so draw what lasts (an open door) from a field, not from an ev
 
 ## Returning players and level changes
 
-Keep inventory and the current level in simulated state. To change level within a match, advance the level there and
-let each view rebuild its scenery from that value: changing a scene on one machine doesn't change it on the others.
+Keep inventory and the current level in simulated state. A local scene change affects only that machine.
 
 A player who comes back is a new claim on what they had. Have the host check who they are before it gives it back: a
 name or a seat number the client sends could be anyone's. An authenticator does that, and makes one account one player

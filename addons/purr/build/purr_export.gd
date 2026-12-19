@@ -32,6 +32,7 @@ const SYSTEMS := {"windows": "Windows", "linux": "Linux", "macos": "macOS", "and
 ## A desktop preset's architectures, as their feature tags name them
 const DESKTOP_CPUS := ["universal", "x86_64", "x86_32", "arm64", "arm32", "rv64", "ppc64", "ppc32", "loongarch64"]
 
+var _dev := false
 var _export_path := ""
 var _export_platform := ""
 var _web_script_src := ""
@@ -44,6 +45,7 @@ func _get_name() -> String:
 
 
 func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _flags: int) -> void:
+	_dev = _is_debug
 	_export_path = path
 	_export_platform = platform_of(features)
 	_web_script_src = ""
@@ -56,7 +58,7 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 	if refused != "":
 		_fail(refused)
 		return
-	var staged := stage_for(features)
+	var staged := stage_for(features, _is_debug)
 	if staged.error != "":
 		_fail(staged.error)
 		return
@@ -128,6 +130,9 @@ func _export_end() -> void:
 
 # The editor's side of the addon (the build, the lowering, this) extends editor classes an export doesn't have
 func _export_file(path: String, _type: String, _features: PackedStringArray) -> void:
+	if path == "res://addons/purr/runtime/dev_console.gd" and not _dev:
+		skip()
+		return
 	if path == _authenticator:
 		_authenticator = ""
 	if path.begins_with("res://addons/purr/build/") or path == "res://addons/purr/plugin.gd":
@@ -216,34 +221,35 @@ static func stage() -> Dictionary:
 
 
 ## Builds and stages the export's game for `features` (desktop, Android, iOS, or Web).
-static func stage_for(features: PackedStringArray) -> Dictionary:
+static func stage_for(features: PackedStringArray, dev := false) -> Dictionary:
 	var plat := platform_of(features)
 	var refused := refusal(features)
 	if refused != "":
 		return {"platform": plat, "folder": "", "error": refused}
 	match plat:
 		"android":
-			return _stage_android(features)
+			return _stage_android(features, dev)
 		"ios":
-			return _stage_ios()
+			return _stage_ios(dev)
 		"web":
-			return _stage_web()
+			return _stage_web(dev)
 		_:
-			var res := _stage_desktop(plat)
+			var res := _stage_desktop(plat, dev)
 			res["platform"] = plat
 			return res
 
 
-static func _stage_desktop(system: String) -> Dictionary:
+static func _stage_desktop(system: String, dev := false) -> Dictionary:
 	var here := system == PurrTargets.here()
 	var out := ProjectSettings.globalize_path(PurrBuild.RELEASE_OUT)
 	if here:
 		var build := PurrBuild.new()
 		build.waits = true
+		build.dev_export = dev
 		if not build.run(true, true):
 			return {"folder": "", "error": _build_error(build)}
 	else:
-		var res := _run_target_build(PurrTargets.flag(system), LINUX_OUT)
+		var res := _run_target_build(PurrTargets.flag(system), LINUX_OUT, dev)
 		if res.error != "":
 			return {"folder": "", "error": res.error}
 		out = res.out
@@ -273,9 +279,9 @@ static func _stage_desktop(system: String) -> Dictionary:
 	return {"folder": staged, "error": ""}
 
 
-static func _stage_android(features: PackedStringArray) -> Dictionary:
+static func _stage_android(features: PackedStringArray, dev := false) -> Dictionary:
 	var abis := android_abis(features)
-	var built := _run_target_build("--android", ANDROID_OUT)
+	var built := _run_target_build("--android", ANDROID_OUT, dev)
 	if built.error != "":
 		return {"platform": "android", "folder": "", "abis": abis, "shared_objects": [], "bundled_files": {}, "error": built.error}
 	var out := str(built.out)
@@ -299,8 +305,8 @@ static func _stage_android(features: PackedStringArray) -> Dictionary:
 	return {"platform": "android", "folder": out, "abis": abis, "shared_objects": shared_objects, "bundled_files": bundled.files, "error": ""}
 
 
-static func _stage_ios() -> Dictionary:
-	var built := _run_target_build("--ios", IOS_OUT)
+static func _stage_ios(dev := false) -> Dictionary:
+	var built := _run_target_build("--ios", IOS_OUT, dev)
 	if built.error != "":
 		return {"platform": "ios", "folder": "", "sources_dir": "", "sources_manifest": "", "plist": IOS_PLIST, "bundled_files": {}, "error": built.error}
 	var out := str(built.out)
@@ -327,8 +333,8 @@ static func _stage_ios() -> Dictionary:
 	}
 
 
-static func _stage_web() -> Dictionary:
-	var built := _run_target_build("--web", WEB_OUT)
+static func _stage_web(dev := false) -> Dictionary:
+	var built := _run_target_build("--web", WEB_OUT, dev)
 	if built.error != "":
 		return {"platform": "web", "folder": "", "web_script": "", "bundled_files": {}, "error": built.error}
 	var out := str(built.out)
@@ -343,7 +349,7 @@ static func _stage_web() -> Dictionary:
 
 
 # Lowers the project once and invokes `purr unity <src> -o <out> --once --release <target_flag>`
-static func _run_target_build(target_flag: String, out_res: String) -> Dictionary:
+static func _run_target_build(target_flag: String, out_res: String, dev := false) -> Dictionary:
 	var build := PurrBuild.new()
 	build.waits = true
 	var plan := build.prepare(true, true)
@@ -353,6 +359,8 @@ static func _run_target_build(target_flag: String, out_res: String) -> Dictionar
 	var out := ProjectSettings.globalize_path(out_res)
 	DirAccess.make_dir_recursive_absolute(out)
 	var args := PackedStringArray(["unity", src, "-o", out, "--once", "--release", target_flag])
+	if dev:
+		args.append("--dev")
 	args.append_array(build.shared.project_args())
 	var res := PurrBuild.invoke_purr(str(plan.purr_path), args)
 	if not build.finish(res, plan.lower, args):

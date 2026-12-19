@@ -10,7 +10,22 @@ what touched what. 2D games have [2D physics](physics2d.md).
 You make the bodies with Godot's nodes: extend a simulated body ([which one](scripts.md)), add `CollisionShape3D`
 children, and set the Inspector as usual. Plain `StaticBody3D` nodes of your main scene are in the match by
 themselves, and so are `RigidBody3D` and `AnimatableBody3D` nodes with no script. Godot's own physics never moves a
-simulated body: the runner freezes each one it shows and places it where the match has it.
+simulated body. The runner freezes rigid bodies and updates the nodes' transforms from the match.
+
+**Reading physics from a HUD.** In plain code, including a view, the node's floor query and rigid body velocity
+belong to Godot. A character can report false while standing on a platform and a moving ball can report zero speed.
+Save the value in a simulated field and read that field from the HUD once the frame is shown.
+In both 2D and 3D, the build flags plain reads of character contacts, character velocity and rigid body velocities
+when it can identify the simulated body (PGD0115 in GDScript, PGC0010 in C#). Give HUD parameters the simulated
+script's type. A dynamic lookup such as `get_node("Player").is_on_floor()` can still return Godot's local result
+without a diagnostic.
+
+- On a character, declare `var grounded := false` and set `grounded = is_on_floor()` immediately after
+  `move_and_slide()` in the simulated tick. In C# use `public bool Grounded;` and `Grounded = IsOnFloor();`
+  after `MoveAndSlide();`. The HUD reads `player.grounded` or `player.Grounded`.
+- On a rigid body, declare `var shot_speed := 0.0` and set `shot_speed = linear_velocity.length()` in the
+  simulated tick. In C# use `public float ShotSpeed;` and `ShotSpeed = LinearVelocity.Length();`. The HUD reads
+  `ball.shot_speed` or `ball.ShotSpeed`. This samples speed at that line. A later impulse or collision can change it.
 
 ## Bodies and colliders
 
@@ -37,6 +52,11 @@ public partial class Crate : SimulatedRigidBody3D
 A body's speed and place are the match's like any field: a snapshot, a rollback and a player who joins later have them.
 Move a body by its own members (its place, its speed, a push), not by the object's transform, which the physics writes
 from the body after each step.
+
+In simulated C# code, `Position` and `GlobalPosition` on a physics body both read and write world coordinates.
+For a child body at local X = 2 under a parent translated by 10 along X, both read 12. Use `GlobalPosition`
+to make that explicit. On a node without a body, `Position` is parent-relative. Ordinary Godot view code
+also uses parent-relative `Position` on a body.
 
 ### What the match takes of Godot's nodes
 

@@ -262,7 +262,7 @@ func _next_job() -> void:
 		var why := _lay(job)
 		if why == "" and not job.identity in _kept:
 			_thread = Thread.new()
-			if _thread.start(PurrBuild.invoke_purr.bind(_purr, PackedStringArray(["unity", job.source, "-o", job.out, "--once"]) + _project_args)) == OK:
+			if _thread.start(PurrBuild.invoke_purr.bind(_purr, PackedStringArray(["unity", job.source, "-o", job.out, "--once", "--dev"]) + _project_args)) == OK:
 				return
 			_thread = null
 			why = "this machine's editor couldn't start a build worker"

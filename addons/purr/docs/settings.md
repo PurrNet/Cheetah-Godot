@@ -14,6 +14,10 @@ the one every player uses.
 | Host migration | When the host leaves, another player's machine takes the match over ([Where a match is played](network.md#when-the-host-leaves)). It can only restore what that player could see, so leave it off in a game that hides state from players ([Visibility](visibility.md)) |
 | Authenticator | Who may join ([Who may join a match](who-joins.md)). Without one, anyone can join |
 
+For a headless build, set `cheetah/max_players` in `project.godot` before building. For example, to allow eight
+players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host_migration`,
+`cheetah/max_rewind` (seconds), `cheetah/authenticator` and `cheetah/debug/desync_check`.
+
 **Project Settings > Cheetah** (**Debug > Desync Check** shows with **Advanced Settings** on):
 
 | Setting | What it is | Default |

@@ -194,7 +194,7 @@ namespace PurrNet.Cheetah
             if (values != null)
             {
                 foreach (var v in values)
-                    arr.Add(ToVariant(v));
+                    arr.Add(ToVariant(v ?? ""));
             }
             long birth = entity.HasValue ? unchecked((long)entity.Value.birth) : 0L;
             long lineage = entity.HasValue ? unchecked((long)entity.Value.lineage) : 0L;
@@ -225,7 +225,7 @@ namespace PurrNet.Cheetah
             if (values != null)
             {
                 foreach (var v in values)
-                    given.Add(WorkVariant(v));
+                    given.Add(ToVariant(v));
             }
             var state = new TaskState<T>();
             long work = runner.Call("work_start", worker, priority, given,
@@ -269,15 +269,12 @@ namespace PurrNet.Cheetah
         internal static void WorkEnd(long work) => Runner()?.Call("work_end", work);
         internal static void WorkPriority(long work, int priority) => Runner()?.Call("work_priority", work, priority);
 
-        // A value a worker is passed, as the runner takes it: nothing for null, a struct as a Dictionary of its
-        // fields, a list as an Array (a packed one where its elements are Godot's own, which crosses whole), a
-        // dictionary as a Dictionary, a set as an Array.
-        static Variant WorkVariant(object v)
+        // Commands and workers share the schema's field names. Packed arrays cross whole, and an array
+        // of game structs crosses as one Dictionary per element, just like a single struct argument.
+        static Variant CompositeVariant(object v)
         {
             switch (v)
             {
-                case null: return default;
-                case string _: return ToVariant(v);
                 case byte[] a: return a;
                 case int[] a: return a;
                 case long[] a: return a;
@@ -298,27 +295,25 @@ namespace PurrNet.Cheetah
                 {
                     var map = new Godot.Collections.Dictionary();
                     foreach (System.Collections.DictionaryEntry e in d)
-                        map[WorkVariant(e.Key)] = WorkVariant(e.Value);
+                        map[ToVariant(e.Key)] = ToVariant(e.Value);
                     return map;
                 }
                 case System.Collections.IEnumerable e:
                 {
                     var list = new Godot.Collections.Array();
                     foreach (var one in e)
-                        list.Add(WorkVariant(one));
+                        list.Add(ToVariant(one));
                     return list;
                 }
             }
             var type = v.GetType();
-            if (!type.IsValueType || type.IsPrimitive || type.IsEnum || v is Vector2 || v is Vector3 || v is Vector4 || v is Vector2I || v is Vector3I
-                || v is Quaternion || v is Color || v is PlayerID || v is Entity)
-                return ToVariant(v);
+            if (!type.IsValueType || type.IsPrimitive) return v.ToString();
             var fields = new Godot.Collections.Dictionary();
             var info = StructInfoFor(type);
             for (int i = 0; i < info.Fields.Length; i++)
-                fields[info.Fields[i].Field.Name] = WorkVariant(info.Fields[i].Field.GetValue(v));
-            for (int i = 0; i < info.Props.Length; i++)
-                fields[info.Props[i].Prop.Name] = WorkVariant(info.Props[i].Prop.GetValue(v));
+                fields[info.Fields[i].Field.Name] = ToVariant(info.Fields[i].Field.GetValue(v));
+            foreach (var prop in info.InputProperties)
+                fields[prop.Name] = ToVariant(prop.GetValue(v));
             return fields;
         }
 
@@ -850,6 +845,7 @@ namespace PurrNet.Cheetah
         {
             public readonly (FieldInfo Field, string CamelName)[] Fields;
             public readonly (PropertyInfo Prop, string CamelName)[] Props;
+            public readonly PropertyInfo[] InputProperties;
 
             public StructInfo(Type type)
             {
@@ -867,14 +863,19 @@ namespace PurrNet.Cheetah
 
                 var ps = type.GetProperties(flags);
                 var plist = new List<(PropertyInfo, string)>();
+                var inputs = new List<PropertyInfo>();
                 for (int i = 0; i < ps.Length; i++)
                 {
                     var p = ps[i];
+                    // The lowerer stores auto-properties, including get-only ones. Never invoke a computed getter to send a value.
+                    if (p.CanRead && type.GetField("<" + p.Name + ">k__BackingField", flags) != null)
+                        inputs.Add(p);
                     if (!p.CanWrite || p.GetIndexParameters().Length != 0) continue;
                     string camel = p.Name.Length > 0 ? char.ToLowerInvariant(p.Name[0]) + p.Name.Substring(1) : p.Name;
                     plist.Add((p, camel));
                 }
                 Props = plist.ToArray();
+                InputProperties = inputs.ToArray();
             }
         }
 
@@ -1141,6 +1142,7 @@ namespace PurrNet.Cheetah
 
         static Variant ToVariant(object v)
         {
+            if (v == null) return default;
             if (v is byte by) return (int)by;
             if (v is sbyte sby) return (int)sby;
             if (v is short sh) return (int)sh;
@@ -1177,7 +1179,7 @@ namespace PurrNet.Cheetah
                 return ed;
             }
             if (v is GodotObject o) return o;
-            return v?.ToString() ?? "";
+            return CompositeVariant(v);
         }
 
         static readonly Dictionary<(Type, bool), List<Delegate>> GlobalSubs = new Dictionary<(Type, bool), List<Delegate>>();

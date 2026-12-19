@@ -31,6 +31,7 @@ const PIXELS_PER_METER := 100.0
 
 ## [{file, line, col, code, message}]: what's wrong, at the scripts' lines (1-based)
 var errors: Array[Dictionary] = []
+var _called_local := {} # Class.method already diagnosed at its simulated call
 ## The Purr written, and where each of its lines came from: lines[i] (1-based i - 1) = {file, line}
 var text := ""
 var lines: Array = []
@@ -102,9 +103,7 @@ var screen_fields: Array = []
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
 var events_scripts: Array = []
-## The project's other scripts that say `worker`: [{path, text}]. A plain script starts a simulated script's worker
-## too (`Simulated.worker(Terrain.build, ...)`, `Simulated.start_worker(Terrain.build, ...)`), and nothing else of it
-## is read. The build sets it.
+## Plain scripts with worker calls or possible physics reads, supplied by the build as [{path, text}].
 var plain_scripts: Array = []
 ## The most values `Simulated.worker(fn, ...)` and `Simulated.start_worker(fn, ...)` hand on after the function
 ## (runtime/simulated.gd)
@@ -458,7 +457,6 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		_cur_class = c.name
 		_validate_bindings(c)
 	_cur_class = ""
-	_local_scene_changes(ordered)
 	for c in system_scripts:
 		_file = c.file
 		_cur_class = c.name
@@ -559,6 +557,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_resolve_tick_order()
 	text = _resolve_filters("\n".join(_out) + "\n")
 	lines = _from
+	_check_local_methods(ordered)
 	# Said in the order they are in the scripts, as the panel lists them
 	errors.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a.file != b.file:
@@ -1298,17 +1297,34 @@ func _validate_bindings(c: Dictionary) -> void:
 			_error(cmd.line, cmd.col, "PGD0097", "`%s` is both a command and a local handler (`Simulated.local` or `verified`). Split it into two functions." % fn_name)
 			continue
 		var with_sender := false
+		var local_command := false
+		var dev := false
 		var with_ownership := false
 		var bad := false
 		for ch in cmd.chain:
 			if ch.name == "with_sender" and ch.args.is_empty():
 				with_sender = true
+			elif ch.name == "local":
+				if not ch.args.is_empty() or not dev or local_command:
+					_error(ch.line, ch.col, "PGD0097", "Write Simulated.command(%s).dev().local() for this machine's console." % fn_name)
+					bad = true
+				local_command = true
+			elif ch.name == "dev" and ch.args.is_empty() and not dev:
+				dev = true
 			elif ch.name == "with_ownership" and ch.args.is_empty():
 				with_ownership = true
 			else:
-				_error(ch.line, ch.col, "PGD0097", "`Simulated.command(%s)` takes `.with_sender()` or `.with_ownership()`, not `.%s(...)`." % [fn_name, ch.name])
+				_error(ch.line, ch.col, "PGD0097", "Use `.with_sender()` or `.with_ownership()` on `Simulated.command(%s)` and optionally `.dev()` once. Remove `.%s(...)`." % [fn_name, ch.name])
 				bad = true
 		if bad:
+			continue
+		if local_command:
+			for param in found.params:
+				if param.type not in ["int", "float", "bool", "String", "Vector2", "Vector3", "Vector4", "Vector2i", "Vector3i", "Vector4i"]:
+					_error(found.line, 1, "PGD0097", "Give each argument of %s a number, bool, String or vector type." % fn_name)
+			if with_sender or with_ownership or info.bound_sim.has(fn_name):
+				_error(cmd.line, cmd.col, "PGD0097", "Use .dev().local() on a local function without a sender, ownership or match binding.")
+			info.bound_local[fn_name] = true
 			continue
 		if not with_sender and not with_ownership:
 			_error(cmd.line, cmd.col, "PGD0097", "Add `.with_sender()` or `.with_ownership()` to `Simulated.command(%s)`." % fn_name)
@@ -1318,7 +1334,7 @@ func _validate_bindings(c: Dictionary) -> void:
 			continue
 		info.cmd_names[fn_name] = true
 		info.bound_sim[fn_name] = true
-		info.commands.append({"fn": fn_name, "with_sender": with_sender, "with_ownership": with_ownership, "line": cmd.line, "col": cmd.col})
+		info.commands.append({"fn": fn_name, "dev": dev, "with_sender": with_sender, "with_ownership": with_ownership, "line": cmd.line, "col": cmd.col})
 	for vc in c.get("view_calls", []):
 		_bind_view_call(c, info, vc, false)
 	# Refuse unbound legacy callback names (`_tick`, `_spawned`, `_player_joined`, `_player_left`, `_on_<signal>`)
@@ -1875,6 +1891,25 @@ func _index_order_targets(ordered: Array, system_scripts: Array = []) -> void:
 					_event_entries[ev] = []
 				_event_entries[ev].append({"cls": info.name, "fn": b.fn, "sys_name": b.sys_name})
 
+	# A child can run a copied handler, an override or the nearest ancestor's system.
+	# Resolve once so physics propagation and emitted attributes use the same edge.
+	for info in owners:
+		for b in info.bindings:
+			for o in b.order:
+				if o.kind != "func":
+					continue
+				var entries: Array = _tick_entries if b.kind == "tick" else _event_entries.get(b.purr_event, [])
+				o.owner = _order_owner(info, o.target, entries)
+
+
+func _order_owner(info: Dictionary, target: String, entries: Array) -> String:
+	var chain: Array = info.get("chain", [info.name])
+	for i in range(chain.size() - 1, -1, -1):
+		for entry in entries:
+			if entry.cls == chain[i] and entry.fn == target:
+				return entry.cls
+	return info.name
+
 
 # Follow both A.before(B) and B.after(A) from the post-step roots, visiting each tick once.
 func _grow_after_physics(before_of: Dictionary) -> void:
@@ -1903,7 +1938,7 @@ func _tick_order_targets(te: Dictionary, o: Dictionary) -> Array:
 			continue
 		var hit := false
 		if o.kind == "func":
-			hit = other.cls == te.cls and other.fn == o.target
+			hit = other.cls == o.owner and other.fn == o.target
 		elif o.kind == "class":
 			hit = other.cls == o.target
 		elif o.kind == "stage" and o.target == "TICK":
@@ -2428,6 +2463,8 @@ func _new_ctx(info: Dictionary, f: Dictionary, kind: String) -> RefCounted:
 		var p: Dictionary = f.params[pi]
 		check_name(p)
 		var t: String = param_ctx_type(scope_cls, f.name, pi, p.type) if is_helper_fn else _ctx_type(p.type)
+		if kind == "command":
+			ctx.command_params[p.name] = true
 		ctx.locals[p.name] = t if t != "" else p.type
 		if is_helper_fn:
 			ctx.local_keys[p.name] = "param:%s.%s.%d" % [scope_cls, f.name, pi]
@@ -2548,11 +2585,11 @@ func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool,
 			var matched := []
 			if is_tick:
 				for te in _tick_entries:
-					if te.cls == info.name and te.fn == o.target:
+					if te.cls == o.owner and te.fn == o.target:
 						matched.append(te.sys_name)
 			else:
 				for ee in _event_entries.get(binding.purr_event, []):
-					if ee.cls == info.name and ee.fn == o.target:
+					if ee.cls == o.owner and ee.fn == o.target:
 						matched.append(ee.sys_name)
 			if matched.is_empty():
 				_error(o.line, o.col, "PGD0098", "`.%s(%s)` needs `%s` connected to `%s` on %s." % [o.dir, o.target, o.target, binding.sig_name, info.name])
@@ -2944,7 +2981,7 @@ func _command(info: Dictionary, f: Dictionary, cmd: Dictionary) -> void:
 	if cmd.with_ownership:
 		hparams.append("with ownership")
 	hparams.append_array(_withouts(info, f.name))
-	_emit_body(ctx, f, info.file, "\ncommand(%s) %s_%s(%s)" % [", ".join(values), info.name, f.name, ", ".join(hparams)], [])
+	_emit_body(ctx, f, info.file, "\n%scommand(%s) %s_%s(%s)" % ["dev " if cmd.get("dev", false) else "", ", ".join(values), info.name, f.name, ", ".join(hparams)], [])
 
 
 # A helper (a function whose name doesn't start with `_` and isn't bound as a tick/handler/command/local)
@@ -3074,17 +3111,206 @@ func _find_levels(classes: Array) -> void:
 			level_of(path)
 
 
-# A scene change in this machine's code of a simulated script (`_process`, a `Simulated.local` handler, `_ready` past
-# its bindings): it would change the scene on this machine alone, while the match goes on in the old one
-func _local_scene_changes(classes: Array) -> void:
+# Local bodies are arbitrary GDScript. Check known reads and assignments without parsing their expressions
+# as simulated code. At this point all scripts and inherited fields have been declared.
+func _check_local_methods(classes: Array) -> void:
 	for c in classes:
 		if not _classes.has(c.name):
 			continue
 		_file = c.file
 		for f in c.funcs:
+			if not f.read and f.has("view_tokens"):
+				# PGD0021 already explains how to turn this local function into a helper.
+				var called: bool = _called_local.has(c.name + "." + f.name) and not _classes[c.name].bound_local.has(f.name)
+				_check_view_access(c.name, f.view_tokens, called)
 			for e in f.get("scene_changes", []):
 				_error(e.line, e.col, "PGD0112", "`%s` in `%s` would change the scene on this machine alone, and the match would go on in the old one. Change it in simulated code (a function `Simulated.on` runs), or send a command whose function changes it: `Simulated.send_command(node.restart, [])`." % [e.name, f.name])
+	for s in plain_scripts:
+		if has_physics_read(s.text):
+			_file = s.path
+			var parser := PurrGDParser.new()
+			var tokens := parser._tokens(s.text)
+			if parser.errors.is_empty():
+				_check_view_access("", tokens)
 	_file = ""
+
+
+static func has_physics_read(source: String) -> bool:
+	return source.contains("velocity") or source.contains("is_on_") or source.contains("_normal")
+
+
+# Record parameter names even in signatures with typed containers and defaults. A local of unknown type still
+# shadows a field. Return the first token after the parameter list.
+func _view_parameters(tokens: Array, start: int, names: Dictionary) -> int:
+	var depth := 0
+	for i in range(start, tokens.size()):
+		var t: Dictionary = tokens[i]
+		if t.k == "op":
+			if t.text in ["(", "[", "{"]:
+				depth += 1
+			elif t.text in [")", "]", "}"]:
+				depth -= 1
+				if depth == 0:
+					return i + 1
+		elif depth == 1 and t.k == "ident" and tokens[i - 1].text in ["(", ","]:
+			names[t.text] = _view_type(tokens, i)
+	return tokens.size()
+
+
+func _view_type(tokens: Array, i: int) -> String:
+	if i + 2 < tokens.size() and tokens[i + 1].text == ":" and tokens[i + 2].k == "ident":
+		return tokens[i + 2].text
+	return ""
+
+
+const _CONTACT_READS := ["is_on_floor", "is_on_wall", "is_on_ceiling", "is_on_floor_only",
+	"is_on_wall_only", "is_on_ceiling_only", "get_floor_normal", "get_wall_normal", "get_platform_velocity"]
+
+
+# Follow only named, typed receivers. A native CharacterBody or an unknown Variant may be ordinary Godot physics.
+func _check_physics_read(cls: String, tokens: Array, at: int, names: Dictionary, inner: Dictionary) -> void:
+	var t: Dictionary = tokens[at]
+	var contact: bool = t.text in _CONTACT_READS
+	if at + 1 >= tokens.size() or (contact and tokens[at + 1].text != "("):
+		return
+	var end := at + 1
+	while end + 1 < tokens.size() and tokens[end].text == "." and tokens[end + 1].k == "ident":
+		end += 2
+	if end < tokens.size() and tokens[end].text in _ctx_script._VIEW_ASSIGN_OPS:
+		return
+	var first := at
+	while first >= 2 and tokens[first - 1].text == ".":
+		first -= 2
+	if first > 0 and tokens[first - 1].text in ["$", "%", "func", "var", "const", "for"]:
+		return
+	var root: String = tokens[first].text
+	if first >= 2 and root == ")" and tokens[first - 2].text == "as":
+		cls = tokens[first - 1].text
+		first += 2
+	elif first < at and root == "self":
+		first += 2
+	elif inner.has(root) or names.has(root):
+		cls = inner.get(root, names.get(root, ""))
+		first += 2
+	while first < at:
+		var field: String = tokens[first].text
+		var table := "local_fields" if field.begins_with("_") else "fields"
+		var owner := declaring(cls, table, field)
+		if owner == "":
+			return
+		cls = _classes[owner][table][field].type
+		first += 2
+	var base: String = _classes[cls].base if _classes.has(cls) else cls
+	if contact or t.text == "velocity":
+		if base not in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
+			return
+	elif base not in ["SimulatedRigidBody2D", "SimulatedRigidBody3D"]:
+		return
+	var sample := "after move_and_slide() (`sample = %s()`)" % t.text if contact else "(`sample = %s`)" % t.text
+	_error(t.line, t.col, "PGD0115", "`%s` reads Godot's local physics here. Save the match value in a simulated field in the tick %s and read that field here." % [t.text, sample])
+
+
+func _check_view_access(cls: String, tokens: Array, called_local := false) -> void:
+	var names := {}
+	var scopes := []
+	var inner := {}    # loop variables and lambda parameters belong to the following block
+	var i := _view_parameters(tokens, 0, names) if cls != "" else 0
+	while i < tokens.size():
+		var t: Dictionary = tokens[i]
+		i += 1
+		if t.k == "indent":
+			scopes.append(names)
+			names = names.duplicate()
+			names.merge(inner, true)
+			inner = {}
+		elif t.k == "dedent" and not scopes.is_empty():
+			names = scopes.pop_back()
+		elif t.k == "newline" and (i == tokens.size() or tokens[i].k != "indent"):
+			inner = {}
+		elif t.k == "kw" and t.text in ["var", "const", "for"] and i < tokens.size() and tokens[i].k == "ident":
+			var scope: Dictionary = inner if t.text == "for" else names
+			scope[tokens[i].text] = _view_type(tokens, i)
+			# A common HUD reference is `var player := get_node("Player") as Player`.
+			if i + 1 < tokens.size() and tokens[i + 1].text == ":=":
+				var stop := i + 2
+				while stop < tokens.size() and tokens[stop].k != "newline" and tokens[stop].text != ";":
+					stop += 1
+				if stop >= i + 4 and tokens[stop - 2].text == "as" and tokens[stop - 1].k == "ident":
+					scope[tokens[i].text] = tokens[stop - 1].text
+		elif t.k == "kw" and t.text == "func" and i < tokens.size() and tokens[i].text == "(":
+			i = _view_parameters(tokens, i, inner)
+		elif cls == "" and t.k == "kw" and t.text == "func" and i + 1 < tokens.size() and tokens[i + 1].text == "(":
+			i = _view_parameters(tokens, i + 1, inner)
+		elif t.k == "ident" and (t.text in _CONTACT_READS or t.text in ["velocity", "linear_velocity", "angular_velocity"]):
+			_check_physics_read(cls, tokens, i - 1, names, inner)
+		elif not called_local and cls != "" and t.k == "op" and (t.text in _ctx_script._VIEW_ASSIGN_OPS or t.text == "**="):
+			_check_view_target(cls, tokens, i - 2, names, inner)
+
+
+# Walk back from an assignment, skipping subscripts. Require a statement boundary so a declaration, a parameter
+# default or a dictionary literal such as {hp = 5} cannot be mistaken for an assignment to the node.
+func _check_view_target(cls: String, tokens: Array, end: int, names: Dictionary, inner: Dictionary) -> void:
+	var path := PackedStringArray()
+	var i := end
+	while i >= 0:
+		if tokens[i].k == "op" and tokens[i].text == "]":
+			var depth := 1
+			i -= 1
+			while i >= 0 and depth > 0:
+				if tokens[i].k == "op":
+					if tokens[i].text == "[":
+						depth -= 1
+					elif tokens[i].text == "]":
+						depth += 1
+				i -= 1
+			continue
+		if tokens[i].k != "ident" and tokens[i].text != "self":
+			return
+		path.append(tokens[i].text)
+		i -= 1
+		if i < 0 or tokens[i].text != ".":
+			break
+		i -= 1
+	if path.is_empty() or i < 0 or not tokens[i].k in ["newline", "indent", "dedent"] and tokens[i].text != ":":
+		return
+	path.reverse()
+	if _view_state(cls, path, names, inner):
+		var at: Dictionary = tokens[i + 1]
+		_error(at.line, at.col, "PGD0099", "Change `%s` in a simulated handler or send a command. Views can only read match state." % ".".join(path))
+
+
+func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner: Dictionary) -> bool:
+	var first := path[0]
+	var start := 0
+	if first == "self":
+		start = 1
+	elif inner.has(first) or names.has(first):
+		cls = inner.get(first, names.get(first, ""))
+		start = 1
+	elif first == "Match":
+		return path.size() > 1
+	elif _classes.has(first):
+		return path.size() > 1 and declaring(first, "statics", path[1]) != ""
+	for j in range(start, path.size()):
+		var field := path[j]
+		var base: String = _classes[cls].base if _classes.has(cls) else cls
+		if not BASES.has(base):
+			return false
+		if field == "owner_id" or (base != "SimulatedComponent" and field in ["position", "global_position",
+				"transform", "global_transform", "basis", "global_basis", "quaternion", "rotation", "global_rotation",
+				"rotation_degrees", "global_rotation_degrees", "scale", "global_scale"]):
+			return true
+		if BASES[base] != "" and field in ["linear_velocity", "angular_velocity", "velocity", "collision_layer", "collision_mask", "rewind"]:
+			return true
+		var kind := "local_fields" if field.begins_with("_") else "fields"
+		var owner := declaring(cls, kind, field)
+		if owner == "":
+			return declaring(cls, "statics", field) != ""
+		var type: String = _classes[owner][kind][field].type
+		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type)):
+			return kind == "fields"
+		cls = type
+	return false
 
 
 # The scenes simulated code changes to (notes/godot/scene-loads.md): each one's nodes, filled as the main scene's are

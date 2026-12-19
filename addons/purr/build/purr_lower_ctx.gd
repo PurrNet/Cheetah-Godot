@@ -75,6 +75,7 @@ const TYPES := PurrLower.TYPES
 var lower: PurrLower
 var info: Dictionary
 ## "system", "event", "command", "helper" (a Purr function), "const" (a field's first value)
+var command_params := {}
 var kind := ""
 var row_written := {}    # a find_all loop's row: the fields its body changes (_written_of)
 var firsts := {}         # FIRSTS: where the function first needed each, {line, col} (_note_firsts)
@@ -309,6 +310,9 @@ func block(stmts: Array, depth: int) -> Array:
 						rhs = " = " + r[0]
 				out.append({"text": "%s%s%s %s%s;" % [pad, "mut " if assigned.has(s.name) else "", purr, s.name, rhs], "line": s.line})
 			"assign":
+				if s.target.k == "name" and command_params.has(s.target.id):
+					err(s.target, "PGD0055", "Command parameter `%s` is read-only. Make a local copy with `var next_%s = %s` and change the copy." % [s.target.id, s.target.id, s.target.id])
+					continue
 				if _query_assign(s) or _shape_assign(s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out):
 					continue
 				var spawned := _spawn_assign(s, pad, out)
@@ -2066,6 +2070,12 @@ func _binary(e: Dictionary) -> Array:
 	var r := _truth(expr(e.r), true) if truth else _there(expr(e.r))
 	if l[0] == "" or r[0] == "":
 		return ["", ""]
+	# PackedScene indices start at zero. Only -1 means no scene.
+	if op in ["==", "!="]:
+		if l[1] == "PackedScene" and r[1] == "Null":
+			r = ["-1", "PackedScene"]
+		elif r[1] == "PackedScene" and l[1] == "Null":
+			l = ["-1", "PackedScene"]
 	if op in ["==", "!="] and l[0].ends_with(".there") and r[1] == "Null":
 		return [("!" if op == "==" else "") + l[0], "bool"]
 	if op == "**":
@@ -3559,6 +3569,10 @@ func _call(e: Dictionary) -> Array:
 		if name in ["get_node", "get_node_or_null"]:
 			extra_hint = " To reach other nodes in simulated code, use an `@export` field or `Simulated.find_all(Class)`."
 		elif name.begins_with("_") and not name in ["_ready", "_process", "_physics_process", "_input", "_unhandled_input", "_enter_tree", "_exit_tree"]:
+			if not analyzing:
+				var local := lower._find_func_any(fclass, name)
+				if not local.is_empty():
+					lower._called_local[local.get("cls", fclass) + "." + name] = true
 			extra_hint = " Functions starting with `_` are local. Remove the leading `_` to call it in simulated code."
 		err(e, "PGD0021", "Cannot call `%s` in simulation. Move local work to a view or `_process`.%s" % [name, extra_hint])
 		return ["", ""]
