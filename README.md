@@ -1,26 +1,20 @@
 # PurrNet Cheetah for Godot
 
-Your game's GDScript or C# runs as a multiplayer match inside Godot, with the server in charge and your own moves shown
-at once. You need Godot 4.4 or newer.
+Add multiplayer prediction and rollback to a Godot 4.4 or newer project. Write the simulation in GDScript or C#.
 
-## Try the demo
+## Install
 
-This repository is a Godot project. Clone it (its zip has the addon alone), open it in Godot and press Play: a small arena where you run, shoot crates and hit
-targets.
+1. Download the [Cheetah addon ZIP](https://github.com/PurrNet/Cheetah-Godot/archive/refs/heads/main.zip).
+2. In Godot, choose **AssetLib > Import**, select the ZIP, tick **Ignore Asset Root** and press **Install**.
+3. Enable **Project > Project Settings > Plugins > PurrNet Cheetah**.
 
-Press **Open** in its panel to let others in, and send them the room code it shows. They paste it in their own copy and
-press **Connect**.
+You can also copy [addons/purr](addons/purr) into your project's `addons` folder. The plugin downloads the
+compiler the first time you play.
 
-## Add it to your game
+Start with [GDScript](addons/purr/docs/getting-started.md) or [C#](addons/purr/csharp/docs/getting-started.md).
+See the [guides](addons/purr/docs/index.md) and [update instructions](addons/purr/README.md#install).
 
-1. Download [the addon's zip](https://github.com/PurrNet/Cheetah-Godot/archive/refs/heads/main.zip), and in Godot's **AssetLib** tab press **Import...**, pick it, tick **Ignore Asset Root** and press **Install**.
-2. Turn on **Project > Project Settings > Plugins > PurrNet Cheetah**.
-3. Follow [Your first game](addons/purr/docs/getting-started.md): two scripts, about ten minutes.
+## Optional sample
 
-More: [all the guides](addons/purr/docs/index.md), [C#](addons/purr/csharp/README.md),
-[updating](addons/purr/README.md#install).
-
-## Good to know
-
-- The first Play downloads `purr`, which builds your game, and waits for it.
-- Don't edit `addons/purr`: an update replaces it.
+[Download Arena for Godot](https://github.com/PurrNet/Cheetah/releases/latest/download/purr-godot-arena.zip).
+Extract it to a new folder, open `project.godot` and press **Play**. The project includes Cheetah.

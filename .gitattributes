@@ -1,5 +1,3 @@
-# What GitHub's Download ZIP has: the addon alone, so that the zip goes into a project as it is (AssetLib > Import...)
-* export-ignore
-/addons -export-ignore
-/addons/purr -export-ignore
-/addons/purr/** -export-ignore
+# Import only the addon into the user's project (AssetLib > Import).
+/.gitattributes export-ignore
+/README.md export-ignore
