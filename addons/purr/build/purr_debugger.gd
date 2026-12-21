@@ -11,12 +11,15 @@ var edits: RefCounted   # purr_edits.gd, whose games speak here too
 
 
 func _has_capture(capture: String) -> bool:
-	return capture == PurrProfile.NAME or capture == PurrTravel.NAME or (edits != null and capture == edits.CAPTURE)
+	return capture == PurrProfile.NAME or capture == PurrTravel.NAME or capture == PurrConsensus.NAME or (edits != null and capture == edits.CAPTURE)
 
 
 func _capture(message: String, data: Array, session_id: int) -> bool:
 	if edits != null and message.begins_with(edits.CAPTURE + ":"):
 		edits.heard(message, data, session_id)
+		return true
+	if message == PurrConsensus.NAME + ":register" and data.size() == 3:
+		_register(session_id, str(data[0]), str(data[1]), int(data[2]))
 		return true
 	if not _tabs.has(session_id):
 		return false
@@ -33,6 +36,29 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 		return false
 	_tabs[session_id].take(data[0])
 	return true
+
+
+# A played game's Consensus room waits for its build to be registered (runtime/purr_consensus.gd): with the account
+# signed in here, which the game never sees
+func _register(session_id: int, project: String, build: String, players: int) -> void:
+	var worker := Thread.new()
+	worker.start(func() -> void:
+		var why := register(project, build, players)
+		(func() -> void:
+			worker.wait_to_finish()
+			var session := get_session(session_id)
+			if session and session.is_active():
+				session.send_message(PurrConsensus.NAME + ":registered", [build, why])).call_deferred())
+
+
+const BUILDS := "res://addons/purrnet/purrnet_builds.gd"
+
+## Registers a build with the PurrNet project a game's Consensus rooms are in. "" or why it couldn't be. It waits for
+## purrnet.dev
+static func register(project: String, build: String, players: int, platform := "", publisher := "") -> String:
+	if not ResourceLoader.exists(BUILDS):
+		return "The PurrNet addon, which signs in and registers builds, isn't in this project. Copy addons/purrnet from the Cheetah release beside addons/purr."
+	return load(BUILDS).register(project, build, players, platform, publisher)
 
 
 func _setup_session(session_id: int) -> void:

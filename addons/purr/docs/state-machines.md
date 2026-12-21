@@ -26,6 +26,7 @@ static var machine: StateMachine = (StateMachine.of(func(g): return g.mode)
 
 func _ready() -> void:
 	Simulated.on(tick, _think)
+	Simulated.changed_local("mode", _show_mode)
 
 
 func _think(_delta: float) -> void:
@@ -54,6 +55,11 @@ func stop_chase() -> void:
 func attack() -> void:
 	if not sees_player:
 		mode = Mode.PATROL
+
+
+func _show_mode(_was: Mode, now: Mode) -> void:
+	if now == Mode.CHASE:
+		(get_node("Alarm") as AudioStreamPlayer3D).play()
 ```
 
 ## When a state changes
@@ -85,5 +91,8 @@ one script, a script under it doesn't write a state's function again, and a stat
 ## Showing the state
 
 The state is a field, so what only this machine shows reads it as any other ([views](views.md)). To play something
-as the state changes, keep the state last shown in a local field and compare. Running and restarting the machine, and
-the ticks in a state, are the match's: a view that wants the ticks reads a field the simulation copies them to.
+as the state changes, hear the field change on this machine, as the guard's alarm does: the handler is told the state
+it was in and the one it's in now, once for each change, though the tick is replayed. Make it verified to hear only
+the changes the server has confirmed ([reacting when a field changes](views.md#reacting-when-a-field-changes)).
+Running and restarting the machine, and the ticks in a state, are the match's: a view that wants the ticks reads a
+field the simulation copies them to.

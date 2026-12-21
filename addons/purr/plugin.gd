@@ -45,6 +45,20 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, 4)
 	ProjectSettings.set_as_basic(PurrBuild.MAX_PLAYERS, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.MAX_PLAYERS, "type": TYPE_INT, "hint": PROPERTY_HINT_RANGE, "hint_string": "1,256,1,or_greater"})
+	# A project with nothing simulated yet starts with Consensus, saved at once: with its first script it would read as
+	# one from before the setting. No initial value is given, since Godot saves none that equals it
+	if not ProjectSettings.has_setting(PurrRunner.HOSTING_SETTING):
+		var fresh := not PurrBuild.simulates()
+		ProjectSettings.set_setting(PurrRunner.HOSTING_SETTING, 1 if fresh else 0)
+		if fresh:
+			ProjectSettings.save()
+	ProjectSettings.set_as_basic(PurrRunner.HOSTING_SETTING, true)
+	ProjectSettings.add_property_info({"name": PurrRunner.HOSTING_SETTING, "type": TYPE_INT, "hint": PROPERTY_HINT_ENUM, "hint_string": "Player Hosted,Consensus"})
+	if not ProjectSettings.has_setting(PurrRunner.REGION_SETTING):
+		ProjectSettings.set_setting(PurrRunner.REGION_SETTING, "")
+	ProjectSettings.set_initial_value(PurrRunner.REGION_SETTING, "")
+	ProjectSettings.set_as_basic(PurrRunner.REGION_SETTING, true)
+	ProjectSettings.add_property_info({"name": PurrRunner.REGION_SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_PLACEHOLDER_TEXT, "hint_string": "the region that answers first"})
 	if not ProjectSettings.has_setting(PurrBuild.MAX_REWIND):
 		ProjectSettings.set_setting(PurrBuild.MAX_REWIND, 0.0)
 	ProjectSettings.set_initial_value(PurrBuild.MAX_REWIND, 0.0)

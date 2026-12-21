@@ -161,6 +161,7 @@ const _JS_BRIDGE := """
 				received_bytes: recvHi * 4294967296 + recvLo,
 				server: u8[at + 56] !== 0,
 				open: u8[at + 57] !== 0,
+				consensus: u8[at + 58],
 				room: cstr(u8, at + 60, 64),
 				message: cstr(u8, at + 124, 256),
 				quit: u8[at + 380] !== 0,

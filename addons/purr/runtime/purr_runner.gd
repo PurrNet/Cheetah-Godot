@@ -9,6 +9,19 @@ enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, PL
 ## purr_session_request_kind
 enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6, KICK = 7, KICK_ALL = 8, END = 9, BAN = 13, UNBAN = 14 }
 
+## How others join a match opened with no port. Consensus: no player hosts, so the match goes on when any of them
+## leaves. Player Hosted: the player who opens the match runs it for everyone.
+enum HostingMode {
+	PROJECT_SETTING, ## Project Settings > Cheetah > Hosting Mode
+	PLAYER_HOSTED,   ## The player who opens the match runs it for everyone
+	CONSENSUS,       ## No player hosts, so the match goes on when any of them leaves
+}
+
+## How others join a match opened with no port. Read as the game starts.
+@export var hosting_mode := HostingMode.PROJECT_SETTING
+## The PurrLay region for new Consensus rooms, like `france`. Empty uses the project's setting, or the region that
+## answers first.
+@export var region := ""
 ## The game's command line, like `--host`, `--join <room>` or `--seed <n>`.
 @export var arguments: PackedStringArray = []
 ## Ticks per second. 0 uses the game's own setting.
@@ -92,6 +105,10 @@ const DEFAULT_FOLDER := "res://.godot/purr"
 const PROJECT_KEY_SETTING := "purrnet/project/public_key"
 const PROJECT_ID_SETTING := "purrnet/project/id"
 const PROJECT_NAME_SETTING := "purrnet/project/name"
+## Project Settings > Cheetah > Hosting Mode and Region, which an exported game carries. The mode is a number of
+## Player Hosted and Consensus; a project from before it has none, and stays Player Hosted.
+const HOSTING_SETTING := "cheetah/hosting_mode"
+const REGION_SETTING := "cheetah/region"
 ## Project Settings > Cheetah > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
 ## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
 const DESYNC_CHECK_SETTING := "cheetah/debug/desync_check"
@@ -101,6 +118,28 @@ const TIME_TRAVEL_SETTING := "cheetah/debug/time_travel_seconds"
 ## The linked project's public key, or "" when none is linked.
 static func project_key() -> String:
 	return str(ProjectSettings.get_setting(PROJECT_KEY_SETTING, "")).strip_edges()
+
+
+## Whether a game with this runner's Hosting Mode opens Consensus rooms: its own, or the project's
+static func opens_consensus(own: HostingMode) -> bool:
+	if own != HostingMode.PROJECT_SETTING:
+		return own == HostingMode.CONSENSUS
+	return int(ProjectSettings.get_setting(HOSTING_SETTING, 0)) == 1
+
+
+# The game's command line, its hosting mode before what `arguments` says
+func _words() -> PackedStringArray:
+	if not opens_consensus(hosting_mode):
+		return arguments
+	if godot_network and hosting_mode == HostingMode.CONSENSUS:
+		push_warning("Purr: godot_network carries the match over Godot's UDP, so Hosting Mode's Consensus isn't used. Turn one of the two off on the PurrRunner.")
+	var words := PackedStringArray(["--hosting", "consensus"])
+	var where := region.strip_edges()
+	if where == "":
+		where = str(ProjectSettings.get_setting(REGION_SETTING, "")).strip_edges()
+	if where != "":
+		words.append_array(["--region", where])
+	return words + arguments
 
 
 func _ready() -> void:
@@ -140,7 +179,7 @@ func _open_match() -> void:
 			_fail("Cheetah: stale simulation (%s). Rebuild with tests/build_game.gd as in the Testing guide before running this test." % changed)
 			get_tree().quit(1)
 			return
-	if not simulation.open(folder, arguments, tick_rate, project_key()):
+	if not simulation.open(folder, _words(), tick_rate, project_key()):
 		# A script's run that built the game, failed and said why (PurrBuild.FAILED_MARK), then quits: the game that
 		# isn't there is that build's, and saying so again reads as another failure
 		if Engine.has_meta(&"purr_build_failed"):
@@ -167,6 +206,9 @@ func _open_match() -> void:
 	# ...and its Time Travel tab pauses, shows and records it (purr_travel.gd)
 	if EngineDebugger.is_active() and not EngineDebugger.has_capture(PurrTravel.NAME):
 		PurrTravel.new().follow(self)
+	# ...and it registers the build a Consensus room waits for (purr_consensus.gd)
+	if OS.has_feature("editor") and EngineDebugger.is_active() and not EngineDebugger.has_capture(PurrConsensus.NAME):
+		PurrConsensus.new().follow(self)
 	# The host's edits in every editor of its match (notes/shared-play.md): the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)

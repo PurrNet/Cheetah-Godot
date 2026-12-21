@@ -16,6 +16,7 @@ public partial class Guard : SimulatedIdentity
     public State CurrentState;
     public bool SeesPlayer;
     public float Speed;
+    [Export] public AudioStreamPlayer3D Alarm;
 
     static readonly StateMachine<Guard, State> Machine = StateMachine<Guard, State>.Of(g => g.CurrentState)
         .State(State.Patrol, simulate: g => g.Patrol())
@@ -46,6 +47,12 @@ public partial class Guard : SimulatedIdentity
     void Attack()
     {
         if (!SeesPlayer) CurrentState = State.Patrol;
+    }
+
+    [OnChanged(nameof(CurrentState)), Local]
+    void ShowState(State was, State now)
+    {
+        if (now == State.Chase) Alarm.Play();
     }
 }
 ```
@@ -79,5 +86,8 @@ match, so two classes that each declare an enum `State` are asked to rename one.
 ## Showing the state
 
 The state is a field, so what only this machine shows reads it as any other ([views](views.md)). To play something
-as the state changes, keep the state last shown in a local field and compare. Running and restarting the machine, and
-the ticks in a state, are the match's: a view that wants the ticks reads a field the simulation copies them to.
+as the state changes, hear the field change on this machine, as the guard's alarm does: the handler is told the state
+it was in and the one it's in now, once for each change, though the tick is replayed. Make it verified to hear only
+the changes the server has confirmed ([reacting when a field changes](views.md#reacting-when-a-field-changes)).
+Running and restarting the machine, and the ticks in a state, are the match's: a view that wants the ticks reads a
+field the simulation copies them to.

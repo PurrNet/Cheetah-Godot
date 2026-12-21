@@ -2,6 +2,9 @@
 
 # Where a match is played
 
+This page is about **Player Hosted** games and dedicated servers. In a [Consensus room](consensus.md) every player is a
+client, and the match goes on when whoever opened it leaves.
+
 Pressing Play starts a match on this machine, with this machine as its host. `Session` opens that match to others,
 joins theirs and leaves. These are plain calls, made from a menu's buttons:
 

@@ -530,6 +530,27 @@ func _errors() -> int:
 	return n
 
 
+## Whether the project has simulated code of its own: a GDScript or C# class, or a `.purr` file
+static func simulates(folder := "res://") -> bool:
+	var script := RegEx.create_from_string(SIMULATED_SCRIPT)
+	var csharp := RegEx.create_from_string(PurrBuildCSharp.CS_SIMULATED)
+	for name in DirAccess.get_files_at(folder):
+		var path := folder.path_join(name)
+		match name.get_extension():
+			"purr":
+				return true
+			"gd":
+				if script.search(FileAccess.get_file_as_string(path)):
+					return true
+			"cs":
+				if csharp.search(FileAccess.get_file_as_string(path)):
+					return true
+	for name in DirAccess.get_directories_at(folder):
+		if not name.begins_with(".") and folder.path_join(name) != "res://addons" and simulates(folder.path_join(name)):
+			return true
+	return false
+
+
 const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedInput|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 

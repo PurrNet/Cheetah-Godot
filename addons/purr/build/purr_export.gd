@@ -38,6 +38,7 @@ var _export_platform := ""
 var _web_script_src := ""
 var _ios_sources_dir := ""
 var _authenticator := ""   # The project's, until it's seen going in
+var _built := ""           # Where purr built this export's game, for Consensus rooms to take it (_register)
 
 
 func _get_name() -> String:
@@ -50,6 +51,7 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 	_export_platform = platform_of(features)
 	_web_script_src = ""
 	_ios_sources_dir = ""
+	_built = ""
 	_authenticator = PurrAuthentication.named()
 	if ClassDB.class_exists(&"CSharpScript") and PurrServerAuth.names_authenticator("res://"):
 		# Without it the game would ask nobody who they are, and a preset that picks what it exports doesn't know it
@@ -62,6 +64,7 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 	if staged.error != "":
 		_fail(staged.error)
 		return
+	_built = str(staged.get("built", ""))
 	match _export_platform:
 		"android":
 			for item in staged.get("shared_objects", []):
@@ -122,10 +125,52 @@ func _export_end() -> void:
 		var err := _copy_dir_recursive(_ios_sources_dir, dst_purr)
 		if err != "":
 			push_error(err)
+	if _built != "":
+		_register(_built, _export_platform)
+	_built = ""
 	_export_path = ""
 	_export_platform = ""
 	_web_script_src = ""
 	_ios_sources_dir = ""
+
+
+# This export's Consensus rooms take it once it's registered with the linked project (notes/standalone-consensus.md). A
+# warning, not a failed export: the game may open no room at all
+func _register(built: String, platform: String) -> void:
+	var project := PurrRunner.project_key()
+	if project == "" or not PurrRunner.opens_consensus(_runners_mode()):
+		return   # With no project, Session.open() says so in Play as in the export
+	var headless := DisplayServer.get_name() == "headless"
+	var why := registered(built, project, platform, OS.get_environment("PURR_CONSENSUS_PUBLISHER_TOKEN") if headless else "")
+	if why == "":
+		return
+	why = "this export isn't registered for Consensus, so Session.open() will be refused in it. %s If the game doesn't use Consensus, set Project Settings > Cheetah > Hosting Mode to Player Hosted." % why
+	push_warning("Purr: " + why)
+	var exporter: Object = call("get_export_platform") if has_method("get_export_platform") else null
+	if exporter != null and exporter.has_method("add_message"):
+		exporter.call("add_message", 2, "Purr", why)   # EditorExportPlatform.EXPORT_MESSAGE_WARNING
+
+
+# The Hosting Mode the project's runner has: Session's is the `Purr` autoload, a scene where a project set its own on it
+static func _runners_mode() -> PurrRunner.HostingMode:
+	var runner := load(str(ProjectSettings.get_setting("autoload/Purr", "")).trim_prefix("*")) as PackedScene if ProjectSettings.has_setting("autoload/Purr") else null
+	if runner:
+		var state := runner.get_state()
+		for i in state.get_node_property_count(0):
+			if state.get_node_property_name(0, i) == &"hosting_mode":
+				return state.get_node_property_value(0, i)
+	return PurrRunner.HostingMode.PROJECT_SETTING
+
+
+## Registers the game purr built in `built` with a project. "" or why it couldn't be
+static func registered(built: String, project: String, platform: String, publisher := "") -> String:
+	const NONE := "purr didn't say which build this is. Update the Cheetah addon and export again."
+	var file := built.path_join("player.simulation")
+	var said := FileAccess.get_file_as_string(file).split("\n") if FileAccess.file_exists(file) else PackedStringArray()
+	# Of another purr's build, which an older one leaves
+	if said.size() != 3 or said[2] != FileAccess.get_file_as_string(built.path_join("made-by")):
+		return NONE
+	return PurrDebugger.register(project, said[0], int(said[1]), platform, publisher)
 
 
 # The editor's side of the addon (the build, the lowering, this) extends editor classes an export doesn't have
@@ -276,7 +321,7 @@ static func _stage_desktop(system: String, dev := false) -> Dictionary:
 	var err := DirAccess.copy_absolute(ProjectSettings.globalize_path(PurrBuild.OUT.path_join("godot.json")), staged.path_join("godot.json"))
 	if err != OK:
 		return {"folder": "", "error": "Purr: can't copy godot.json for the export (%s). Build the game again." % error_string(err)}
-	return {"folder": staged, "error": ""}
+	return {"folder": staged, "built": out, "error": ""}
 
 
 static func _stage_android(features: PackedStringArray, dev := false) -> Dictionary:
@@ -302,7 +347,7 @@ static func _stage_android(features: PackedStringArray, dev := false) -> Diction
 	var bundled := _collect_bundled(out)
 	if bundled.error != "":
 		return {"platform": "android", "folder": "", "abis": abis, "shared_objects": [], "bundled_files": {}, "error": bundled.error}
-	return {"platform": "android", "folder": out, "abis": abis, "shared_objects": shared_objects, "bundled_files": bundled.files, "error": ""}
+	return {"platform": "android", "folder": out, "built": out, "abis": abis, "shared_objects": shared_objects, "bundled_files": bundled.files, "error": ""}
 
 
 static func _stage_ios(dev := false) -> Dictionary:
@@ -325,6 +370,7 @@ static func _stage_ios(dev := false) -> Dictionary:
 	return {
 		"platform": "ios",
 		"folder": out,
+		"built": out,
 		"sources_dir": sources_dir,
 		"sources_manifest": manifest,
 		"plist": IOS_PLIST,
@@ -345,7 +391,7 @@ static func _stage_web(dev := false) -> Dictionary:
 	var bundled := _collect_bundled(out)
 	if bundled.error != "":
 		return {"platform": "web", "folder": "", "web_script": "", "bundled_files": {}, "error": bundled.error}
-	return {"platform": "web", "folder": out, "web_script": script_path, "bundled_files": bundled.files, "error": ""}
+	return {"platform": "web", "folder": out, "built": out, "web_script": script_path, "bundled_files": bundled.files, "error": ""}
 
 
 # Lowers the project once and invokes `purr unity <src> -o <out> --once --release <target_flag>`
