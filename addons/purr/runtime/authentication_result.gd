@@ -13,7 +13,7 @@ var message := ""
 
 
 ## Lets the player in. `who` must be unique to the player and never change, like a Steam ID. A player who joins again
-## with the same account gets their place back.
+## with the same account gets their place back while the slot is still theirs.
 static func accept(who: String) -> AuthenticationResult:
 	var result := new()
 	if who == "":

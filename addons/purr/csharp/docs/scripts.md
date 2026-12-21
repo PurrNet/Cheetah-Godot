@@ -65,6 +65,22 @@ in the match by themselves. A game is 3D or 2D: its simulated bodies are all of 
   is the match's: it names that node.
 - `IsOwner` is this machine's answer, refused in the match's code (PCS0587): compare `OwnerId` with a player there.
 
+### Wiring a node in a text scene
+
+Dragging a node into an exported node field in the Inspector writes two things to `.tscn`.
+If you write the scene by hand, list the field name in the referring node's header as well as
+setting its path. For example, a bell with a field named `tower` can refer to its sibling `Tower`.
+
+```
+[node name="Bell" type="Node3D" parent="." node_paths=PackedStringArray("tower")]
+script = ExtResource("1")
+tower = NodePath("../Tower")
+```
+
+Use the field's exact spelling in both places. If the exported property is `Tower`, capitalize
+both occurrences of `tower`. Without the header entry, Godot can leave the field null even when
+the target exists. A field that stores a `NodePath` value itself needs only the path.
+
 ## What every simulated node has
 
 The simulated classes give your script these, so your own fields and functions need other names (Godot refuses a
@@ -72,8 +88,25 @@ second `alive`, say):
 
 In a GDScript view or test, `player.get("IsOwner")` reads the C# boolean. `OwnerId` is a C# `PlayerID`
 struct that Godot cannot pass as a Variant, so `player.get("OwnerId")` returns `null` even for an owned player.
-For the number, add `public long OwnerNumber() => unchecked((long)OwnerId.Id);` to your C# player and call
-`player.call("OwnerNumber")` from GDScript. Godot integers are signed, so the cast preserves all 64 bits.
+To expose the number to GDScript, add these members to your C# player. After the view runs,
+read `player.get("Seat")`. Godot integers are signed, so the cast preserves all 64 bits.
+
+```csharp
+[Local] public long Seat;
+
+[View]
+void ShowSeat() => Seat = unchecked((long)OwnerId.Id);
+```
+
+In an `[On<T>, Local]` handler or a `View(() => ...)` lambda, read `OwnerId.Id` directly.
+An ordinary helper on the simulated player can be checked as simulated code (PCS0586).
+In simulation, compare `PlayerID` values directly.
+
+Setting a simulated node's `Position` from a plain Godot script changes only the displayed node.
+The next view update can overwrite it. Send a [command](commands.md) for a player's edit and
+change the position in the handler. For a turn about the Y axis in a simulated method, use
+`Rotation += new Vector3(0f, TurnSpeed * Match.DeltaTime, 0f);` with a speed in radians per
+second. The simulated method cannot call Godot's `RotateY()`.
 
 | Name | What it is |
 |---|---|
@@ -110,6 +143,13 @@ keeps those defaults unless the order puts a tick on the other side of a step.
 `After(Stages.Tick)` runs after every ordinary tick, including `Land`. If the method needs to run before a step,
 it skips ticks that run after that step.
 
+A simulated method can write another live simulated object's match fields through a reference.
+For example, a crane can set `tool.Holder = this` and increment `tool.Grabs`. The compiler accounts
+for those writes when it schedules work, so changing the worker count gives the same result.
+If two cranes can reach one tool, check that it is still free before claiming it. If a particular crane
+should win, encode that rule in the game. `After<Crane>` orders methods across classes, without choosing
+which instance of a class goes first.
+
 The match's clock (its tick, the tick's length, pausing) is on `Match`: see
 [The match clock, pausing and slow motion](time-scale.md).
 
@@ -140,6 +180,9 @@ A method nothing in the match calls is plain C#, this machine's.
 - Numbers (`int`, `float`, ...), `bool`, `string` and enums.
 - Godot's `Vector2`, `Vector3`, `Vector4`, `Vector2I`, `Vector3I`, `Quaternion`, `Basis`, `Color` and `Rect2`, with
   their usual methods, as `Mathf`'s functions.
+  In a simulated method you can read an axis such as `Basis.Z`. To rotate a local offset on a 3D body,
+  use `Quaternion * new Vector3(0f, -0.45f, 0f)`. Multiplying the node's whole `Basis` by that vector
+  gives PCS0510. The quaternion applies rotation only.
 - `PlayerID` (see [Spawning](spawning.md)), and another simulated node.
 - `List<T>`, arrays, `Dictionary<K, V>` and `HashSet<T>` of those (see [Collections](collections.md)), and LINQ over
   them ([LINQ](linq.md)).
@@ -188,6 +231,30 @@ public partial class Gun : SimulatedIdentity
 
     [Simulate]
     static void Fly(ref Bullet bullet) => bullet.Position += bullet.Velocity * Match.DeltaTime;   // each bullet
+}
+```
+
+### Reading a batch in a view
+
+One view can draw every bullet. Ask for the component each frame to get the same blended values a view would
+see. Copy a field into your own buffer for an instanced mesh, or read the batch once to build your own instance
+data. Rows can move when entities spawn or disappear. Use the returned count for this frame.
+
+For a sequential component with numeric or vector fields, `Match.FindAll<Bullet>()` copies just its rows
+across the Godot boundary. Reuse that result within the frame. `Read` sees the same snapshot as `CopyTo`.
+Keep enough space for `Count` elements in your destination.
+
+```csharp
+public partial class BulletView : Node
+{
+    Vector3[] positions = new Vector3[512];
+
+    public int Fill()
+    {
+        var bullets = Match.FindAll<Bullet>();
+        if (positions.Length < bullets.Count) System.Array.Resize(ref positions, bullets.Count * 2);
+        return bullets.CopyTo(positions, b => b.Position);
+    }
 }
 ```
 

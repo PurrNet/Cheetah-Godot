@@ -4,10 +4,18 @@
 
 What a player's machine receives, a cheater can read. `Visibility` keeps an object, or one part of its data, from
 being sent to the players who shouldn't have it: cards in a hand, a spy's intel, an enemy team's base. The server
-leaves hidden state out before it sends anything, so it never reaches their machine.
+leaves hidden state out of the data it sends. A guest can still calculate anything derived from public
+state and shared simulation code. See [predicting without a secret](#predicting-without-a-secret).
 
 First say who may see, with an `Audience`: everyone, nobody, one player, or a list of players. Then give it to what you
 hide.
+
+Publishing a component reveals every field in it. If you publish a score, keep the card that earned it
+in a separate private component. Check what the points themselves reveal, too. A perfect score against
+a public target can identify the card even when you never send its value.
+
+The fixed codes below make it easy to check who receives a component. Anyone with the game can read
+a constant. For a private value supplied during play, see [the card table](#audiences-of-several-players).
 
 ## One part of an object
 
@@ -16,21 +24,59 @@ class_name SpyAgent
 extends SimulatedIdentity
 
 var vault_code := 7331
-
-
-func _ready() -> void:
-	Simulated.on(spawned, _begin)
-
-
-func _begin() -> void:
-	Visibility.set_component(self, SpyAgent, Audience.only(owner_id))   # only the owner receives this script's data
 ```
 
 The object itself is still seen by everyone: only that part is hidden. An `Audience` is `All`, `None`, `Only(player)`
 or `From(players)`, and `Add`, `Remove` and `Contains` change and read one you made.
 
+On `PlayerLeft`, remove the departing player from private audiences or destroy their private
+objects. Otherwise the next player assigned that number could receive the previous player's hand.
+To restore a hand on reconnect, first check the account as described in
+[When a player number is reused](who-joins.md#when-a-player-number-is-reused).
+
 In GDScript they are `Audience.all`, `Audience.none`, `Audience.only(player)` and `Audience.from(players)`, with `add`,
-`remove` and `contains`. `Visibility.reset_component(self, SpyAgent)` shows the script's data to everyone again.
+`remove` and `contains`. `Visibility.reset_component(agent, SpyAgent)` clears the script's rule. The node's group still applies.
+
+You can call `Visibility.set_group(lot, group)` before `add_child(lot)`. For individual components,
+call `Visibility.set_component` or `Visibility.reset_component` in the new node's `spawned` handler.
+It runs before the first update goes to players. For example, a lot can hide its weight with
+`Visibility.set_component(self, Weight, Audience.none)`. A separate system can use the spawned
+node as the first argument, as in `SpyVisibility` below. Set the rule here, but leave private
+values unset until the server deals them. See [Secrets at spawn](#secrets-at-spawn).
+
+For a HUD, connect to `Purr.frame_shown` and check each entry in `packet.entities`. For example,
+on a public auction lot with separate price and cost components, `row.components.has("AskPrice")`
+tells you whether to display `row.components["AskPrice"]["coins"]` this frame. Check
+`row.components.has("BaseCost")` separately. Read text from the same row. If `AskPrice` has a
+`String` field named `note`, `row.components["AskPrice"]["note"]` gives you its current text.
+For an `Array[int]` field named `readers`, `row.components["AskPrice"]["readers"]` gives you a
+`PackedInt32Array` of the current elements, including any trailing zeros. An empty array still
+belongs to a visible component. Clear the display when its component or the whole entity is absent.
+Other list types and maps still expose raw handles in these rows. Comparing those handles
+cannot tell you whether the contents changed.
+
+`Simulated.find_all(AskPrice)` can still find the scene node when the price is hidden. The node
+can hold its initial value or the last price the player saw before losing access. Revoking access
+stops future updates. It cannot erase information already delivered.
+
+Save `SpyVisibility` in its own script. It runs for each spy when it spawns. You don't need to attach it
+to a node.
+
+```gdscript
+class_name SpyVisibility
+extends SimulatedSystem
+
+
+static func _ready() -> void:
+	Simulated.on(func(a: SpyAgent): return a.spawned, _hide)
+
+
+static func _hide(agent: SpyAgent) -> void:
+	Visibility.set_component(agent, SpyAgent, Audience.only(agent.owner_id))
+```
+
+Keeping the class argument outside `SpyAgent` avoids a [Godot 4.7.2 shutdown crash](testing.md)
+on Windows.
 
 ## Whole objects, shared by a group
 
@@ -124,30 +170,40 @@ An audience of some players is made from a list of them. An audience is a value:
 `Add` and `Remove`, and after changing it you hand it back to the group or the part it is for, and the change reaches
 the players on the next tick.
 
-A turn-based card table: each player's hand is theirs alone, the players who sat down see the table's cards, and a
-player who folds shows their hand to everyone.
+Each player secretly chooses one card from their own deck, then reveals it. Only seated players see
+the table's cards. Spawn each seat with its player as owner. Call the choice command from the player's
+UI, then the reveal command when they're ready. The server rejects a second choice.
+
+With visibility enabled, only the server runs the [command](commands.md). Other guests receive no card
+value until reveal. The host can always read it. Keep the choice out of shared inputs and predicted
+ticks, including spawn handlers. A guest can repeat a deal made from shared [random numbers](random.md).
 
 ```gdscript
 class_name Seat
 extends SimulatedIdentity
 
-var first := 0
-var second := 0
+var card := 0
 
 
 func _ready() -> void:
-	Simulated.on(spawned, _deal)
-	Simulated.command(fold).with_ownership()
+	Simulated.on(spawned, _hide_card)
+	Simulated.command(choose).with_ownership()
+	Simulated.command(reveal).with_ownership()
 
 
-func _deal() -> void:
-	first = randi_range(1, 52)
-	second = randi_range(1, 52)
+func _hide_card() -> void:
 	Visibility.set_component(self, Seat, Audience.only(owner_id))   # the player in this seat alone
 
 
-func fold() -> void:
-	Visibility.set_component(self, Seat, Audience.all)              # everyone sees the folded hand
+func choose(value: int) -> void:
+	if card == 0 and value >= 1 and value <= 52:
+		card = value
+
+
+func reveal() -> void:
+	if card == 0:
+		return
+	Visibility.set_component(self, Seat, Audience.all)              # everyone sees the card
 ```
 
 The table, which deals the turns and shows its cards to whoever sat down:
@@ -249,7 +305,32 @@ On a machine that can no longer see it, the hider is hidden, and it comes back w
 
 ## Predicting without a secret
 
-A hidden component is absent on that client. Test for it before reading it. A missing reserve price doesn't
+A guest can run a join handler before receiving the server's correction. If that handler deals both
+players' cards from shared inputs, the guest can create both hands locally, even when the server sends
+only one. Filtering the HUD cannot make that deal private. Keep private decisions on the server. In a
+match with visibility, a [command](commands.md) runs only there. Another option is to place the dealer
+in a group with no audience **before** guests join and deal only where the dealer is present. For
+unpredictable outcomes, keep the source of the secret off the guest as well. A shared random sequence
+can be reproduced locally.
+
+### Secrets at spawn
+
+An existing guest can predict `Simulated.player_joined` and the new member's `spawned` handlers.
+Even after `Visibility.set_component(member, Recipe, Audience.only(member.owner_id))`, a call to
+`randi_range` there can give the observer the owner's exact recipe.
+
+Start the recipe empty. Set its audience in `spawned`. Once the owner sees their member, send an
+ownership-checked command as in [the card table](#audiences-of-several-players). Check and set a
+`drawn` flag before emitting a signal to the systems that fill the recipe and purse. This keeps
+the deal out of guest prediction. Use a private source for values players must never guess from
+the shared random sequence.
+
+Test with two guests joining close together. Watch `Purr.frame_shown` from the first frame and
+check each other member's `row.components`. A predicted row can contain the empty components
+before the correction removes them. Check for private values even on that first frame. A scene
+node can retain a predicted value after the component disappears from the packet.
+
+A hidden component is absent from the match data sent to that client. Test for it before reading it. A missing reserve price doesn't
 mean the reserve is zero. Keep the public auction clock running everywhere, calculate the sale where the
 reserve exists, and announce the result on a [verified event](events.md).
 
@@ -264,6 +345,12 @@ corrections or wrong guesses. Both can grow with zero **world resends** (replace
 **resyncs** (recovery from a full-world hash mismatch). If one role repeats far more ticks, look for public
 work behind a check for a component that role lacks.
 
+Two corrections close together can start a one-second stream of updates. At 30 Hz a guest can count
+about 30 repairs during that second, even while standing still. Each update counts, including those
+requested before trying to predict the next confirmed tick. The host shares the server's world and
+receives no such stream. In a projected match, `resyncs` stays zero even if a repair fails and the
+server sends a replacement world. Check world resends and whether the verified tick keeps advancing.
+
 ## Comparing hashes
 
 Time travel hashes the world held on this machine at the shown tick. In a full-world match, compare the same
@@ -274,6 +361,17 @@ guest against the server's projection for that player. The host and guest can ha
 hashes even when everyone sees every object. Turning off hiding at runtime leaves the projection code in place.
 Compare confirmed public results at the same tick and check each role's access separately. For a full-world
 control, build both peers without visibility references.
+
+## Testing a secret
+
+Run the same match twice with the same public actions. For example, swap two private votes from
+2 and 5 to 5 and 2. The public total stays 7. On an observer, record which fields are present,
+their values and the HUD each frame from join through reveal. Compare the runs at the same game
+steps. Check transient frames too. A predicted ballot with initial values can appear briefly.
+Record its fields so you can tell whether they change with the private vote.
+
+In a disposable build, deliberately show the observer one vote. The comparison should now fail
+before reveal. This also checks that the test reads the field where a leak would occur.
 
 ## Good to know
 

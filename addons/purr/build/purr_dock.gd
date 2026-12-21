@@ -22,10 +22,16 @@ func show_note(text: String) -> void:
 const LINK_ROW := "res://addons/purrnet/purrnet_link_row.gd"
 
 
+# Load the optional editor scripts only after the first scan has finished reloading them.
+func add_project_link() -> void:
+	if ResourceLoader.exists(LINK_ROW):
+		var row: Node = load(LINK_ROW).new()
+		add_child(row)
+		move_child(row, 0)
+
+
 func _init() -> void:
 	custom_minimum_size = Vector2(0, 160)
-	if ResourceLoader.exists(LINK_ROW):
-		add_child(load(LINK_ROW).new())
 	_note = Label.new()
 	_note.visible = false
 	add_child(_note)
@@ -51,11 +57,26 @@ static func line_of(d: Dictionary) -> String:
 	var at: String = d.file
 	if d.line > 0:
 		at += ":%d:%d" % [d.line, d.col]
-	var head := "%s: %s%s: %s" % [at, d.severity, (" " + d.code) if d.code != "" else "", d.message] if at != "" \
-		else "%s: %s" % [d.severity, d.message]
+	var head: String = (at + ": " if at != "" else "") + d.severity
+	if d.code != "":
+		head += " " + d.code
+	head += ": " + d.message
 	for n in d.notes:
 		head += "\n    note: " + n
 	return head
+
+
+static func _headless_lines(built: bool, diagnostics: Array[Dictionary], output: String) -> PackedStringArray:
+	var lines := PackedStringArray()
+	var explained := false
+	for d in diagnostics:
+		if d.severity == "error" or d.severity == "warning":
+			lines.append(line_of(d))
+		if d.severity == "error":
+			explained = true
+	if not built and not explained:
+		lines.append("Cheetah: simulation build failed. Run the separate build steps in the Testing guide.\n" + output.strip_edges())
+	return lines
 
 
 func show_result(build: PurrBuild, full: bool) -> void:

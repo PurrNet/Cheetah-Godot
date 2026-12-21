@@ -32,9 +32,17 @@ To hide the menu when a guest is playing, read `Purr.status` each frame. In C# u
 `GetNode<Node>("/root/Purr").Get("status").AsGodotDictionary()`. The `state` entry is 0 for offline, 1 while
 connecting and 2 while playing. A guest has `state` equal to 2 and `server` false. A solo player also has
 `state` equal to 2, with `server` true. On a host, `open` tells you whether it accepts new players.
+The host can be open before the room label is ready. If guests need a code or address, wait for
+both `open` and a nonempty `Session.room` (C# `Session.Room`) before sharing it. Hide the invite
+when the host closes the room. The address can remain visible until the last guest leaves.
+
+If a final action matters, wait for its verified result before leaving. A press shown locally
+can still be in flight when you disconnect. Allow for a timeout or a lost connection.
 
 `Session.leave()` (C# `Session.Leave()`) starts a fresh solo match with you as host and the tick back at 0.
-You can omit the extra start call. Handle `Session.disconnected` (C# `Session.Disconnected`) to capture the
+The old room clears immediately. The solo host can briefly show `state` 1 while its local player connects.
+Wait for `state` 2 and a nonzero `player` before using that player. You can omit the extra start call.
+Handle `Session.disconnected` (C# `Session.Disconnected`) to capture the
 reason and message when you leave or a join fails. A later frame may already describe another match.
 
 **A refused join leaves you offline** (`state` 0). The previous solo match is gone. Keep the menu outside the
@@ -58,8 +66,9 @@ A machine that leaves a match, is removed from one or can't join one hears why: 
 
 ## How many can play
 
-**Project Settings > Cheetah > Max Players**, 4 unless you change it, or `maxPlayers` in your
-`[assembly: Settings(...)]` where the game has one.
+Without a Settings attribute, **Project Settings > Cheetah > Max Players** defaults to 4.
+An assembly Settings attribute replaces the project settings. For example, `[assembly: Settings(tickRate = 30)]`
+uses the attribute default of 16 players. Set `maxPlayers` explicitly to choose another limit.
 
 Every machine in a match needs a build with the same number. The game's other settings are in
 [A game's settings](settings.md).
@@ -123,14 +132,19 @@ on their machine, so draw what lasts (an open door) from a field, not from an ev
 
 Keep inventory and the current level in simulated state. A local scene change affects only that machine.
 
-A player who comes back is a new claim on what they had. Have the host check who they are before it gives it back: a
-name or a seat number the client sends could be anyone's. An authenticator does that, and makes one account one player
-of the match ([Who may join a match](who-joins.md)).
+A new account can receive a departed player's number. Clear personal state on leave and verify the
+account before restoring saved progress. See [when a player number is reused](who-joins.md#when-a-player-number-is-reused).
 
 ## When the host leaves
 
 The match ends for everyone, and each player hears `ServerLeft`, unless host migration is on. Then another player's
-machine becomes the host and the match goes on, with everyone's state and player number kept.
+machine becomes the host and continues from its last verified world. Players who stay keep their player numbers.
+The match receives `PlayerLeft` for the departed host. See [recovering a player](who-joins.md) for what happens
+when a guest or the original host comes back.
+
+A clean departure or a disconnect reported by the transport can start the handover immediately.
+If the host simply goes silent, connected guests wait five seconds after the last message before
+starting the handover. Reconnecting to the new host takes additional time.
 
 **Project Settings > Cheetah > Host Migration**, or `hostMigration = true` in your `[assembly: Settings(...)]` where
 the game has one. It works in relay rooms, not on Godot's UDP and not for a machine joined with `Session.ConnectTo`.
@@ -148,7 +162,7 @@ Play join it (the other is refused), and Windows or Linux.
 A Linux server can be built on any system. It runs on Ubuntu 20.04, Debian 11 and newer with nothing to install.
 After copying it there from Windows, run `chmod +x` on it once.
 
-Start it with `--port <n>`, `--anonymous` (anyone may make and join matches; a game with an
+Start the built executable with `--port <n>`, `--anonymous` (anyone may make and join matches; a game with an
 [authenticator](who-joins.md) asks that instead, and needs no `--anonymous`) and `--udp-only` (direct UDP, without a
 room on the relay). `--help` lists the rest.
 

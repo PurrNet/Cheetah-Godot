@@ -7,6 +7,15 @@ and the same match time. Setting the match's time scale to `0` pauses the match 
 and a value between `0` and `1` slows it down. Like any simulated field, the match's scale is rolled back and
 replayed with the match, kept in snapshots, and checked every tick.
 
+**A stalled host can lose match time.** The server runs at most eight ticks per update, including
+in solo play. At 60 ticks per second, a 600 ms stall makes about 36 ticks due. The host can run
+eight and discard the remaining 28 ticks of elapsed time. If only a guest stalls, the host keeps
+running and the guest can catch up. Measure movement against match ticks when testing a stall.
+
+A guest may have predicted movement past the pause tick. Its displayed position can ease back
+toward the paused position over several frames. Check the simulated position at confirmed ticks
+to test whether motion stopped. Measure the displayed position separately to test smoothing.
+
 **Godot's `Godot.Time` is this machine's wall clock.** Using `Godot.Time.*` in simulated code is refused (`PCS0588`):
 read `Match.*` instead.
 
@@ -93,6 +102,12 @@ public partial class Race : SimulatedIdentity
 The score still increases and later systems still run. Calling `Finish()` again in that tick
 has no further effect. Your game decides ties and can still change the winner during the tick.
 
+In a hosted game, the server ends the session with disconnect reason `Ended`. This includes the
+hosting player. A guest may never receive the last tick, and a disconnect handler can't rely on
+the match still being readable. For a scoreboard or a rematch, set a round-over flag, stop accepting
+gameplay input and keep the match running while players review the result. Call `Finish()` only
+when you're ready to close the session.
+
 A correction can undo a predicted finish. Keep the finish rule in the simulation, show the
 result from [view code](views.md) and validate a competitive result before granting rewards.
 Games split across shards cannot use `Match.Finish()`.
@@ -107,6 +122,9 @@ Games split across shards cannot use `Match.Finish()`.
   now (faster than `1` would run more than one fixed physics step per tick).
 - **Physics and waits**: while paused (`0`), per-tick methods still run with a `0` scaled delta, commands and events
   still arrive (so a command can resume the match), the physics step is held, and timed waits pause until resumed.
+  An integer countdown that subtracts one each tick keeps counting. For a lift carrying two crates,
+  handle resume and reset first, then return if the scale is zero before decrementing the lift timer
+  or moving either crate. Apply the same guard to any crate that moves in its own tick method.
 - **Real seconds while slowed**: to time something in seconds the scale doesn't stretch (slow motion that lasts three
   seconds), add up the unscaled delta (`unscaledDeltaTime`, `unscaled_delta_time`, `UnscaledDeltaTime`) or compare the
   unscaled time.

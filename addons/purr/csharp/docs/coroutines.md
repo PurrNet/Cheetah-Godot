@@ -25,6 +25,15 @@ public partial class TimedMine : SimulatedIdentity
 
 An `async PurrTask` method waits with `await`: an `[On<T>]` handler, or a helper your simulated code calls.
 `Wait.Seconds(seconds)` waits in the match's time, and `Wait.Ticks(ticks)` a number of ticks.
+
+To cancel a job while it waits, keep an integer `job` on the object. Increment it on every start and
+cancel. Pass the current number to the async helper as `int mine`. After each wait, check
+`if (job != mine) return;` before applying the result. The old wait still wakes, but it can't finish
+a replacement job. Return any reserved items when you cancel so another player can use them at once.
+
+After a wait, a `FindAll<T>()` loop in a helper still reads stored rows. If you just increased your own
+count, the loop can see its previous value even when you call the helper on another object. To total
+everyone's counts, include your own directly and skip your row, or do the sum next tick.
 `Wait.NextTick()` waits one tick. Godot's own waits are the match's too in simulated code:
 `await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout)` waits in the match's time, and
 `await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame)` waits a tick.

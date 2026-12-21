@@ -7,6 +7,7 @@
 ##   Simulated.send_command(arena.rename, [3])            # sends a command from this machine
 ##   Simulated.view(func(): ...)                          # runs once on this machine after the tick
 ##   Simulated.view_verified(func(): ...)                 # runs once the server confirms the tick
+##   Simulated.native(Terrain.scale, heights)            # synchronous, without a running match
 ##   var made = await Simulated.worker(build, seed)       # runs a function on a worker thread of this machine
 ##   var task := Simulated.start_worker(build, seed)      # ...by a handle: task.priority, task.cancel(), task.done
 ##   Simulated.worker_priority(build, Simulated.URGENT)   # the priority of every start of a worker
@@ -82,6 +83,20 @@ static var player_left: Signal:
 
 ## Smooths prediction corrections of a float or vector field in views. Call it at the top of `_ready()`.
 static func position(_field: Variant) -> void:
+	pass
+
+
+## In the `_init` of the script that extends SimulatedInput: while another player's input is late and guessed, the
+## guess keeps this field as it was last, however long it goes on. For where something is or which one (an aim, a
+## weapon chosen): `Simulated.absolute(target)`. The build reads it.
+static func absolute(_field: Variant) -> void:
+	pass
+
+
+## In the `_init` of the script that extends SimulatedInput: while another player's input is late and guessed, the
+## guess has this field at its default from the first tick, so a jump isn't held down for others:
+## `Simulated.dont_predict(jump)`. The build reads it.
+static func dont_predict(_field: Variant) -> void:
 	pass
 
 
@@ -188,7 +203,7 @@ static func verified(source: Variant, fn: Callable) -> void:
 
 
 ## Declare a match command at the top of `_ready()` with `.with_sender()` or `.with_ownership()`.
-## Use `Simulated.command(fn).dev().local()` to call a typed method from this machine’s console.
+## Use `Simulated.command(fn).dev().local()` to call a typed method from this machineÃ¢â‚¬â„¢s console.
 static func command(fn: Callable) -> _Command:
 	var entry := _Command.new()
 	entry.fn = fn
@@ -215,9 +230,8 @@ static func send_command(fn: Callable, values: Array = []) -> bool:
 ## script), never in simulated code:
 ##   var heights: PackedFloat32Array = await Simulated.worker(build_heights, seed, 32)
 ##   var names: Array[String] = await Simulated.worker(Terrain.biome_names, seed)   # a `static func`, from any script
-## The function has only what it is passed, up to eight values, and returns one (notes/godot/workers.md). Without a
-## running game it is called as it stands. A game built again while the worker runs starts it again; where the game
-## stopped, what awaits never goes on.
+## The function has only what it is passed, up to eight values, and returns one (notes/godot/workers.md).
+## Without a match it uses an independent queue. Missing compiled code reports an error and returns null.
 static func worker(fn: Callable, ...values: Array) -> Variant:
 	var task := SimulatedTask.new()
 	task._begin(fn, _passed(values, "worker"), "worker", false)
@@ -275,7 +289,7 @@ static func _is_priority(level: int, said: String) -> bool:
 # The priority of a start that says none, of `method` as `script`'s code names it: what `worker_priority` set for the
 # script, or for the nearest it extends. Else what a node of another class set for the same worker of the game
 # (`worker_name`: a function a child class doesn't write again is its parent's worker), and normal
-static func _priority_of(script: Script, method: StringName, runner: Node, worker_name: String) -> int:
+static func _priority_of(script: Script, method: StringName, runner: Object, worker_name: String) -> int:
 	var levels: Dictionary = _state().priorities.get(method, {})
 	if levels.is_empty():
 		return NORMAL
@@ -301,6 +315,28 @@ static func _runner() -> Node:
 	if runner == null or runner.simulation == null or not runner.simulation.is_running():
 		return null
 	return runner
+
+
+# No scene or autoload is needed. Retain the queue on the main loop, separately from any match.
+static func _worker_host() -> Object:
+	var runner := _runner()
+	if runner:
+		return runner
+	var state := _state()
+	if state.has("queue"):
+		return state.queue
+	if not OS.has_feature("web") and not ClassDB.class_exists(&"PurrSimulation"):
+		return null
+	# A managed wrapper may outlive the main loop. Keep the native resource with the loop itself.
+	var library := _NativeLibrary.new()
+	if not library.bridge.open_workers(PurrRunner.default_game_folder(), library.path):
+		return null
+	var queue := PurrRunner.WorkerQueue.new()
+	queue.independent = true
+	queue.simulation = library.bridge
+	state.worker_library = library
+	state.queue = queue
+	return queue
 
 
 # What a parameter of `worker` holds when nothing was passed for it
@@ -448,19 +484,21 @@ static func find_all(type: Script) -> Array:
 	var out := []
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree and tree.current_scene:
-		_find(tree.current_scene, type, out)
+		# Pick once for the requested script. Standard Godot has no CSharpScript type to reference directly.
+		var alive := &"Alive" if type and type.is_class(&"CSharpScript") else &"alive"
+		_find(tree.current_scene, type, alive, out)
 		# A node kept across scene changes (reparent(get_tree().root)) is the match's beside the current scene
 		for top in tree.root.get_children():
-			if top != tree.current_scene and top.get("alive") != null:
-				_find(top, type, out)
+			if top != tree.current_scene and (top.get(&"alive") != null or top.has_method(&"_PurrSetEntity")):
+				_find(top, type, alive, out)
 	return out
 
 
-static func _find(node: Node, type: Script, out: Array) -> void:
-	if node.get("alive") and _is_a(node.get_script() as Script, type):
+static func _find(node: Node, type: Script, alive: StringName, out: Array) -> void:
+	if node.get(alive) and _is_a(node.get_script() as Script, type):
 		out.append(node)
 	for child in node.get_children():
-		_find(child, type, out)
+		_find(child, type, alive, out)
 
 
 # Whether a script is `type` or extends it (a Boss is found among the Enemies, as simulated code finds it)
@@ -495,3 +533,61 @@ static func _state() -> Dictionary:
 	if not loop.has_meta(&"_purr_workers"):
 		loop.set_meta(&"_purr_workers", {"workers": {}, "said": {}, "priorities": {}, "tasks": {}})
 	return loop.get_meta(&"_purr_workers")
+
+
+# PurrSimulation derives from Object. Tie its lifetime to this main loop's cache.
+class _NativeLibrary extends RefCounted:
+	var bridge: Object = PurrWebSimulation.new() if OS.has_feature("web") else ClassDB.instantiate(&"PurrSimulation")
+	var path: String = "" if OS.has_feature("web") else Simulated._native_library()
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE and is_instance_valid(bridge):
+			if bridge.is_running():
+				bridge.close()
+			bridge.free()
+
+
+## Runs compiled code synchronously. A packed array belongs to the caller, including every write.
+static func native(fn: Callable, ...values: Array) -> Variant:
+	var script := fn.get_object() as Script
+	if script == null or fn.is_custom() or not fn.is_valid():
+		push_error("Simulated.native needs a static function, e.g. Simulated.native(Terrain.scale, heights).")
+		return null
+	var plan := _plan(script, fn.get_method())
+	var state := _state()
+	if not state.has("native"):
+		if not OS.has_feature("web") and not ClassDB.class_exists(&"PurrSimulation"):
+			push_error("Install the Cheetah GDExtension and rebuild the game before calling Simulated.native.")
+			return null
+		state.native = _NativeLibrary.new()
+	if plan.size() < 3:
+		var id := 2166136261
+		for byte in plan[0][0].to_utf8_buffer():
+			id = ((id ^ byte) * 16777619) & 0xffffffff
+		plan.append(id)
+	var result: Array = state.native.bridge.native_call(state.native.path, plan[2], plan[1].get("type", TYPE_NIL), values)
+	if result.is_empty():
+		state.erase("native")
+		push_error("Simulated.native could not call %s. Check argument types and rebuild Cheetah before running the game." % plan[0][0])
+		return null
+	return result[0]
+
+
+static func _native_library() -> String:
+	var suffix := ".dll" if OS.has_feature("windows") else (".dylib" if OS.has_feature("macos") else ".so")
+	if OS.has_feature("editor"):
+		var folder := ProjectSettings.globalize_path("res://.godot/purr")
+		var newest := -1
+		if DirAccess.dir_exists_absolute(folder):
+			for file in DirAccess.get_files_at(folder):
+				if file.begins_with("game-") and file.ends_with(suffix):
+					var number := file.get_basename().trim_prefix("game-")
+					if number.is_valid_int():
+						newest = maxi(newest, int(number))
+		return folder.path_join("game-%d%s" % [newest, suffix]) if newest >= 0 else ""
+	if OS.has_feature("android"):
+		return "libpurr_game.so"
+	var beside := OS.get_executable_path().get_base_dir()
+	if OS.has_feature("macos"):
+		beside = beside.get_base_dir().path_join("Frameworks")
+	return beside.path_join("purr/game" + suffix)

@@ -5,7 +5,9 @@
 A cube for each player, moved with the arrow keys, played by two people. It takes two scripts and about ten minutes.
 Every page is listed in [index.md](index.md).
 
-You need Godot's .NET build and the .NET SDK 8.0.400 or newer.
+You need Godot's .NET build and the .NET SDK 8.0.400 or newer. For GDScript, open
+[GDScript setup](https://github.com/PurrNet/Cheetah-Godot/blob/main/addons/purr/docs/getting-started.md)
+and [GDScript tests](https://github.com/PurrNet/Cheetah-Godot/blob/main/addons/purr/docs/testing.md).
 
 ## 1. Install
 
@@ -35,6 +37,30 @@ it: its version is your Godot's (4.7.2 here).
 
 It turns on the generic attributes your scripts use (`[On<T>]`), gives them the simulation's types, and adds the
 analyzer that underlines a line simulated code can't run as you type it.
+
+Without the editor, save the project above as `Game.csproj` beside `project.godot`. In the latter's
+`[dotnet]` section set `project/assembly_name="Game"`. Use the same name throughout. If there's no
+solution yet, run these once in the project directory (on .NET 8 or 9 omit `--format sln`).
+
+```sh
+dotnet new sln --name Game --format sln
+dotnet sln Game.sln add Game.csproj
+```
+
+Once you have scripts and a main scene, copy the build script from [Testing your game](testing.md).
+Run each step separately and stop on the first failure.
+
+```sh
+dotnet build Game.csproj -warnaserror
+godot --headless --path . --import
+godot --headless --path . --script res://tests/build_game.gd
+```
+
+Build before importing so Godot can load C# autoloads on a fresh checkout. After editing only C#,
+repeat the first and last steps. The bake reads the compiled assembly. If
+`--build-solutions --quit` stalls or reports only a failed editor callback, exit that process before
+running these steps so the two builds don't compete for the same files. Read compiler warnings in
+the .NET output and simulation errors in the last step.
 
 A game's simulation is written in one language: simulated C# and simulated GDScript in one project is refused, naming
 both sets of files. Plain scripts mix freely: a GDScript menu over a C# simulation, a C# HUD over a GDScript one. A

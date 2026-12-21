@@ -39,13 +39,17 @@ public partial class Knight : SimulatedIdentity
   later must see goes in a `[View]` method (or unmarked `_Process`).
 - **A method marked `[On<T>, Local]`** hears an event of the match on this machine, as this machine predicted the tick: a rollback
   may take it back, so let it start an effect, not count. A method marked `[On<T>, Local, Verified]` hears it once the server confirmed
-  the tick, never taken back.
+  the tick. Network rollback can't take that confirmation back. Playing a [recording](testing.md)
+  can deliver the event again.
 - **A `[View]` method (or unmarked `_Process`)** runs on this machine every frame, reading the match's fields as this frame has them: a health
   bar, a panel shown while something is true, a model's wobble.
 - **A `[Local]` field** is this machine's: never sent, rolled back or checked. Only this machine's code reads and
   writes it.
 - A class with a `View(...)` is `partial`: each lambda becomes a method of a part of the class made for you. Your IDE
   offers to add the word.
+- Inside `View(...)`, put visual updates directly in the lambda. Calling an unmarked instance helper on the
+  simulated identity there gives PCS0543. For example, write `View(verified: true, () => flashes++)` for a
+  `[Local] int flashes` field. Keep `[Local]` on the field. A plain helper cannot take that attribute.
 
 ## Smooth corrections on a model you place yourself
 
@@ -82,7 +86,7 @@ If you use sharding or a prediction range, a marked 2D or 3D position can also d
 The first eligible position takes priority over the transform. Mark the entity's world position first if you
 also track a local offset like the crane tip.
 
-For a teleport, call `entity.Snap()` in the match to clear the error and show the new pose immediately.
+For a teleport, call `Entity.Snap()` in the match to clear the error and show the new pose immediately.
 
 ## Reacting when a field changes
 
@@ -215,7 +219,9 @@ entity. If one is missing, the view skips that entity. The class containing the 
 Keep simulation changes in ticks, commands or simulated events.
 
 `[View] static void DisplayCrate(Crate crate)` receives each shown crate. Use the script class that extends
-`SimulatedRigidBody3D` to read the body.
+`SimulatedRigidBody3D` to read the body. A plain static view takes simulated nodes or `Entity`.
+To read an optional `IComponent` struct, use a [native view](visibility.md#predicting-without-a-secret)
+to copy its visible fields into local display state.
 
 ## What a View is handed
 

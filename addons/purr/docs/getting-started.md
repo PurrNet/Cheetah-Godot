@@ -5,7 +5,9 @@
 A cube for each player, moved with the arrow keys, played by two people. It takes two scripts and about ten minutes.
 Every page is listed in [index.md](index.md).
 
-You need Godot 4.4 or newer.
+You need Godot 4.4 or newer. This guide uses GDScript. For .NET, open
+[C# setup](https://github.com/PurrNet/Cheetah-Godot/blob/main/addons/purr/csharp/docs/getting-started.md)
+and [C# tests](https://github.com/PurrNet/Cheetah-Godot/blob/main/addons/purr/csharp/docs/testing.md).
 
 ## 1. Install
 
@@ -41,7 +43,12 @@ func _ready() -> void:
 # Once a tick, on every machine, with the input of the player who owns this node
 func _move(delta: float) -> void:
 	var input := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
-	position += Vector3(input.x, 0.0, input.y) * speed * delta
+	advance(input, delta)
+
+
+# _move is registered above. An ordinary simulated helper needs a name without a leading underscore.
+func advance(direction: Vector2, delta: float) -> void:
+	position += Vector3(direction.x, 0.0, direction.y) * speed * delta
 ```
 
 A script that extends `SimulatedIdentity` (or one of the simulated bodies) is part of the match. The server is in charge of it, your own moves show at once, and every

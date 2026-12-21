@@ -14,6 +14,24 @@ main scene are in the match by themselves. A game has 2D physics or 3D, not both
 Godot**: 100 pixels are a meter, and gravity is the project's 2D gravity (980 pixels a second squared, downward). A
 place and a rotation are Godot's, y down.
 
+Choose the script base by how the object moves and which signals it needs.
+
+| Script base | Move it in a simulated tick | `body_entered` and `body_exited` |
+|---|---|---|
+| `SimulatedRigidBody2D` | Set `linear_velocity` or `angular_velocity`, or push it with `apply_central_impulse()` | Yes |
+| `SimulatedAnimatableBody2D` | Set `position` and `rotation` | No |
+| `SimulatedCharacterBody2D` | Set `velocity` and call `move_and_slide()` | No. Inspect slide collisions after the move |
+| `SimulatedArea2D` | Set `position` to move the detection zone | Yes |
+
+For a pinball flipper, change the animatable body's `rotation` each tick. Its moving shape can push the
+ball. To give the ball an extra kick, connect `body_entered` on the rigid ball and apply the impulse
+there when the other body is a flipper.
+
+A `SimulatedRigidBody2D` uses the Inspector's **Mass** in physics. Unlike a `SimulatedRigidBody3D`,
+its simulated methods can't read `mass` or `self.mass` (PGD0018). To compute a force from an
+acceleration, declare `@export var pod_mass := 1.5` and use `apply_central_force(accel * pod_mass)`.
+Set **Mass** to 1.5 too. These values are independent, so update both when tuning the body.
+
 ## Bodies and colliders
 
 ```gdscript
@@ -51,10 +69,13 @@ func _jump(_delta: float) -> void:
 | **One Way Collision**, on a shape or a tile's polygon | A one-way shape (One-way platforms, below) |
 | **Collision Layer** and **Collision Mask** | The same, met by Godot's rule, as in [3D](physics.md) |
 
-A body's own code reads and sets `linear_velocity`, `angular_velocity`, `rotation` and its place, pushes it by
+A rigid body's own code reads and sets `linear_velocity`, `angular_velocity`, `rotation` and its place, pushes it by
 `apply_central_impulse`, `apply_impulse(j, at)`, `apply_central_force`, `apply_force(f, at)`, `apply_torque` and
 `apply_torque_impulse` (a force lasts the tick's step, as Godot's), and sets its layers as in 3D. In C# they are
-`LinearVelocity`, `ApplyCentralImpulse` and the others; another node's body is pushed the same way.
+`LinearVelocity`, `ApplyCentralImpulse` and the others. Another node's rigid body is pushed the same way.
+Drive an animatable body by its position and rotation. Its motion during the physics step can push rigid bodies
+and carry them by friction. A crate can slip as the platform accelerates or reverses. Let friction move the crate
+instead of adding the platform's displacement to it each tick. The platform has no rigid body velocity or impulse members.
 
 **Refused, each with what to do:** a `WorldBoundaryShape2D` (PGD0087: a floor as wide as the level does it), a
 `SeparationRayShape2D`; a body's own center of mass (Custom) or inertia (PGD0092); a force or impulse on another class,
@@ -76,7 +97,10 @@ read: the match's physics holds a touch off in its own way.
 
 ## Joints
 
-Add Godot's 2D joints to your scene as usual. Node A and Node B are the two bodies:
+Add Godot's 2D joints to your scene. Set Node A and Node B to bodies in that scene, or leave one empty to
+anchor the other body to the world. The build reads the joints and their settings from the scene. To bring
+in a joint during play, instantiate a packed scene with a simulated root containing the joint and its bodies. Simulated code
+can't add, remove or retarget an individual joint on existing bodies.
 
 | Joint | In the match |
 |---|---|
@@ -138,7 +162,7 @@ func _entered(body: Node2D) -> void:
 		queue_free()
 ```
 
-A body or an area hears `body_entered(body)` and `body_exited(body)`, connected with `Simulated.on` in `_ready`, as
+A `SimulatedRigidBody2D` or `SimulatedArea2D` hears `body_entered(body)` and `body_exited(body)`, connected with `Simulated.on` in `_ready`, as
 in 3D. An `Area2D` with no script isn't in the match; a simulated one's **Monitoring** and **Monitorable** are off in
 Godot, which the match does the work of.
 
@@ -211,8 +235,12 @@ Set **Project Settings > Cheetah > Max Rewind**, and tick **Rewind** in the Insp
 - **100 pixels are a meter** to the match's physics, whose slop (half a pixel), speeds at rest and greatest speed are
   a meter's. A Godot 2D game's bodies are tens of pixels, which suits it.
 - **A character keeps a pixel** from what it stands on and walks into, where Godot's keeps its **Safe Margin** (0.08);
-  a character that starts touching something is moved a pixel up first. Its mask is the one the first node of its
-  class in the scene has.
+  a character that starts touching something is moved a pixel up first. Movement uses the character's own baked collision mask,
+  including on characters spawned from packed scenes.
+- **Moving a lift by writing its position** places it at the next position each tick. Rigid cargo can slip
+  through a thin lift if the lift moves farther each tick than the solver can push the cargo out. Try a
+  thicker platform or less travel per tick. Continuous collision detection on the cargo cannot reconstruct
+  the lift's path between position writes. Test the load separately from a character riding the lift.
 - **Friction and bounce mix another way**: friction as the square root of the two multiplied (Godot's takes the
   lesser), bounce as the greater (Godot's adds them, up to 1).
 - **Damping** slows a body by `v / (1 + c dt)` where Godot's slows it by `v (1 - c dt)`, and the physics takes four

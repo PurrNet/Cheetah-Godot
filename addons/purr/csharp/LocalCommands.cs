@@ -2,6 +2,7 @@
 #pragma warning disable UAC0009
 #if UNITY_EDITOR || DEVELOPMENT_BUILD || (GODOT && DEBUG)
 #pragma warning restore UAC0009
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -17,7 +18,7 @@ namespace PurrNet.Cheetah
     // Discover once. Resolve the receiver at invocation time so scene changes cannot leave stale objects.
     internal sealed class LocalCommands
     {
-        readonly Dictionary<string, MethodInfo> methods = new Dictionary<string, MethodInfo>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, MethodInfo?> methods = new Dictionary<string, MethodInfo?>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<string> Signatures = new List<string>();
 
 #if GODOT
@@ -42,7 +43,7 @@ namespace PurrNet.Cheetah
 #pragma warning restore UAC0005
             {
                 if (assembly.IsDynamic || assembly != api && !Array.Exists(assembly.GetReferencedAssemblies(), r => r.Name == apiName)) continue;
-                Type[] types;
+                Type?[] types;
                 try { types = assembly.GetTypes(); }
                 catch (ReflectionTypeLoadException ex) { types = ex.Types; }
                 foreach (var type in types)
@@ -59,15 +60,16 @@ namespace PurrNet.Cheetah
         void Add(MethodInfo method)
         {
             if (!method.IsDefined(LocalMark, false) || method.ContainsGenericParameters) return;
-            Type owner = method.DeclaringType;
+            var owner = method.DeclaringType;
+            if (owner?.FullName == null) return;
             bool dev = method.IsDefined(DevMark, false);
-            for (Type t = owner; t != null && !dev; t = t.DeclaringType) dev = t.IsDefined(DevMark, false);
+            for (Type? t = owner; t != null && !dev; t = t.DeclaringType) dev = t.IsDefined(DevMark, false);
             if (!dev) return;
             string name = owner.FullName.Replace('+', '.') + "." + method.Name;
             string signature = name;
             foreach (var p in method.GetParameters())
             {
-                string kind = Kind(p.ParameterType);
+                var kind = Kind(p.ParameterType);
                 if (kind == null) return;
                 signature += " " + kind + " " + p.Name;
             }
@@ -75,7 +77,7 @@ namespace PurrNet.Cheetah
             else { methods.Add(name, method); Signatures.Add(signature); }
         }
 
-        static string Kind(Type type)
+        static string? Kind(Type type)
         {
             if (type.IsEnum) return type.Name + "=" + string.Join(",", Enum.GetNames(type));
             if (type == typeof(string)) return "string";
@@ -150,15 +152,16 @@ namespace PurrNet.Cheetah
             if (method == null) return "!Overloaded local command. Give each method a distinct name.";
             try
             {
-                object receiver = null;
+                object? receiver = null;
                 if (!method.IsStatic)
                 {
-                    foreach (var instance in Receivers(method.DeclaringType))
+                    var owner = method.DeclaringType!; // Add only registers methods with a declaring type.
+                    foreach (var instance in Receivers(owner))
                     {
-                        if (receiver != null) return "!Several active " + method.DeclaringType.Name + " instances. Use a static command or keep one active.";
+                        if (receiver != null) return "!Several active " + owner.Name + " instances. Use a static command or keep one active.";
                         receiver = instance;
                     }
-                    if (receiver == null) return "!No active " + method.DeclaringType.Name + " in this scene.";
+                    if (receiver == null) return "!No active " + owner.Name + " in this scene.";
                 }
                 var parameters = method.GetParameters();
                 var args = new object[parameters.Length];

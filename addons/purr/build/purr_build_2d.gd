@@ -102,7 +102,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			"wall_min_slide": c.wall_min_slide_angle,
 			"velocity": c.velocity}}
 	elif node is AnimatableBody2D:
-		b = {"type": "Kinematic"}
+		b = {"type": "Kinematic", "animatable": true}
 	elif node is StaticBody2D:
 		b = {"type": "Static"}
 	elif node is Area2D:
@@ -110,6 +110,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 	else:
 		return {}
 	var co := node as CollisionObject2D
+	b["native_class"] = node.get_class()
 	b["layer"] = co.collision_layer
 	b["mask"] = co.collision_mask
 	if node.get("rewind") == true or node.get("Rewind") == true:   # null on a body without the property, which bool() can't take

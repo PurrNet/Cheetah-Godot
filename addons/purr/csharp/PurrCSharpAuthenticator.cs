@@ -1,6 +1,7 @@
 // The game's C# authenticator, [assembly: Settings(authenticator = typeof(SteamAuth))], as the runner's GDScript asks it
 // (runtime/purr_authentication.gd). Compiled into the game's own assembly, as a script of its project, so the runner can
 // load it by its path. notes/authentication.md
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -13,9 +14,9 @@ namespace PurrNet.Cheetah
     {
         const string Broke = "The host couldn't check this player. Try again."; // PurrAuthentication.BROKE
 
-        Type kind;
-        MatchAuthenticator made;
-        Task<byte[]> proving;
+        Type? kind;
+        MatchAuthenticator? made;
+        Task<byte[]>? proving;
         readonly List<(long id, Task<AuthenticationResult> task)> checking = new();
 
         /// <summary>Whether the game names one.</summary>
@@ -37,7 +38,8 @@ namespace PurrNet.Cheetah
             if (made != null) return made;
             try
             {
-                return made = (MatchAuthenticator)Activator.CreateInstance(kind, true);
+                if (kind == null) throw new InvalidOperationException("Set the match authenticator before checking players.");
+                return made = (MatchAuthenticator)Activator.CreateInstance(kind, true)!;
             }
             catch (TargetInvocationException e)
             {
@@ -104,7 +106,7 @@ namespace PurrNet.Cheetah
             return said;
         }
 
-        static Exception Thrown(Task done)
+        static Exception? Thrown(Task done)
         {
             return done.Exception != null ? done.Exception.GetBaseException() : done.IsCanceled ? new OperationCanceledException() : null;
         }

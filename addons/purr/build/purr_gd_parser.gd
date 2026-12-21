@@ -106,7 +106,15 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 				rpc_tok = {}
 				c.funcs.append(f)
 		elif _is(t, "func"):
+			var began := _i
 			var f := _func(not rpc_tok.is_empty(), false)
+			if c.extends == "SimulatedInput" and not errors.is_empty():
+				# Plain code calls an input's functions too: what the match can't have is said where the match calls one
+				f = {"name": _toks[began + 1].text, "params": [], "ret": "", "body": [], "line": t.line, "read": false,
+					"static": false, "problem": errors[0]}
+				errors.clear()
+				_i = began
+				_skip_func(false)
 			f["rpc"] = not rpc_tok.is_empty()
 			if not rpc_tok.is_empty():
 				f["rpc_line"] = rpc_tok.line
@@ -256,10 +264,10 @@ static func quick_bound_names(source: String) -> Dictionary:
 ## code.
 static func worker_refs(source: String) -> Array:
 	var out := []
-	if not source.contains("worker"):
+	if not source.contains("worker") and not source.contains("native"):
 		return out
 	# Made for each script, not kept in a static var: Godot never frees an object a static var holds, so it leaked at exit
-	var call := RegEx.create_from_string("\\bSimulated\\s*\\.\\s*(worker|start_worker|worker_priority)\\s*\\(")
+	var call := RegEx.create_from_string("\\bSimulated\\s*\\.\\s*(worker|start_worker|worker_priority|native)\\s*\\(")
 	var found := call.search_all(source)
 	if found.is_empty():
 		return out
@@ -892,7 +900,10 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 		f.view_tokens = _toks.slice(start, _i)
 		f.scene_changes = _scene_changes(start, _i)
 	else:
+		var began := _i
 		f.body = _suite()
+		# What it says of a guessed input's fields, which only an input's `_init` may (PurrLower.guess_marks)
+		f.guess_tokens = _toks.slice(began, _i)
 	return f
 
 
@@ -1103,11 +1114,19 @@ func _not() -> Dictionary:
 
 
 func _compare() -> Dictionary:
-	return _binary_left(_bits, ["==", "!=", "<", ">", "<=", ">=", "in", "is", "as"])
+	return _binary_left(_bit_or, ["==", "!=", "<", ">", "<=", ">=", "in", "is", "as"])
 
 
-func _bits() -> Dictionary:
-	return _binary_left(_shift, ["&", "|", "^"])
+func _bit_or() -> Dictionary:
+	return _binary_left(_bit_xor, ["|"])
+
+
+func _bit_xor() -> Dictionary:
+	return _binary_left(_bit_and, ["^"])
+
+
+func _bit_and() -> Dictionary:
+	return _binary_left(_shift, ["&"])
 
 
 func _shift() -> Dictionary:
@@ -1191,7 +1210,7 @@ func _primary() -> Dictionary:
 				return {"k": "await", "e": _postfix(), "line": t.line, "col": t.col}
 		"op":
 			if t.text == "$":
-				_error(t, "PGD0035", "`$` isn't supported here. Write `get_node(\"Node\") as T`.")
+				_error(t, "PGD0035", "`$` isn't supported here. For a simulated node, assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
 				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "(":
 				var e := _expr()

@@ -53,6 +53,7 @@ var hosts_found: Array[String]:
 		return rooms
 
 var _authentication := PurrAuthentication.new()
+var _guest_frame_us := -1
 var _disconnects := 0   # The status' count, as last heard
 var _finder := PurrLanFinder.new()
 var _monitors: PurrProfile._Monitors   # a debug build's Debugger > Monitors (purr_profile.gd)
@@ -256,6 +257,10 @@ func game_folder() -> String:
 		return held_folder
 	if build_folder != "":
 		return ProjectSettings.globalize_path(build_folder)
+	return default_game_folder()
+
+
+static func default_game_folder() -> String:
 	var args := OS.get_cmdline_user_args()
 	var at := args.find("--purr-folder")
 	if at >= 0 and at + 1 < args.size():
@@ -298,6 +303,15 @@ var _leaving_comps := {}
 var _system_views := []
 var _frame_views := {}
 var _system_signals := {}
+# Active slots whose node or component child exposes C# _PurrDispatchViews (filtered to active views when batched).
+var _view_slots := {}
+# C# batched bridge state (PurrCSharpGlobals._PurrRegisterSlot / _PurrApplyFields / _PurrDispatchAllViews).
+var _cs_slots := {}
+var _gd_view_slots := {}
+var _non_cs_slot := {}
+var _cs_has_leaving := false
+var _csharp_batch := false
+var _packed_fields := false
 ## Compiled view lambdas from godot.json (`Simulated.view` / `Simulated.view_verified`)
 var _views_meta := {}
 var _views_script: GDScript
@@ -311,6 +325,12 @@ var _screen_script: GDScript
 var _screen_singleton := ""
 var _screen_numbers := PackedFloat32Array()
 var _screen_said := 0
+## The player's camera every input carries (notes/player-camera.md): PurrCameraNow's numbers as the input sends them,
+## kept from frame to frame (the angles unwrapped from the last, the last camera where there is none), and the schema
+## they were looked up in, whether the game has the singleton
+var _camera := PackedInt32Array()
+var _camera_schema: PurrSchema
+var _camera_sent := false
 ## Simulated scripts by class name (for syncing static simulated vars from `<Class>Statics` singletons)
 var _class_scripts := {}
 ## Per-slot tables indexed by C's compact entity slot (O(1) per changed row, zero string keys per frame)
@@ -334,8 +354,48 @@ var _slot_strayed := PackedByteArray()
 var _owner_of := {}      # slot: player id
 var _last_me := -1
 var _slot_under := PackedByteArray()   # a body's node is under another node of the match
-var _nested_local := {}  # _nodes index: [slot, its Transform3D or 2D, parent _nodes index (-1: it's in the world)]
-var _part_local := {}    # slot: [GodotPart.node, slot, its Transform3D or 2D, parent Node] (and true: it's in the world)
+
+# Call the engine transform methods directly. Property access can cross the C# script
+# boundary even though the property belongs to Node3D or Node2D.
+# Parts precede scene children. Within each group, the bake puts parents first.
+const ChildPose = _ChildPose
+class _ChildPose:
+	var order: int
+	var child3: Node3D
+	var parent3: Node3D
+	var child2: Node2D
+	var parent2: Node2D
+	var in_world: bool
+	var local: Variant
+
+	func _init(at: int, child: Node, parent: Variant) -> void:
+		order = at
+		if child is Node3D:
+			child3 = child
+			if is_instance_valid(parent):
+				parent3 = parent as Node3D
+		elif child is Node2D:
+			child2 = child
+			if is_instance_valid(parent):
+				parent2 = parent as Node2D
+
+	func apply() -> void:
+		if is_instance_valid(child3):
+			if in_world:
+				child3.set_global_transform(local)
+			elif is_instance_valid(parent3):
+				child3.set_global_transform(parent3.get_global_transform() * (local as Transform3D))
+		elif is_instance_valid(child2):
+			if in_world:
+				child2.set_global_transform(local)
+			elif is_instance_valid(parent2):
+				child2.set_global_transform(parent2.get_global_transform() * (local as Transform2D))
+
+
+var _nested_local := {}  # scene source index to _ChildPose
+var _part_local := {}    # slot to _ChildPose
+var _part_order: Array = []
+var _nested_order: Array = []
 var _watched_set := {}   # script class names watched for changed fields
 var _want_all_last := true
 ## Each script's properties that hold an Object (another node, a PackedScene), which the match's values don't go into
@@ -356,7 +416,7 @@ const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Ow
 	"Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 
 
-func _find_nodes(folder: String) -> void:
+func _find_nodes(folder: String, changing_level := false) -> void:
 	var path := folder.path_join("godot.json")
 	if not FileAccess.file_exists(path):
 		return
@@ -379,47 +439,23 @@ func _find_nodes(folder: String) -> void:
 		push_warning("Purr: the game was built for the main scene %s, but this is %s. Run the main scene, or make this one the main scene and build again." % [built, scene.scene_file_path])
 		return
 	_scene_root = scene
+	var old_classes := _classes
+	var old_parents := _parents
+	var old_components := _node_components
 	_nodes.clear()
-	_classes.clear()
-	_parents.clear()
+	_classes = []
+	_parents = []
 	_index.clear()
 	_scenes.clear()
-	_node_components.clear()
+	_node_components = {}
 	_views_meta.clear()
 	_views_script = null
 	for ev in data.get("events", []):
 		if not _extra_events.has(ev):
 			_extra_events.append(ev)
-	for n in data.get("nodes", []):
-		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
-		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
-		_keep_scale(node, n)
-		if node == null:
-			push_warning("Purr: this scene has no simulated node at %s. Build the game again after changing the scene." % n.path)
-		elif node is RigidBody3D or node is RigidBody2D:
-			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
-			_freeze(node)
-		if node != null:
-			_stop_local_animators(node)
-		_nodes.append(node)
-		_classes.append(n["class"])
-		_parents.append(int(n.get("parent", -1)))
-	for c in data.get("components", []):
-		if typeof(c) != TYPE_DICTIONARY:
-			continue
-		var owner_id := int(c.get("owner_id", -1))
-		if not _index.has(owner_id):
-			continue
-		var owner_idx: int = _index[owner_id]
-		var cpath: String = str(c.get("path", ""))
-		var ccls: String = str(c.get("class", ""))
-		var cnode: Node = scene.get_node_or_null(NodePath(cpath)) if scene and cpath != "" else null
-		if cnode == null:
-			push_warning("Purr: this scene has no simulated component at %s. Build the game again after changing the scene." % cpath)
-			continue
-		if not _node_components.has(owner_idx):
-			_node_components[owner_idx] = []
-		(_node_components[owner_idx] as Array).append({"node": cnode, "class": ccls})
+	_index_level(scene, data)
+	if changing_level:
+		_index_survivors(old_classes, old_parents, old_components)
 	for s in data.get("scenes", []):
 		var packed := load(s.path) as PackedScene if ResourceLoader.exists(s.path) else null
 		if packed == null:
@@ -453,6 +489,98 @@ func _find_nodes(folder: String) -> void:
 	_load_views(data.get("views", {}))
 	_load_screen(data.get("screen", {}))
 	_collect_watched_classes()
+
+
+# Surviving slots get no spawn row. Rebase their authored indices onto the new
+# table, keeping the destination's source lookup separate even on a reload.
+func _index_survivors(old_classes: Array[String], old_parents: Array[int], old_components: Dictionary) -> void:
+	var moved := {}
+	for s in _slot_node.size():
+		var at := _slot_source_at[s]
+		if at < 0 or not is_instance_valid(_slot_node[s]):
+			continue
+		moved[at] = _nodes.size()
+		_slot_source_at[s] = _nodes.size()
+		if old_components.has(at):
+			_node_components[_nodes.size()] = old_components[at]
+		_nodes.append(_slot_node[s])
+		_classes.append(old_classes[at])
+		_parents.append(-1)
+	for at in moved:
+		_parents[moved[at]] = moved.get(old_parents[at], -1)
+
+
+func _index_level(scene: Node, data: Dictionary, top := "") -> void:
+	var entries: Array = data.get("nodes", [])
+	var offset := _nodes.size()
+	var remap := {}
+	for i in entries.size():
+		var n: Dictionary = entries[i]
+		if top != "" and n.path != top and not n.path.begins_with(top + "/"):
+			continue
+		if top != "":
+			remap[i] = _nodes.size()
+		_index[int(n.get("id", _nodes.size()))] = _nodes.size()
+		var node := scene.get_node_or_null(NodePath(n.path)) if scene else null
+		_keep_scale(node, n)
+		if node == null:
+			push_warning("Purr: this scene has no simulated node at %s. Build the game again after changing the scene." % n.path)
+		elif node is RigidBody3D or node is RigidBody2D:
+			# The match moves it, not Godot's physics (a SimulatedRigidBody3D does this itself; one with no script doesn't)
+			_freeze(node)
+		if node != null:
+			_stop_local_animators(node)
+		_nodes.append(node)
+		_classes.append(n["class"])
+		var up := int(n.get("parent", -1))
+		_parents.append(up if top == "" else remap.get(up, -1))
+	for c in data.get("components", []):
+		if typeof(c) != TYPE_DICTIONARY:
+			continue
+		var owner_id := int(c.get("owner_id", -1))
+		if _index.get(owner_id, -1) < offset:
+			continue
+		var owner_idx: int = _index[owner_id]
+		var cpath: String = str(c.get("path", ""))
+		var ccls: String = str(c.get("class", ""))
+		var cnode: Node = scene.get_node_or_null(NodePath(cpath)) if scene and cpath != "" else null
+		if cnode == null:
+			push_warning("Purr: this scene has no simulated component at %s. Build the game again after changing the scene." % cpath)
+			continue
+		if not _node_components.has(owner_idx):
+			_node_components[owner_idx] = []
+		(_node_components[owner_idx] as Array).append({"node": cnode, "class": ccls})
+
+
+# A join snapshot can contain authored nodes from a level this machine never showed. Only the kept
+# branch enters the tree. Resolve it by its baked source id, even if the current level has the same path.
+func _restore_kept(source: int) -> void:
+	for level in _levels:
+		for entry in level.get("nodes", []):
+			if int(entry.get("id", -1)) != source:
+				continue
+			var top: String = entry.path.get_slice("/", 0)
+			if top == "." or top == "":
+				return   # The level root is never a kept node (PGD0114).
+			var packed := load(level.path) as PackedScene
+			if packed == null:
+				return
+			var scene := packed.instantiate()
+			var branch := scene.get_node_or_null(NodePath(top))
+			if branch != null:
+				_index_level(scene, level, top)
+				_clear_scene_owner(branch, scene)
+				_reparent_node(branch, get_tree().root)
+			scene.free()
+			return
+
+
+# An off-tree scene keeps ownership through remove_child. Preserve owners inside the kept branch.
+static func _clear_scene_owner(node: Node, scene: Node) -> void:
+	if node.owner == scene:
+		node.owner = null
+	for child in node.get_children():
+		_clear_scene_owner(child, scene)
 
 
 # Resolve a static view once when the slot is filled. Bound arguments follow the event's own.
@@ -529,6 +657,68 @@ func _load_screen(screen: Dictionary) -> void:
 	_screen_script = gd
 	_screen_singleton = str(screen.get("singleton", ""))
 	_screen_numbers.resize(int(screen.get("numbers", 0)))
+
+
+# Each frame before the match's: this machine's current Camera3D into PurrCameraNow, which every input copies, quantized
+# as it is sent (compiler/src/compile.c, add_player_camera) and by Unity's convention, the same on every engine
+# (notes/player-camera.md): the place in tenths of a millimetre; pitch, yaw and roll in YXZ order of the camera's turn
+# as one looking along its +z (Godot's looks along its -z: its basis times half a turn about its own y), in
+# 1/16777216 of a turn, each kept unwrapped (the representative nearest the last), so passing 360 degrees is a small
+# change; the vertical field of view in hundredths of a degree and half the orthogonal view's height in millimetres,
+# converted where the camera keeps its width; 1/10000 of the viewport's aspect; the clip planes in millimetres. No
+# current camera keeps the last numbers and says nothing (the game may read none of it)
+func _sample_camera(viewport: Viewport, size: Vector2) -> void:
+	if schema != _camera_schema:
+		_camera_schema = schema
+		_camera_sent = schema != null and schema.type_named("PurrCameraNow") >= 0
+	if not _camera_sent or not simulation.has_method("local_singleton_ints"):
+		return
+	if _camera.is_empty():
+		_camera.resize(12)
+	var cam := viewport.get_camera_3d()
+	if cam != null:
+		var p := cam.global_position
+		_camera[0] = _tenths(p.x)
+		_camera[1] = _tenths(p.y)
+		_camera[2] = _tenths(p.z)
+		var turned := (cam.global_transform.basis.orthonormalized() * _HALF_TURN).get_euler(EULER_ORDER_YXZ)
+		var roll := rad_to_deg(turned.z)
+		_camera[3] = _unwrapped(_camera[3], rad_to_deg(turned.x))
+		_camera[4] = _unwrapped(_camera[4], rad_to_deg(turned.y))
+		# A camera that doesn't roll keeps its roll at exactly 0, as Unity's runner does (ScreenSampling.Angles)
+		_camera[5] = _unwrapped(_camera[5], 0.0 if absf(roll) < 0.001 else roll)
+		var aspect := size.x / size.y if size.y > 0.0 else 1.0
+		var fov := cam.fov
+		var height := cam.size * 0.5
+		if cam.keep_aspect == Camera3D.KEEP_WIDTH and aspect > 0.0:
+			fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(fov) * 0.5) / aspect))
+			height = height / aspect
+		_camera[6] = roundi(clampf(fov, 0.0, 180.0) * 100.0)
+		_camera[7] = roundi(clampf(aspect, 0.0, 100000.0) * 10000.0)
+		_camera[8] = _millimetres(cam.near)
+		_camera[9] = _millimetres(cam.far)
+		_camera[10] = _millimetres(height)
+		_camera[11] = 1 if cam.projection == Camera3D.PROJECTION_ORTHOGONAL else 0
+	simulation.local_singleton_ints("PurrCameraNow", _camera)
+
+
+# Half a turn about y: a camera looking along its -z as one looking along its +z, up still its +y
+const _HALF_TURN := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, -1.0))
+
+
+static func _tenths(metres: float) -> int:
+	return roundi(clampf(metres * 10000.0, -2.0e9, 2.0e9))
+
+
+static func _millimetres(metres: float) -> int:
+	return roundi(clampf(metres * 1000.0, -2.0e9, 2.0e9))
+
+
+# An angle in degrees as a turn's 16777216ths, moved from `last` by the shortest way round, kept in 32 bits
+static func _unwrapped(last: int, degrees: float) -> int:
+	var now := roundi(degrees * (16777216.0 / 360.0)) & 0xFFFFFF
+	var change := ((now - (last & 0xFFFFFF) + 8388608) & 0xFFFFFF) - 8388608
+	return ((last + change + 2147483648) & 0xFFFFFFFF) - 2147483648
 
 
 # Each frame before the match's, on every machine with a player: what the code asks of this machine's camera and
@@ -608,6 +798,111 @@ func want_event(event_name: String) -> void:
 	_sync_view_want()
 
 
+## One component in the current blended frame. A read gets packed rows and their stride in bytes.
+const ComponentRows = _ComponentRows
+class _ComponentRows:
+	var _runner: PurrRunner
+	var _schema: PurrSchema
+	var _id := -1
+	var _stride := 0
+	var _fields := {}
+	var _layout := ""
+
+	func _init(runner: PurrRunner, component: String) -> void:
+		_runner = runner
+		_schema = runner.schema
+		if _schema == null:
+			return
+		_id = _schema.type_named(component)
+		if _schema.type_at(_id).get("kind") != "component":
+			_id = -1
+			# A placement can have the same name as its component.
+			for i in _schema.types.size():
+				var t: Dictionary = _schema.types[i]
+				if t.name == component and t.kind == "component":
+					_id = i
+					break
+		if _id < 0:
+			return
+		var data := _schema.type_at(_id)
+		_stride = int(data.size)
+		var parts := PackedStringArray()
+		for i in data.fields.size():
+			var f: Dictionary = data.fields[i]
+			_fields[f.name] = i
+			parts.append("%s:%s@%d" % [f.name, f.type, int(f.offset)])
+		parts.sort()
+		_layout = "%d/" % _stride + ",".join(parts)
+
+	func _current() -> bool:
+		return _id >= 0 and is_instance_valid(_runner) and _runner.schema == _schema and _runner.simulation != null
+
+	func _bytes() -> PackedByteArray:
+		return _runner.simulation.component_bytes(_id, -1) if _current() else PackedByteArray()
+
+	func read(visit: Callable) -> void:
+		visit.call(_bytes(), _stride)
+
+	## Replace the packed array's contents and return the number of rows.
+	func copy_to(destination: Variant, field: String) -> int:
+		if not _current():
+			destination.clear()
+			return 0
+		if not _fields.has(field):
+			push_error("Purr: choose a field of %s for copy_to. There is no '%s'." % [_schema.type_at(_id).name, field])
+			return 0
+		var i: int = _fields[field]
+		var f: Dictionary = _schema.type_at(_id).fields[i]
+		var sim := _runner.simulation
+		var packed: Variant
+		var width := 1
+		match typeof(destination):
+			TYPE_PACKED_BYTE_ARRAY:
+				packed = sim.component_bytes(_id, i)
+				width = int(f.size)
+			TYPE_PACKED_FLOAT32_ARRAY when f.kind == "float":
+				packed = sim.component_floats(_id, i)
+				width = int(f.dim)
+			TYPE_PACKED_INT32_ARRAY when f.kind == "int":
+				packed = sim.component_int32s(_id, i)
+				width = int(f.dim)
+			TYPE_PACKED_VECTOR2_ARRAY when f.type == "float2":
+				packed = sim.component_vec2s(_id, i)
+			TYPE_PACKED_VECTOR3_ARRAY when f.type == "float3":
+				packed = sim.component_vec3s(_id, i)
+			_:
+				push_error("Purr: pass a packed array matching %s (%s) or a PackedByteArray." % [field, f.type])
+				return 0
+		destination.clear()
+		destination.append_array(packed)
+		return int(packed.size() / width)
+
+
+var _row_types := {}
+
+
+func find_all(component: String) -> _ComponentRows:
+	var rows: _ComponentRows = _row_types.get(component)
+	if rows == null or rows._schema != schema:
+		rows = _ComponentRows.new(self, component)
+		_row_types[component] = rows
+		if rows._id < 0 and schema != null:
+			push_error("Purr: no component named '%s'. Use its name from the game schema." % component)
+		elif not _want_all_last:
+			_sync_view_want()
+	return rows
+
+
+func _component_bytes(qualified: String, simple: String, layout: String) -> PackedByteArray:
+	if schema == null:
+		return PackedByteArray()
+	var rows := find_all(qualified if schema.type_named(qualified) >= 0 else simple)
+	if rows._layout != layout:
+		push_error("Purr: %s has a different layout in the match (%s) and in C# (%s). Rebuild or use matching numeric fields." % [qualified, rows._layout, layout])
+		return PackedByteArray()
+	return rows._bytes()
+
+
 func _sync_view_want() -> void:
 	if simulation == null or not simulation.is_running():
 		return
@@ -617,6 +912,10 @@ func _sync_view_want() -> void:
 	var wanted_seen := {}
 	for wname: String in CORE_WANTED:
 		wanted_seen[wname] = true
+	for component: String in _row_types:
+		if not wanted_seen.has(component):
+			wanted_seen[component] = true
+			wanted.append(component)
 	for vname: String in _views_meta:
 		if not wanted_seen.has(vname):
 			wanted_seen[vname] = true
@@ -642,6 +941,20 @@ func _sync_view_want() -> void:
 	for c: String in _watched_set:
 		watched.append(c)
 	simulation.configure_view(wanted, watched, want_all)
+	_packed_fields = false
+	_sync_field_format()
+
+
+# Change formats only at binding boundaries. The native extension always names fields on
+# spawn and departure frames, so newly mixed scenes can immediately take the script path.
+func _sync_field_format() -> void:
+	var pack := _csharp_batch and not _cs_slots.is_empty() and _non_cs_slot.is_empty()
+	if pack == _packed_fields or simulation == null or not simulation.has_method(&"_pack_fields"):
+		return
+	var names: Array = simulation.call(&"_pack_fields", pack)
+	_packed_fields = pack
+	if pack:
+		_csharp_globals.call(&"_PurrBindFields", names)
 
 
 func _ensure_slot(s: int) -> void:
@@ -712,12 +1025,60 @@ func _bind_slot_components(s: int, comp_entries: Array, birth: int, lineage: int
 	return need_sync
 
 
+# C# gets the slot and its component nodes once, then the complete field batch each frame.
+# Keep the original per-node path for GDScript and for hosts without the C# helper.
+func _register_views(s: int, node: Node, birth: int, lineage: int) -> void:
+	var script := node.get_script() as Script
+	var has_cs := _is_cs_script(script)
+	var has_gd := script != null and not has_cs
+	var has_views := node.has_method(&"_PurrDispatchViews")
+	var comps = _slot_comp_nodes[s]
+	if comps != null:
+		for comp: Node in comps:
+			var child := comp.get_script() as Script
+			if _is_cs_script(child):
+				has_cs = true
+			elif child != null:
+				has_gd = true
+			has_views = has_views or comp.has_method(&"_PurrDispatchViews")
+	if has_gd:
+		_non_cs_slot[s] = true
+	else:
+		_non_cs_slot.erase(s)
+
+	if has_cs and _csharp() != null and _csharp_batch:
+		_cs_slots[s] = true
+		_gd_view_slots.erase(s)
+		var cmap: Dictionary = _slot_components[s] if _slot_components[s] != null else {}
+		var children: Array = comps if comps != null else []
+		has_views = bool(_csharp_globals.call(&"_PurrRegisterSlot", s, node, birth, lineage, cmap, children))
+	else:
+		if _cs_slots.erase(s):
+			_csharp_globals.call(&"_PurrUnregisterSlot", s)
+			_cs_has_leaving = true
+		if has_views:
+			_gd_view_slots[s] = true
+		else:
+			_gd_view_slots.erase(s)
+	if has_views:
+		_view_slots[s] = true
+	else:
+		_view_slots.erase(s)
+
+
 # Applies only what changed this frame from C's purr_view_diff (view_step): gone/spawned entities, moving bodies and
 # transforms, ownership changes, changed script component fields, and heard events.
 func _apply_step(step: Array) -> void:
-	_leaving.clear()
-	_leaving_by_entity.clear()
-	_leaving_comps.clear()
+	if not _leaving.is_empty():
+		_leaving.clear()
+	if not _leaving_by_entity.is_empty():
+		_leaving_by_entity.clear()
+	if not _leaving_comps.is_empty():
+		_leaving_comps.clear()
+	if _cs_has_leaving:
+		_cs_has_leaving = false
+		if _csharp_batch and _csharp_globals != null:
+			_csharp_globals.call(&"_PurrClearLeaving")
 	var me: int = int(step[6])
 	var has_scene := not (_nodes.is_empty() and _scenes.is_empty())
 	var any_moved := false
@@ -729,6 +1090,12 @@ func _apply_step(step: Array) -> void:
 				var was = _slot_node[s]   # untyped: a freed node can't be assigned to a Node
 				_slot_node[s] = null
 				_frame_views.erase(s)
+				_view_slots.erase(s)
+				_gd_view_slots.erase(s)
+				_non_cs_slot.erase(s)
+				if _cs_slots.erase(s) and _csharp_batch and _csharp_globals != null:
+					_csharp_globals.call(&"_PurrUnregisterSlot", s)
+					_cs_has_leaving = true
 				for sig in _system_signals:
 					_system_signals[sig].erase(s)
 				_slot_skeleton.erase(s)
@@ -753,10 +1120,7 @@ func _apply_step(step: Array) -> void:
 					_by_entity.erase(key)
 					_slot_key[s] = ""
 				_owner_of.erase(s)
-				_part_local.erase(s)
-				var src_at := _slot_source_at[s]
-				if src_at >= 0:
-					_nested_local.erase(src_at)
+				_forget_pose(s)
 				_slot_source_at[s] = -1
 				_slot_scene_id[s] = -1
 				_slot_part_node[s] = -1
@@ -774,7 +1138,10 @@ func _apply_step(step: Array) -> void:
 					if key != "":
 						_leaving_by_entity[key] = gone
 					if _slot_is_scene_node[s] != 0:
-						if was_strayed != 0:
+						# The active level also lives under the viewport. A snapshot rebinds it.
+						if was_home == get_tree().root and gone != _scene_root:
+							gone.queue_free()
+						elif was_strayed != 0:
 							var home: Node = was_home as Node if was_home != null and is_instance_valid(was_home) and was_home is Node else _scene_root
 							_reparent_node(gone, home)
 						if gone.has_method(&"_PurrSetEntity"):
@@ -793,7 +1160,8 @@ func _apply_step(step: Array) -> void:
 
 	var spawned = step[9]
 	# A scene's own entity, of a level simulated code changes to, comes first: its nodes are the ones the rest are found in
-	if spawned != null and _levels.size() > 1:
+	var previous_level := _level_key
+	if spawned != null and not _levels.is_empty():
 		var ls: PackedInt64Array = spawned
 		var j := 0
 		while j + 7 < ls.size():
@@ -802,7 +1170,6 @@ func _apply_step(step: Array) -> void:
 			j += 8
 		has_scene = true
 	if spawned != null and has_scene:
-		any_moved = true
 		var sc: PackedInt64Array = spawned
 		var i := 0
 		var n := sc.size()
@@ -816,6 +1183,9 @@ func _apply_step(step: Array) -> void:
 			var part_root_slot := int(sc[i + 6])
 			var owner_player := int(sc[i + 7])
 			i += 8
+			if s < 0:
+				continue
+			any_moved = true
 			_ensure_slot(s)
 			var key := "%d:%d" % [birth, lineage]
 			var node: Node = null
@@ -838,10 +1208,14 @@ func _apply_step(step: Array) -> void:
 					cls = at_d["class"]
 					if node != null and not node.has_meta(&"purr_scale"):
 						_keep_scale(node, at_d)
-			elif source_node >= 0 and _index.has(source_node):
-				src_at = _index[source_node]
-				var found = _nodes[src_at]
-				node = found if is_instance_valid(found) else null
+			elif source_node >= 0:
+				src_at = _index.get(source_node, -1)
+				if src_at < 0 or not is_instance_valid(_nodes[src_at]):
+					_restore_kept(source_node)
+					src_at = _index.get(source_node, -1)
+					if src_at < 0 or not is_instance_valid(_nodes[src_at]):
+						continue
+				node = _nodes[src_at]
 				cls = _classes[src_at]
 				is_scene_node = 1
 			elif scene_id >= 0 and scene_id < _scenes.size():
@@ -855,6 +1229,12 @@ func _apply_step(step: Array) -> void:
 					_scene_root.add_child(node)
 			if node == null:
 				continue
+			# Godot's Sync to Physics restores the previous pose until its next physics step.
+			# Only the match places these nodes, including the first frame of a spawn or scrub.
+			if node is AnimatableBody2D:
+				(node as AnimatableBody2D).sync_to_physics = false
+			elif node is AnimatableBody3D:
+				(node as AnimatableBody3D).sync_to_physics = false
 			_slot_node[s] = node
 			_slot_home_parent[s] = node.get_parent()
 			_slot_sim_parent[s] = -1
@@ -912,6 +1292,7 @@ func _apply_step(step: Array) -> void:
 						if cnode != null:
 							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
 			var need_sync := _bind_slot_components(s, comp_entries, birth, lineage, owner_player, me)
+			_register_views(s, node, birth, lineage)
 			if not _system_views.is_empty():
 				_bind_system_views(s, node, cls)
 			for c: String in _chain_of(node, cls):
@@ -920,6 +1301,14 @@ func _apply_step(step: Array) -> void:
 					need_sync = true
 			if need_sync:
 				_sync_view_want()
+		# A reused low slot still dispatches before higher ones, as in the original slot walk.
+		if not _gd_view_slots.is_empty() and _view_slots.size() > 1:
+			_view_slots.sort()
+
+	if spawned != null or gone_slots != null:
+		_sync_field_format()
+	if previous_level != _level_key:
+		_discard_spare_copies()
 
 	var parent_changes = step[22] if step.size() > 22 else null
 	if parent_changes != null:
@@ -940,14 +1329,15 @@ func _apply_step(step: Array) -> void:
 					var basis := Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
 					var sb = _slot_scale3[s]
 					if sb != null:
-						basis = basis * (sb as Basis)
+						if sb != Basis.IDENTITY:
+							basis = basis * (sb as Basis)
 					else:
-						basis = basis * Basis.from_scale(n3.global_transform.basis.get_scale())
+						basis = basis * Basis.from_scale(n3.get_global_transform().basis.get_scale())
 					var place3 := Transform3D(basis, Vector3(vals[j], vals[j + 1], vals[j + 2]))
 					if _slot_under[s] != 0:
-						_place_under(s, place3)
+						_place_under(s, place3, true)
 					else:
-						n3.global_transform = place3
+						n3.set_global_transform(place3)
 			j += 7
 
 	var b2_slots = step[12]
@@ -963,12 +1353,12 @@ func _apply_step(step: Array) -> void:
 				if raw != null and is_instance_valid(raw):
 					var n2 := raw as Node2D
 					var sc2 = _slot_scale2[s]
-					var scale: Vector2 = sc2 as Vector2 if sc2 != null else n2.global_scale
+					var scale: Vector2 = sc2 as Vector2 if sc2 != null else n2.get_global_scale()
 					var place2 := Transform2D(vals[j + 2], scale, 0.0, Vector2(vals[j], vals[j + 1]))
 					if _slot_under[s] != 0:
-						_place_under(s, place2)
+						_place_under(s, place2, true)
 					else:
-						n2.global_transform = place2
+						n2.set_global_transform(place2)
 			j += 3
 
 	var tr_slots = step[14]
@@ -987,23 +1377,14 @@ func _apply_step(step: Array) -> void:
 						* Basis.from_scale(Vector3(vals[j + 7], vals[j + 8], vals[j + 9])),
 						Vector3(vals[j], vals[j + 1], vals[j + 2]))
 					var sim_parent := _slot_sim_parent[s]
-					if _slot_strayed[s] == 0:
-						var pnode := _slot_part_node[s]
-						if pnode >= 0:
-							_part_local[s] = [pnode, s, local, _slot_part_parent[s]]
-						else:
-							var at := _slot_source_at[s]
-							var up := _parents[at] if at >= 0 and at < _parents.size() else -1
-							if up >= 0:
-								_nested_local[at] = [s, local, up]
-							elif sim_parent >= 0:
-								_apply_dynamic_transform_3d(raw as Node3D, sim_parent, local)
-							else:
-								(raw as Node3D).global_transform = local
+					var at := _slot_source_at[s]
+					var up := _parents[at] if at >= 0 and at < _parents.size() else -1
+					if _slot_strayed[s] == 0 and (_slot_part_node[s] >= 0 or up >= 0):
+						_place_under(s, local)
 					elif sim_parent >= 0:
 						_apply_dynamic_transform_3d(raw as Node3D, sim_parent, local)
 					else:
-						(raw as Node3D).global_transform = local
+						(raw as Node3D).set_global_transform(local)
 			elif s < _slot_node.size() and _slot_is_2d[s] != 0:
 				var raw = _slot_node[s]
 				if raw != null and is_instance_valid(raw):
@@ -1015,35 +1396,28 @@ func _apply_step(step: Array) -> void:
 					var scale := Vector2(sx if sx != 0.0 else 1.0, sy if sy != 0.0 else 1.0)
 					var local2 := Transform2D(ang, scale, 0.0, Vector2(vals[j], vals[j + 1]))
 					var sim_parent := _slot_sim_parent[s]
-					var pnode := _slot_part_node[s]
 					var at := _slot_source_at[s]
 					var up := _parents[at] if at >= 0 and at < _parents.size() else -1
-					if _slot_strayed[s] == 0 and pnode >= 0:
-						_part_local[s] = [pnode, s, local2, _slot_part_parent[s]]
-					elif _slot_strayed[s] == 0 and up >= 0:
-						_nested_local[at] = [s, local2, up]
+					if _slot_strayed[s] == 0 and (_slot_part_node[s] >= 0 or up >= 0):
+						_place_under(s, local2)
 					elif sim_parent >= 0:
 						_apply_dynamic_transform_2d(n2, sim_parent, local2)
 					else:
-						n2.global_transform = local2
+						n2.set_global_transform(local2)
 			j += 10
 
 	# Those under another, each after what it's under (the scene's order): moving that one moved its node
 	if any_moved:
-		if not _part_local.is_empty():
-			var placed := _part_local.values()
-			placed.sort_custom(func(a, b): return a[0] < b[0])
-			for item in placed:
-				_put_under(_slot_node[item[1]], item[3], item[2], item.size() > 4)
-		if not _nested_local.is_empty():
-			var order := _nested_local.keys()
-			order.sort()
-			for at_i in order:
-				var item: Array = _nested_local[at_i]
-				if item[2] < 0:
-					_put_under(_slot_node[item[0]], null, item[1], true)
-				elif item[2] < _nodes.size():
-					_put_under(_slot_node[item[0]], _nodes[item[2]], item[1])
+		if _part_order.size() != _part_local.size():
+			_part_order = _part_local.values()
+			_part_order.sort_custom(_pose_before)
+		for pose: _ChildPose in _part_order:
+			pose.apply()
+		if _nested_order.size() != _nested_local.size():
+			_nested_order = _nested_local.values()
+			_nested_order.sort_custom(_pose_before)
+		for pose: _ChildPose in _nested_order:
+			pose.apply()
 
 	var own_changes = step[16]
 	if own_changes != null:
@@ -1108,25 +1482,28 @@ func _apply_step(step: Array) -> void:
 
 	var field_changes = step[17]
 	if field_changes != null:
-		var fc: Array = field_changes
-		var i := 0
-		var n := fc.size()
-		while i < n:
-			var s: int = fc[i]
-			var comp_name: StringName = fc[i + 1]
-			var fname: StringName = fc[i + 2]
-			var val = fc[i + 3]
-			i += 4
-			if s >= 0 and s < _slot_node.size():
-				var comp_map = _slot_components[s]
-				if comp_map != null and (comp_map as Dictionary).has(comp_name):
-					var cnode = (comp_map as Dictionary)[comp_name]
-					if cnode != null and is_instance_valid(cnode):
-						_write_field(cnode as Node, fname, val)
-				else:
-					var raw = _slot_node[s]
-					if raw != null and is_instance_valid(raw):
-						_write_field(raw as Node, fname, val)
+		if _non_cs_slot.is_empty() and _csharp_batch and _csharp_globals != null and not _cs_slots.is_empty():
+			_csharp_globals.call(&"_PurrApplyFields", field_changes)
+		else:
+			var fc: Array = field_changes
+			var i := 0
+			var n := fc.size()
+			while i < n:
+				var s: int = fc[i]
+				var comp_name: StringName = fc[i + 1]
+				var fname: StringName = fc[i + 2]
+				var val = fc[i + 3]
+				i += 4
+				if s >= 0 and s < _slot_node.size():
+					var comp_map = _slot_components[s]
+					if comp_map != null and (comp_map as Dictionary).has(comp_name):
+						var cnode = (comp_map as Dictionary)[comp_name]
+						if cnode != null and is_instance_valid(cnode):
+							_write_field(cnode as Node, fname, val)
+					else:
+						var raw = _slot_node[s]
+						if raw != null and is_instance_valid(raw):
+							_write_field(raw as Node, fname, val)
 
 	var singleton_changes = step[20] if step.size() > 20 else null
 	if singleton_changes != null:
@@ -1171,20 +1548,26 @@ func _apply_step(step: Array) -> void:
 	if step.size() > 21 and step[21] != null:
 		_apply_animator_poses(step[21])
 
-	var first_view := true
-	for s in _slot_node.size():
-		var raw = _slot_node[s]
-		if raw != null and is_instance_valid(raw) and raw.has_method(&"_PurrDispatchViews"):
-			raw.call(&"_PurrDispatchViews", first_view)
-			first_view = false
-		# A C# SimulatedComponent child's own [View] methods, its node's or a plain node's whose entity it is on
-		# (PurrGodotBridge.DispatchNodeViews: the static ones run once for the entity)
-		var comps = _slot_comp_nodes[s]
-		if comps != null and raw != null and is_instance_valid(raw):
-			for comp in comps:
-				if comp != null and is_instance_valid(comp) and comp.has_method(&"_PurrDispatchViews"):
-					comp.call(&"_PurrDispatchViews", first_view)
+	if _view_slots.is_empty():
+		return
+	if _gd_view_slots.is_empty():
+		_csharp_globals.call(&"_PurrDispatchAllViews")
+	else:
+		var first_view := true
+		for s: int in _view_slots:
+			var raw = _slot_node[s]
+			if raw != null and is_instance_valid(raw):
+				if raw.has_method(&"_PurrDispatchViews"):
+					raw.call(&"_PurrDispatchViews", first_view)
 					first_view = false
+				# A C# SimulatedComponent child's own [View] methods, its node's or a plain node's whose entity it is on
+				# (PurrGodotBridge.DispatchNodeViews: the static ones run once for the entity)
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp) and comp.has_method(&"_PurrDispatchViews"):
+							comp.call(&"_PurrDispatchViews", first_view)
+							first_view = false
 
 
 # A C# SimulatedComponent child's entity, owner and ownership, which are its node's
@@ -1249,17 +1632,11 @@ func _apply_parents(changes: PackedInt32Array) -> void:
 					_reparent_node(node, home)
 					_slot_strayed[s] = 0
 				continue
-			_part_local.erase(s)
-			var src_at := _slot_source_at[s]
-			if src_at >= 0:
-				_nested_local.erase(src_at)
+			_forget_pose(s)
 			_slot_strayed[s] = 1
 			_reparent_node(node, target)
 		else:
-			_part_local.erase(s)
-			var src_at := _slot_source_at[s]
-			if src_at >= 0:
-				_nested_local.erase(src_at)
+			_forget_pose(s)
 			var home_raw = _slot_home_parent[s]
 			var home: Node = home_raw as Node if home_raw != null and is_instance_valid(home_raw) and home_raw is Node else null
 			if baked_parent != null:
@@ -1279,48 +1656,74 @@ func _under_shown(node: Node) -> bool:
 	return false
 
 
-# A body under another node of the match: where it is in the world, set once that one's node has moved
-func _place_under(s: int, place: Variant) -> void:
-	if _slot_part_node[s] >= 0:
-		_part_local[s] = [_slot_part_node[s], s, place, null, true]
-	else:
-		_nested_local[_slot_source_at[s]] = [s, place, -1]
+static func _pose_before(a: _ChildPose, b: _ChildPose) -> bool:
+	return a.order < b.order
 
 
-# `local` under `parent`'s node, or in the world
-func _put_under(child: Variant, parent: Variant, local: Variant, in_world := false) -> void:
-	if child == null or not is_instance_valid(child) or not in_world and (parent == null or not is_instance_valid(parent)):
-		return
-	if child is Node3D and local is Transform3D:
-		if in_world:
-			(child as Node3D).global_transform = local
-		elif parent is Node3D:
-			(child as Node3D).global_transform = (parent as Node3D).global_transform * (local as Transform3D)
-	elif child is Node2D and local is Transform2D:
-		if in_world:
-			(child as Node2D).global_transform = local
-		elif parent is Node2D:
-			(child as Node2D).global_transform = (parent as Node2D).global_transform * (local as Transform2D)
+func _forget_pose(s: int) -> void:
+	if _part_local.erase(s):
+		_part_order.clear()
+	var at := _slot_source_at[s]
+	if at >= 0 and _nested_local.erase(at):
+		_nested_order.clear()
+
+
+# Remember the pose until unbound or reparented. A moving child keeps its position
+# in the ordered list. Physics bodies supply a world pose even when nested.
+func _place_under(s: int, place: Variant, in_world := false) -> void:
+	var part := _slot_part_node[s] >= 0
+	var poses := _part_local if part else _nested_local
+	var key := s if part else _slot_source_at[s]
+	var pose: _ChildPose = poses.get(key)
+	if pose == null:
+		var parent = null
+		if part:
+			parent = _slot_part_parent[s]
+		elif key >= 0 and key < _parents.size():
+			var up := _parents[key]
+			if up >= 0 and up < _nodes.size():
+				parent = _nodes[up]
+		pose = _ChildPose.new(_slot_part_node[s] if part else key, _slot_node[s], parent)
+		poses[key] = pose
+	pose.in_world = in_world
+	pose.local = place
 
 
 func _apply_dynamic_transform_3d(node: Node3D, parent_slot: int, local: Transform3D) -> void:
 	var p_raw = _slot_node[parent_slot] if parent_slot >= 0 and parent_slot < _slot_node.size() else null
 	if p_raw != null and is_instance_valid(p_raw) and node.get_parent() == p_raw:
-		node.transform = local
+		node.set_transform(local)
 	elif p_raw != null and is_instance_valid(p_raw) and p_raw is Node3D:
-		node.global_transform = (p_raw as Node3D).global_transform * local
+		node.set_global_transform((p_raw as Node3D).get_global_transform() * local)
 	else:
-		node.global_transform = local
+		node.set_global_transform(local)
 
 
 func _apply_dynamic_transform_2d(node: Node2D, parent_slot: int, local: Transform2D) -> void:
 	var p_raw = _slot_node[parent_slot] if parent_slot >= 0 and parent_slot < _slot_node.size() else null
 	if p_raw != null and is_instance_valid(p_raw) and node.get_parent() == p_raw:
-		node.transform = local
+		node.set_transform(local)
 	elif p_raw != null and is_instance_valid(p_raw) and p_raw is Node2D:
-		node.global_transform = (p_raw as Node2D).global_transform * local
+		node.set_global_transform((p_raw as Node2D).get_global_transform() * local)
 	else:
-		node.global_transform = local
+		node.set_global_transform(local)
+
+
+# A join or checkpoint can give a child an earlier slot than its parent. Move only the top
+# surviving nodes, so their whole branches travel with them even through ordinary Godot nodes.
+func _move_survivors(old: Node, root: Node) -> void:
+	var survivors := {}
+	for s in _slot_node.size():
+		var raw = _slot_node[s]
+		if is_instance_valid(raw) and raw is Node and old.is_ancestor_of(raw):
+			survivors[raw] = s
+	for node: Node in survivors:
+		var up := node.get_parent()
+		while up != old and up != null and not survivors.has(up):
+			up = up.get_parent()
+		if up == old:
+			_reparent_node(node, root)
+			_slot_home_parent[survivors[node]] = root
 
 
 # The match has a scene it didn't (get_tree().change_scene_to_file of simulated code, a reload, or a rollback past
@@ -1342,11 +1745,7 @@ func _show_level(level: int, key: String) -> void:
 	var tree := get_tree()
 	var old := _scene_root
 	if old != null and is_instance_valid(old):
-		for s in _slot_node.size():
-			var raw = _slot_node[s]
-			if raw != null and is_instance_valid(raw) and raw is Node and old.is_ancestor_of(raw):
-				_reparent_node(raw, tree.root)
-				_slot_home_parent[s] = tree.root
+		_move_survivors(old, tree.root)
 	var fresh := packed.instantiate()
 	tree.root.add_child(fresh)
 	tree.current_scene = fresh
@@ -1354,8 +1753,31 @@ func _show_level(level: int, key: String) -> void:
 		old.queue_free()
 	_level = level
 	_nested_local.clear()
-	_find_nodes(game_folder())
+	_nested_order.clear()
+	_find_nodes(game_folder(), true)
 	_sync_view_want()
+
+
+# EarlySpawned can destroy a level's spare before it ever gets a view slot.
+# Only discard unbound top-level copies. Another live instance of the same class stays.
+func _discard_spare_copies() -> void:
+	var bound := {}
+	var kept := {}
+	for s in _slot_node.size():
+		var at := _slot_source_at[s]
+		if at >= 0:
+			bound[at] = true
+			if _slot_home_parent[s] == get_tree().root and _slot_node[s] != _scene_root:
+				kept[_classes[at]] = true
+	if kept.is_empty():
+		return
+	for entry in _levels[_level].nodes:
+		var at: int = _index[int(entry.id)]
+		if bound.has(at) or not kept.has(_classes[at]):
+			continue
+		var node: Node = _nodes[at]
+		if node != null and node.get_parent() == _scene_root:
+			node.queue_free()
 
 
 # This machine's code changed Godot's scene (get_tree().change_scene_to_file outside simulated code): a scene of the
@@ -1509,6 +1931,8 @@ const SIGNALS := "Godot.Signals."
 const VIEWS := "Godot.Views."
 const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box3D.JointBroke": "joint_broke",
 	"Box2D.Touched": "body_entered", "Box2D.Parted": "body_exited"}
+const CSHARP_CONTACTS := {"Box2D.Touched": "Touched2D", "Box2D.Parted": "Parted2D",
+	"Box3D.Touched": "Touched", "Box3D.Parted": "Parted"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 
@@ -1566,6 +1990,9 @@ func _raise_step(events: Array) -> void:
 				_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
 		if birth == 0 and lineage == 0:
+			# A destroyed body's side of Parted has no target. Contacts only go to their bodies.
+			if CSHARP_CONTACTS.has(ename):
+				continue
 			if ename.begins_with("Changed<") and ename.ends_with(">"):
 				var inner_g := ename.substr(8, ename.length() - 9)
 				var gdot := inner_g.rfind(".")
@@ -1595,14 +2022,23 @@ func _raise_step(events: Array) -> void:
 		if heard == null or not is_instance_valid(heard):
 			continue
 		var node: Node = heard
-		if node.has_method(&"_PurrDispatchEvent"):
-			node.call(&"_PurrDispatchEvent", ename, fields, predicted, verified)
-		# ...and on its C# SimulatedComponent children, whose entity it is
 		var comps = _slot_comp_nodes[target_slot] if target_slot < _slot_comp_nodes.size() and _slot_comp_nodes[target_slot] != null else _leaving_comps.get(target_slot)
+		var body_signal: String = BODY_SIGNALS.get(ename, "")
+		var other := _node_of(fields.get("other", {})) if body_signal != "" else null
+		var dispatch := node.has_method(&"_PurrDispatchEvent")
+		var cs_name := ename
+		var cs_fields := fields
+		# Both packages call these Touched and Parted. Resolve Other once for C# and the Godot signal.
+		if body_signal != "" and (dispatch or comps != null) and CSHARP_CONTACTS.has(ename):
+			cs_name = CSHARP_CONTACTS[ename]
+			cs_fields = {"Other": other, "Trigger": fields.get("sensor", false)}
+		if dispatch:
+			node.call(&"_PurrDispatchEvent", cs_name, cs_fields, predicted, verified)
+		# ...and on its C# SimulatedComponent children, whose entity it is
 		if comps != null:
 			for comp in comps:
 				if comp != null and is_instance_valid(comp) and comp.has_method(&"_PurrDispatchEvent"):
-					comp.call(&"_PurrDispatchEvent", ename, fields, predicted, verified)
+					comp.call(&"_PurrDispatchEvent", cs_name, cs_fields, predicted, verified)
 		if ename.begins_with("Changed<") and ename.ends_with(">"):
 			var inner_c := ename.substr(8, ename.length() - 9)
 			var cdot := inner_c.rfind(".")
@@ -1620,9 +2056,8 @@ func _raise_step(events: Array) -> void:
 		elif ename.begins_with(SIGNALS):
 			sig = ename.substr(SIGNALS.length())
 			args = _signal_args_dict(fields)
-		elif BODY_SIGNALS.has(ename):
-			sig = BODY_SIGNALS[ename]
-			var other := _node_of(fields.get("other", {}))
+		elif body_signal != "":
+			sig = body_signal
 			if ename == "Box3D.JointBroke":
 				args = [other, _convert_val(fields.get("force", Vector3.ZERO)), _convert_val(fields.get("torque", Vector3.ZERO))]
 			else:
@@ -1673,6 +2108,10 @@ var _csharp_globals: Object
 var _csharp_globals_found := false
 
 
+func _is_cs_script(script: Script) -> bool:
+	return script != null and script.is_class(&"CSharpScript")
+
+
 func _csharp() -> Object:
 	if not _csharp_globals_found:
 		_csharp_globals_found = true
@@ -1680,6 +2119,7 @@ func _csharp() -> Object:
 			var script := load(CSHARP_GLOBALS) as Script
 			if script != null and script.can_instantiate():
 				_csharp_globals = script.new()
+				_csharp_batch = _csharp_globals != null and _csharp_globals.has_method(&"_PurrApplyFields")
 	return _csharp_globals
 
 
@@ -1768,14 +2208,18 @@ func _emit_heard(on: Object, sig: String, args: Array, predicted: bool, verified
 			copies.callv("emit_signal", [sig] + args)
 
 
-func _node_of(e) -> Node:
-	if typeof(e) != TYPE_DICTIONARY or not e.has("birth"):
-		return null
-	var key := "%d:%d" % [e.birth, e.lineage]
+func _node_of_ids(birth: int, lineage: int) -> Node:
+	var key := "%d:%d" % [birth, lineage]
 	var node = _by_entity.get(key)
 	if node == null:
 		node = _leaving_by_entity.get(key)
 	return node if node != null and is_instance_valid(node) else null
+
+
+func _node_of(e) -> Node:
+	if typeof(e) != TYPE_DICTIONARY or not e.has("birth"):
+		return null
+	return _node_of_ids(int(e.birth), int(e.lineage))
 
 
 var _chains := {}   # a script: the class names of it and its ancestors
@@ -1817,10 +2261,11 @@ func _object_props_of(script: Script) -> Dictionary:
 
 func _write_field(node: Node, fname: StringName, v) -> void:
 	if node.has_method(&"_PurrSetField"):
-		if typeof(v) == TYPE_DICTIONARY and v.size() == 2 and v.has("birth") and v.has("lineage"):
+		var vt := typeof(v)
+		if vt == TYPE_DICTIONARY and v.size() == 2 and v.has("birth") and v.has("lineage"):
 			node.call(&"_PurrSetEntityField", String(fname), int(v.birth), int(v.lineage), _node_of(v))
 		else:
-			node.call(&"_PurrSetField", String(fname), _convert_val(v))
+			node.call(&"_PurrSetField", String(fname), _convert_val(v) if vt == TYPE_DICTIONARY or vt == TYPE_ARRAY else v)
 		return
 	var objects := _object_props_of(node.get_script())
 	if objects.has(fname):
@@ -1863,6 +2308,71 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 		push_error(simulation.last_error())
 		return false
 	return true
+
+
+# The player's input a script of this machine sets (C#'s Session.SetInput, notes/csharp/set-input.md): its struct's name
+# and its fields. The last one set is every tick's, so it's kept for a game still starting, and for a build swapped in
+var _given_input := []   # [name, fields], or none set yet
+var _input_names := {}   # An input's script: [its name in the game, its fields']
+var _input_waits := false
+var _input_said := {}    # What was refused, each said once a build
+
+
+## Sets what this player's input is from now on: an object of the script that extends `SimulatedInput`. Call it in a
+## plain script's `_process`, as often as it changes. The last one set is every tick's, and a bool that was true for one
+## frame is in the next tick. Its fields are copied, so you can keep one object and set it again.
+##   Purr.set_input(aim)
+## False, said once, where it isn't the game's input.
+func set_input(input: SimulatedInput) -> bool:
+	var script := (input.get_script() if input else null) as Script
+	if script == null or script.resource_path.ends_with("/simulated_input.gd"):
+		return _refuse_input("Purr: Purr.set_input needs an object of your own input: a script with `class_name Aim` and `extends SimulatedInput`, then `Purr.set_input(aim)`.")
+	if not _input_names.has(script):
+		var named := PackedStringArray()
+		for p in script.get_script_property_list():
+			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE and not p.name.begins_with("_"):
+				named.append(p.name)
+		var said := script.get_global_name()
+		_input_names[script] = [said if said != "" else script.resource_path.get_file().get_basename().to_pascal_case(), named]
+	var fields := {}
+	for name in _input_names[script][1]:
+		var v = input.get(name)
+		if typeof(v) == TYPE_OBJECT:
+			if v == null:
+				v = {"birth": 0, "lineage": 0}
+			elif v is Node and is_instance_valid(v) and "entity" in v and not v.entity.is_empty():
+				v = v.entity
+			else:
+				return _refuse_input("Purr: can't set %s.%s: it holds a node that isn't in the match. Give it a simulated node, or null for none." % [_input_names[script][0], name])
+		elif v == null:
+			v = {"birth": 0, "lineage": 0}
+		fields[name] = v
+	return input_raw(_input_names[script][0], fields)
+
+
+func _refuse_input(why: String) -> bool:
+	if not _input_said.has(why):
+		_input_said[why] = true
+		push_error(why)
+	return false
+
+
+## Sets this player's input by its struct's name and its fields (used by C#'s Session.SetInput). False, said once, for
+## one that isn't the game's input
+func input_raw(input_name: String, fields: Dictionary) -> bool:
+	_given_input = [input_name, fields]
+	return _give_input()
+
+
+func _give_input() -> bool:
+	_input_waits = simulation == null or not simulation.is_running()
+	if _input_waits:
+		return true
+	var became: int = simulation.set_input(_given_input[0], _given_input[1])
+	_input_waits = became == 1
+	if became != 2:
+		return true
+	return _refuse_input(simulation.last_error())
 
 
 ## Sends a simulated command to a node, with `values` as its parameters in order. Prefer `Simulated.send_command`.
@@ -1922,6 +2432,7 @@ func _encode_cmd_val(v, cls: String, method: StringName):
 
 
 func _reset_clock() -> void:
+	_guest_frame_us = -1
 	clock = {"scaled": false, "time_scale": 1.0, "delta_time": 0.0, "time": 0.0, "fixed_time": 0.0, "level_at": 0.0}
 
 
@@ -1947,82 +2458,116 @@ static func other_copies() -> String:
 # GDScript's `Simulated.worker` and `Simulated.start_worker` (runtime/simulated_task.gd) and C#'s `[Worker]` methods
 # start one here (notes/godot/workers.md).
 
-var _work_done := {}       # a work's number: what to call when it stops being pending (work_start)
-var _worker_places := {}   # a worker's name: its number in the running game, until another build of it is loaded
+const WorkerQueue = _WorkerQueue
+class _WorkerQueue extends RefCounted:
+	var simulation: Object
+	var independent := false
+
+	func _pump() -> void:
+		simulation.workers_frame()
+		_finish_work()
+		if _work_done.is_empty():
+			Engine.get_main_loop().process_frame.disconnect(_pump)
+
+	var _work_done := {}       # a work's number: what to call when it stops being pending (work_start)
+	var _worker_places := {}   # a worker's name: its number in the running game, until another build of it is loaded
 
 
-## Whether the running game has the worker `worker` (the name its code has in the game: `<Class>_<function>`).
+	## Whether the running game has the worker `worker` (the name its code has in the game: `<Class>_<function>`).
+	func has_worker(worker: String) -> bool:
+		return _worker_place(worker) >= 0
+
+
+	func _worker_place(worker: String) -> int:
+		if simulation == null or not simulation.is_running():
+			return -1
+		var place: int = _worker_places.get(worker, -1)
+		if place < 0:
+			place = simulation.worker(worker)
+			if place >= 0:
+				_worker_places[worker] = place
+		return place
+
+
+	## Starts the worker `worker` at `priority` (0 normal, 1 urgent, 2 background) with `values`, one for each of its
+	## parameters in their order: the work's number, or 0 where the game has no such worker, or didn't take the values
+	## (an error says which and why). `done.call(state, value)` is called once, in the frame the work stops being pending, after
+	## that frame's ticks and before its views and handlers: 2 with what the worker returned, 3 for values the game's build
+	## refused, 4 for work the game dropped (it stopped, or another build of it was loaded). The work is ended by then.
+	func work_start(worker: String, priority: int, values: Array, done: Callable) -> int:
+		var place := _worker_place(worker)
+		if place < 0:
+			return 0
+		var work: int = simulation.work(place, priority, values)
+		if work != 0:
+			_work_done[work] = done
+			if independent and not Engine.get_main_loop().process_frame.is_connected(_pump):
+				Engine.get_main_loop().process_frame.connect(_pump)
+		else:
+			push_error(simulation.last_error())
+		return work
+
+
+	## Abandons `work`: its `done` is never called, and its worker's result is thrown away.
+	func work_end(work: int) -> void:
+		if _work_done.erase(work) and simulation != null:
+			simulation.work_end(work)
+
+
+	## Another priority (0 normal, 1 urgent, 2 background) for `work` while it waits for a thread.
+	func work_priority(work: int, priority: int) -> void:
+		if _work_done.has(work) and simulation != null:
+			simulation.work_priority(work, priority)
+
+
+	# Each work that stopped being pending since the last frame, said to what waits for it. Only called while something
+	# does: a frame with no work asks the game nothing.
+	func _finish_work() -> void:
+		while simulation != null and not _work_done.is_empty():
+			var work: int = simulation.work_next()
+			if work == 0:
+				return
+			var result: Array = simulation.work_result(work)
+			simulation.work_end(work)
+			var done = _work_done.get(work)
+			if done == null:
+				continue
+			_work_done.erase(work)
+			var state := int(result[0])
+			if (done as Callable).is_valid():   # what waited may be gone with its node
+				(done as Callable).call(state if state == 2 or state == 3 else 4, result[1] if state == 2 else null)
+
+
+	# The game stopped: what still waits hears that its work was dropped
+	func _drop_work() -> void:
+		_worker_places.clear()
+		var waiting := _work_done
+		_work_done = {}
+		for work in waiting:
+			var done: Callable = waiting[work]
+			if done.is_valid():
+				done.call(4, null)
+
+
+var _jobs := WorkerQueue.new()
+
+
 func has_worker(worker: String) -> bool:
-	return _worker_place(worker) >= 0
+	_jobs.simulation = simulation
+	return _jobs.has_worker(worker)
 
 
-func _worker_place(worker: String) -> int:
-	if simulation == null or not simulation.is_running():
-		return -1
-	var place: int = _worker_places.get(worker, -1)
-	if place < 0:
-		place = simulation.worker(worker)
-		if place >= 0:
-			_worker_places[worker] = place
-	return place
-
-
-## Starts the worker `worker` at `priority` (0 normal, 1 urgent, 2 background) with `values`, one for each of its
-## parameters in their order: the work's number, or 0 where the game has no such worker, or didn't take the values
-## (an error says which and why). `done.call(state, value)` is called once, in the frame the work stops being pending, after
-## that frame's ticks and before its views and handlers: 2 with what the worker returned, 3 for values the game's build
-## refused, 4 for work the game dropped (it stopped, or another build of it was loaded). The work is ended by then.
 func work_start(worker: String, priority: int, values: Array, done: Callable) -> int:
-	var place := _worker_place(worker)
-	if place < 0:
-		return 0
-	var work: int = simulation.work(place, priority, values)
-	if work != 0:
-		_work_done[work] = done
-	else:
-		push_error(simulation.last_error())
-	return work
+	_jobs.simulation = simulation
+	return _jobs.work_start(worker, priority, values, done)
 
 
-## Abandons `work`: its `done` is never called, and its worker's result is thrown away.
 func work_end(work: int) -> void:
-	if _work_done.erase(work) and simulation != null:
-		simulation.work_end(work)
+	_jobs.work_end(work)
 
 
-## Another priority (0 normal, 1 urgent, 2 background) for `work` while it waits for a thread.
 func work_priority(work: int, priority: int) -> void:
-	if _work_done.has(work) and simulation != null:
-		simulation.work_priority(work, priority)
-
-
-# Each work that stopped being pending since the last frame, said to what waits for it. Only called while something
-# does: a frame with no work asks the game nothing.
-func _finish_work() -> void:
-	while simulation != null and not _work_done.is_empty():
-		var work: int = simulation.work_next()
-		if work == 0:
-			return
-		var result: Array = simulation.work_result(work)
-		simulation.work_end(work)
-		var done = _work_done.get(work)
-		if done == null:
-			continue
-		_work_done.erase(work)
-		var state := int(result[0])
-		if (done as Callable).is_valid():   # what waited may be gone with its node
-			(done as Callable).call(state if state == 2 or state == 3 else 4, result[1] if state == 2 else null)
-
-
-# The game stopped: what still waits hears that its work was dropped
-func _drop_work() -> void:
-	_worker_places.clear()
-	var waiting := _work_done
-	_work_done = {}
-	for work in waiting:
-		var done: Callable = waiting[work]
-		if done.is_valid():
-			done.call(4, null)
+	_jobs.work_priority(work, priority)
 
 
 func _fail(why: String) -> void:
@@ -2060,6 +2605,7 @@ func _process(delta: float) -> void:
 	var viewport := get_viewport()
 	var size := viewport.get_visible_rect().size
 	var mouse := viewport.get_mouse_position()
+	_sample_camera(viewport, size)
 	if _console and _console.opened:
 		simulation.input_mouse(0, 0, 0, false)
 		simulation.input_gamepad(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
@@ -2068,9 +2614,15 @@ func _process(delta: float) -> void:
 		if _screen_script != null:
 			_sample_screen(viewport, mouse)
 		_send_gamepad()
+	if _input_waits:
+		_give_input()
 	if _network:
 		_network.before_frame(simulation)
-	simulation.frame(delta, size.x, size.y)
+	# A stall before this poll can be missing from Godot's delta or show up
+	# capped in the next one. Date guest inputs at the actual network poll.
+	var poll_us := Time.get_ticks_usec() if _guest_frame_us >= 0 else -1
+	var seconds := (poll_us - _guest_frame_us) * 0.000001 if poll_us >= 0 else delta
+	simulation.frame(seconds, size.x, size.y)
 	if _network:
 		_network.after_frame(simulation)
 	_authentication.frame()
@@ -2079,12 +2631,16 @@ func _process(delta: float) -> void:
 	if step.is_empty() or not bool(step[0]):
 		_fail(simulation.last_error())
 		simulation.close()
-		_drop_work()
+		_jobs._drop_work()
 		return
+	if step[24]:
+		_guest_frame_us = poll_us if poll_us >= 0 else Time.get_ticks_usec()
+	else:
+		_guest_frame_us = -1
 	if step[19] != null:
 		_drain_log_records(step[19])
-	if not _work_done.is_empty():
-		_finish_work()
+	if not _jobs._work_done.is_empty():
+		_jobs._finish_work()
 	if packet == null:
 		packet = PurrPacket.new()
 	packet._set_header(simulation, schema, int(step[2]), int(step[3]), float(step[4]), bool(step[5]))
@@ -2105,15 +2661,18 @@ func _process(delta: float) -> void:
 
 
 # Each match gone from since the last frame (one left for another it started or joined isn't counted). One that
-# ended in a frame where another began (a leave, then a start) is heard as left
+# ended in a frame where another began (a leave, then a start) is heard as left.
+# A refused open reports DENIED while the same solo match keeps running.
 func _hear_disconnects(count: int) -> void:
 	for left in count - _disconnects - 1:
 		disconnected.emit(Session.Reason.LEFT, "")
 	_disconnects = count
 	if count > 0:
 		var now := status
-		var out: bool = int(now.get("state", 0)) == 0
-		disconnected.emit(int(now.get("reason", 0)) if out else int(Session.Reason.LEFT), str(now.get("message", "")) if out else "")
+		if now.state == 0 or (now.server and not now.open and now.reason == Session.Reason.DENIED):
+			disconnected.emit(now.reason, now.message)
+		else:
+			disconnected.emit(Session.Reason.LEFT, "")
 
 
 # The gamepad the match has: the first device Godot's joypad events came from, its axes raw (an action's deadzone is
@@ -2232,6 +2791,10 @@ func _notification(what: int) -> void:
 		if simulation != null:
 			simulation.background(what == NOTIFICATION_APPLICATION_PAUSED)
 	elif what == NOTIFICATION_PREDELETE:
+		if _csharp_globals != null:
+			if _csharp_batch:
+				_csharp_globals.call(&"_PurrClearSlots")
+			_csharp_globals.call(&"_PurrDrainFinalizers")
 		_restore_authored_nodes()
 		if EngineDebugger.has_profiler(PurrProfile.NAME):
 			EngineDebugger.unregister_profiler(PurrProfile.NAME)
@@ -2240,7 +2803,7 @@ func _notification(what: int) -> void:
 		_finder.stop()
 		if _network:
 			_network.close()
-		_work_done.clear()   # the game is going with the runner: nothing that waits for a worker is run again
+		_jobs._work_done.clear()   # the game is going with the runner: nothing that waits for a worker is run again
 		if simulation != null:
 			simulation.close()
 			simulation.free()
@@ -2271,6 +2834,8 @@ func request(kind: Request, text := "", number := 0) -> bool:
 		_joined_room = text
 	elif kind == Request.START or kind == Request.CONNECT or kind == Request.LEAVE or kind == Request.END:
 		_joined_room = ""
+	if kind == Request.LEAVE or kind == Request.START:
+		_status_dirty = true # Session.leave can follow a read of the guest's status in this frame.
 	return true
 
 
@@ -2280,7 +2845,7 @@ func set_desync_check(on: bool) -> void:
 		simulation.desync_check(on)
 
 
-## Saves the match in memory and returns its bytes, or nothing if it can't.
+## Saves the host's world in memory, including solo play. Returns an empty array on a guest or on failure.
 func save_checkpoint() -> PackedByteArray:
 	return simulation.save_checkpoint() if simulation != null else PackedByteArray()
 
@@ -2376,12 +2941,14 @@ func _drain_log_records(records: Array) -> void:
 			_: pass   # a reload, or a match started over by one: nothing to fix, so nothing said
 		if kind == Log.RELOADED or kind == Log.STARTED_OVER:
 			_reset_clock()
-			_worker_places.clear()   # another build numbers its workers anew
+			_jobs._worker_places.clear()   # another build numbers its workers anew
 			Simulated._forget_workers()
 			# A newer build swapped in while the game runs (a save in the editor builds it): its types may be laid out anew
 			var again := PurrSchema.parse(simulation.schema())
 			if again != null:
 				schema = again
+			_input_said.clear()
+			_input_waits = not _given_input.is_empty()
 			# ...and its list of the main scene's nodes, which a save of the scene changes (Godot_Refill spawns the nodes
 			# added, and destroys those removed)
 			if _scene_root != null:

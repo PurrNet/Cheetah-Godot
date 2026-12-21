@@ -25,6 +25,7 @@ namespace PurrNet.Cheetah
         public void _PurrSetEntity(long birth, long lineage, bool alive, long ownerId, bool isOwner)
         {
             Entity = new Entity(unchecked((ulong)birth), unchecked((ulong)lineage));
+            if (Alive != alive) PurrGodotBridge.Listen(this, alive);
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;

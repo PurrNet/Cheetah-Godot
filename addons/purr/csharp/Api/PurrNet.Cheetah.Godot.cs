@@ -67,6 +67,7 @@ namespace PurrNet.Cheetah
     [AttributeUsage(AttributeTargets.Struct)] public sealed class SparseAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class PositionAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class AbsoluteAttribute : Attribute { }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class DontPredictAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class SnapAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class RotationAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class UnorderedAttribute : Attribute { }
@@ -91,12 +92,16 @@ namespace PurrNet.Cheetah
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
     public sealed class AfterAttribute<T> : Attribute where T : class { }
 
+    /// <summary>Only entities that have <typeparamref name="T"/>, like <c>[With&lt;Owner&gt;]</c> for those a player owns.</summary>
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
     public sealed class WithAttribute<T> : Attribute { public bool Local; }
 
+    /// <summary>Only entities that don't have <typeparamref name="T"/>.</summary>
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
     public sealed class WithoutAttribute<T> : Attribute { public bool Local; }
 
+    // The typeof form still compiles, but completion offers only [With<T>] and [Without<T>]
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
     public sealed class WithAttribute : Attribute
     {
@@ -104,6 +109,7 @@ namespace PurrNet.Cheetah
         public bool Local;
     }
 
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
     public sealed class WithoutAttribute : Attribute
     {
@@ -413,6 +419,14 @@ namespace PurrNet.Cheetah
             remove => PurrGodotBridge.HearDisconnects(value, false);
         }
 
+        /// <summary>
+        /// Sets this player's input: the struct your simulated code reads as <c>in Aim aim</c>. The last value set is what
+        /// every tick sends, so set it each frame, in <c>_Process</c>. A bool that was true in any frame since the last tick
+        /// is true in the next one, so a short press is never lost. Set before the match runs, it is kept and used once it
+        /// starts. Returns false, with the reason in the Output panel, if <typeparamref name="T"/> isn't this game's input.
+        /// </summary>
+        public static bool SetInput<T>(T input) where T : struct, IInput => PurrGodotBridge.SetInput(input);
+
         public static void SetDesyncCheck(bool on) => PurrGodotBridge.SetDesyncCheck(on);
         public static byte[] SaveCheckpoint() => PurrGodotBridge.SaveCheckpoint();
         public static bool LoadCheckpoint(byte[] bytes) => PurrGodotBridge.LoadCheckpoint(bytes);
@@ -636,15 +650,60 @@ namespace PurrNet.Cheetah
     public readonly struct Found<T> : IEnumerable<T>
     {
         readonly List<T> items;
-        internal Found(List<T> items) => this.items = items;
-        public int Count => items?.Count ?? 0;
-        public T this[int i] => items[i];
+        readonly byte[] bytes;
+        internal Found(List<T> items) { this.items = items; bytes = null; }
+        internal Found(byte[] bytes) { items = null; this.bytes = bytes; }
+        ReadOnlySpan<T> Rows => bytes == null ? default : PurrGodotBridge.Component<T>.Cast(bytes);
+        public int Count => items?.Count ?? Rows.Length;
+        public T this[int i] => items != null ? items[i] : Rows[i];
         public Found<T> Indexed() => this;
         public IEnumerable<T> Parallel() => this;
-        public List<T>.Enumerator GetEnumerator() => (items ?? Empty).GetEnumerator();
+        public delegate void ReadAction(ReadOnlySpan<T> rows);
+        public void Read(ReadAction visit)
+        {
+            if (visit == null) throw new ArgumentNullException(nameof(visit));
+            if (items == null) visit(Rows);
+            else visit(items.ToArray());
+        }
+        public int CopyTo(Span<T> destination)
+        {
+            int n = Count;
+            CheckLength(destination.Length, n);
+            if (items == null) Rows.CopyTo(destination);
+            else for (int i = 0; i < n; i++) destination[i] = items[i];
+            return n;
+        }
+        public int CopyTo<U>(U[] destination, Func<T, U> select) => CopyTo(destination.AsSpan(), select);
+        public int CopyTo<U>(Span<U> destination, Func<T, U> select)
+        {
+            if (select == null) throw new ArgumentNullException(nameof(select));
+            var rows = Rows;
+            int n = items?.Count ?? rows.Length;
+            CheckLength(destination.Length, n);
+            if (items == null)
+                for (int i = 0; i < n; i++) destination[i] = select(rows[i]);
+            else
+                for (int i = 0; i < n; i++) destination[i] = select(items[i]);
+            return n;
+        }
+        static void CheckLength(int length, int n)
+        {
+            if (length < n) throw new ArgumentException($"FindAll<{typeof(T).Name}>().CopyTo needs room for {n} rows. Pass a larger destination.", "destination");
+        }
+        public Enumerator GetEnumerator() => new Enumerator(this);
         IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-        static readonly List<T> Empty = new List<T>(0);
+        public struct Enumerator : IEnumerator<T>
+        {
+            readonly Found<T> found;
+            int index;
+            internal Enumerator(Found<T> found) { this.found = found; index = -1; }
+            public bool MoveNext() => ++index < found.Count;
+            public T Current => found[index];
+            object IEnumerator.Current => Current;
+            public void Reset() => index = -1;
+            public void Dispose() { }
+        }
     }
 
     public static class Commands

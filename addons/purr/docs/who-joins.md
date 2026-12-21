@@ -43,7 +43,38 @@ accepts them.
 - **Don't trust the proof** until you've checked it. Anyone can send anything.
 - **Each half may take its time**, up to 30 seconds. The proof is up to 4,096 bytes, and travels encrypted.
 - If the check throws, the player is refused and the error is in the host's log.
-- The player who hosts isn't asked, as it's their own match.
+- When you open a room with an authenticator, your own player makes a proof and your game checks it locally
+  before anyone can join. If refused, you hear a denied disconnect with the reason. Your solo match keeps
+  running and you can try again. Without an authenticator, opening skips this step.
+
+## Recovering a player after host migration
+
+Opening binds the original host's verified account to their existing player. After migration, the new host
+checks every returning player's proof again, including the original host's. The same verified account gets
+the same player ID, even on a fresh machine, while the last handover still holds that slot.
+
+For example, Ana opens a room as player 1 and Ben joins as player 2. Ana loses her connection.
+Ben takes over as player 2. Ana rejoins the same room and presents fresh proof for the same account.
+She gets player 1 back if the slot is still hers. Ben remains the host.
+
+Check the game's state separately from the player number. If your leave handler destroyed Ana's
+character and cleared her basket, getting player 1 back won't restore either. In a migration test,
+give Ana a distinctive item before the disconnect. Check both her ID and the item when she returns.
+
+## When a player number is reused
+
+Cheetah gives a new arrival an unused slot first. Once all slots have been used, it can give away
+the eligible slot whose player has been away longest. There is no minimum hold time. In a three-player
+room, if player 3 leaves and a fourth account joins, that account can become player 3 immediately.
+The old cookie no longer identifies that slot.
+
+- On leave, release the player's reservations and remove private inventory and permissions attached to
+  the player number. On join, create a fresh player record. Keep shared progress, like the ferry's
+  cargo and route, on the match.
+- For progress that belongs to a person across connections, use trusted storage keyed by a verified
+  account. The join event gives the simulation a player number. That number alone cannot tell it
+  whether the same account returned. Neither a shared password nor a token stored in public match
+  state proves ownership.
 
 ## When the same account joins twice
 
@@ -51,7 +82,8 @@ In a match hosted by Cheetah, the host checks the proof **before checking for a 
 can pass your check and still hear `Full`. Build the roster from player join and leave events, keyed by player ID.
 The order in which proofs pass doesn't tell you which player ID each account will get.
 
-If you accept the same account on a second connection while the first is playing, the second takes over the same
+The current host keeps their player. A remote attempt to take that slot is denied.
+For a guest, if you accept the same account on a second connection while the first is playing, the second takes over the same
 player, even in a full match. The match sees no leave or join event for that switch. The host sends the old
 connection a kick with the message “Your account joined this match from another connection.” If that packet
 doesn't arrive, the old connection can still time out.
@@ -113,7 +145,7 @@ A server built for Linux has Linux' own program beside it, whatever system you b
 once. On the Linux machine, `chmod +x my-server` is still all you do.
 
 Environment variables you give the server reach your check. A server built without an authenticator says so and stops,
-unless you start it with `--anonymous` to let anyone in.
+unless you start the executable with `--anonymous` to let anyone in.
 
 The program is a copy of the Godot that builds (about 170 MB), running your script with no window, with the project's
 autoloads. It gets the scripts your authenticator names by class or by a literal path. A file it only finds by a path
@@ -154,6 +186,10 @@ menu that writes `message` in a label keeps it. Leaving, a kick, a refused join 
 reasons, and a join that fails is heard once, as its failure.
 
 ## Good to know
+
+- **A guest disappears without leaving.** In a standalone match the host drops a connected guest after
+  five seconds without hearing from it. Leave explicitly for a prompt disconnect. A test that kills a guest
+  process should wait for the game's leave handler and allow extra time for the host to process the timeout.
 
 - **One account in one run of the game.** A game that was in a match as one account, and tries that same match as
   another, is denied until the game starts again.

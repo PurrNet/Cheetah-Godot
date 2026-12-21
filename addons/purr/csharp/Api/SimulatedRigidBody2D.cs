@@ -17,7 +17,9 @@ namespace PurrNet.Cheetah
             base._EnterTree();
             if (!Engine.IsEditorHint())
             {
-                FreezeMode = FreezeModeEnum.Kinematic;
+                // Spawned bodies enter the tree after the runner freezes them. Keep its mode so
+                // Godot's next physics step cannot replace a pose already shown by the match.
+                FreezeMode = FreezeModeEnum.Static;
                 Freeze = true;
             }
         }
@@ -47,6 +49,7 @@ namespace PurrNet.Cheetah
         public void _PurrSetEntity(long birth, long lineage, bool alive, long ownerId, bool isOwner)
         {
             Entity = new Entity(unchecked((ulong)birth), unchecked((ulong)lineage));
+            if (Alive != alive) PurrGodotBridge.Listen(this, alive);
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;

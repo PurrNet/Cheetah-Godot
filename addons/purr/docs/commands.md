@@ -50,10 +50,21 @@ func cheer(sender: int) -> void:
 	last_cheer = sender
 ```
 
+Keep the `taken` check even if you also check `owner_id`. When two claims run in one tick, both
+can read the previous owner. The first claim sets `taken` immediately, so the second one sees it
+and returns. For a repeatable swap, use a [revision](#two-players-changing-one-switch) instead.
+
 ## Sending a command from this machine's code
 
-Call the command from plain code as a method of the object. Leave out the sender. The call queues a request.
-Read the result when the match applies it. Even a successful send can reach a handler whose game rules refuse it.
+An unowned scene object can receive a command from any player when the command takes the sender.
+In the example above, the claim command checks that the racer is free before giving ownership to the sender.
+After that, only its owner can rename it.
+
+From plain GDScript, pass the method and an array of arguments to `Simulated.send_command`.
+For example, use `Simulated.send_command(racer.claim, [])`. Pass `racer.claim` without parentheses
+and leave the sender out of the array. The match supplies it when it runs the command.
+A successful send means the request was queued. Check the match state to see whether the racer
+was still free when the request arrived.
 
 ```gdscript
 extends CanvasLayer
@@ -73,9 +84,13 @@ func _on_cheer_pressed() -> void:
 	Simulated.send_command(racer.cheer, [])
 ```
 
-`Simulated.send_command(node.function, [values])` takes the command's values in an array, without the sender. It works
-from any plain script and from `_process`. Simulated code doesn't send commands: it calls a function of the match
-directly (calling a command there is refused, PGD0072).
+You can send from a plain script, including `_process`. In simulation, call a shared helper instead.
+Calling a command there is refused with PGD0072.
+
+For a planning phase, let ticks continue and skip combat in your tick handler while a simulated
+`planning` flag is set. Players can still issue orders and undo them. Setting
+[`Match.time_scale`](time-scale.md) to zero also lets commands through, but tick handlers still run
+with zero scaled delta. Use `Purr.pause()` for local time travel when inspecting recorded ticks.
 
 ## What a command can carry
 
@@ -83,7 +98,12 @@ Numbers, bools, `String`, vectors, a node of a simulated script (its entity), an
 (`Array[int]`, `PackedInt32Array`). An `Array[String]`, a `PackedStringArray`, and arrays or dictionaries inside each
 other are refused (PGD0055).
 
-Held input (moving, a trigger held down) isn't a command: it is [input](input.md), sent every tick.
+Use [input](input.md) for a held control such as throttle. The match samples it every tick.
+For a discrete action such as switching tracks, send one command when the player presses the button.
+
+Each player can queue up to 32 unsent commands per channel. A headless test can run hundreds of frames
+between ticks. Sending a command every frame can fill that queue before the match advances. Have the
+test send the request once and wait for its result in the match, with a timeout.
 
 ## Acting on a predicted turn
 
@@ -93,6 +113,10 @@ It can also run later if delivery takes time or an earlier ordered command is mi
 
 For a one-shot action, enable the button on a [verified event](events.md) announcing the turn. Still check the
 sender, turn and phase in the handler. Two players can act on the same confirmed state.
+
+The same timing matters after a scene change. A guest can already see a new object while the server
+is still in the previous scene. A command addressed to that object can arrive before it exists.
+Wait for confirmation of the new scene and its target before enabling the action.
 
 For example, give a shared machine each job's round, ticket and step. Send all three with a request. Reject a
 stale ticket or step, report a busy arm separately, and advance the step on success. A second request for the
@@ -106,6 +130,68 @@ alone can't distinguish a busy arm from a step another player already took.
 A command may also change who sees what: a hand of cards shown to everyone when its player folds, the table's cards
 for the players who sat down. [Hiding state from players](visibility.md#audiences-of-several-players) has a
 turn-based card table built of commands and audiences.
+
+## Two players changing one switch
+
+Either player can flip this switch. Send the revision shown when the player clicked. The match accepts
+the first request it processes for that revision and remembers who flipped the switch. Later requests
+for the same revision leave the switch where it is.
+
+```gdscript
+class_name RouteSwitch
+extends SimulatedIdentity
+
+var revision := 0
+var diverted := false
+var last_operator := 0
+var stale_requests := 0
+
+
+func _ready() -> void:
+	Simulated.command(flip).with_sender()
+
+
+func flip(sender: int, expected: int) -> void:
+	if expected != revision:
+		stale_requests += 1
+		return
+	diverted = not diverted
+	last_operator = sender
+	revision += 1
+```
+
+Put one unowned `RouteSwitch` on the board. Attach this plain script to a `Button` and assign the
+switch to `route`. Both operators use the same button on their own screen.
+
+```gdscript
+extends Button
+
+@export var route: RouteSwitch
+var displayed_revision := 0
+
+
+func _process(_delta: float) -> void:
+	displayed_revision = route.revision
+	text = "Flip %s | revision %d | last operator %d | stale requests %d" % [
+		"diverted" if route.diverted else "straight",
+		displayed_revision, route.last_operator, route.stale_requests]
+
+
+func _pressed() -> void:
+	if not Simulated.send_command(route.flip, [displayed_revision]):
+		push_error("Could not send the switch request")
+```
+
+`true` means the request was sent. The match decides whether to accept it. If both operators send
+revision 0 and player 2's request runs first, the board shows the diverted route, revision 1 and
+last operator 2. Once player 1's request runs, only `stale_requests` changes to 1. This counter is
+shared across the board. It counts refusals for either operator.
+
+For a two-player test, have both players send revision 0. Wait for revision 1 on both machines
+with a deadline. Check that both show the diverted route and the same operator. Send revision 0
+again, then send revision 1 from the same player. The ordered requests should leave both machines
+at revision 2 with the original route restored. Keep the revision increasing across round resets
+so a delayed click from a previous round can't match a new one.
 
 ## Refused
 

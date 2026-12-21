@@ -14,7 +14,8 @@ const _JS_BRIDGE := """
 	if (window.__purrGodot) return true;
 	var dec = new TextDecoder();
 	var enc = new TextEncoder();
-	function prog() {
+	function prog(standalone) {
+		if (standalone) return window.Purr && window.Purr.workerExports;
 		var p = window.Purr;
 		var x = p && p.exports ? p.exports() : null;
 		return x && x.purr_page_ready && x.purr_page_ready() ? x : null;
@@ -61,6 +62,22 @@ const _JS_BRIDGE := """
 	}
 	window.__purrGodot = {
 		started: false,
+		nativeCall: function (id, count, input) {
+			var x = window.Purr && window.Purr.nativeExports;
+			if (!x || !x.purr_native_call) return null;
+			var bytes = fromB64(input);
+			var base = x.purr_page_buffer(bytes.length);
+			if (!base) return null;
+			var mem = new Uint8Array(x.memory.buffer, base, bytes.length);
+			mem.set(bytes);
+			var view = new DataView(mem.buffer, base, bytes.length);
+			for (var i = 0; i < count; i++) {
+				var offset = view.getUint32(i * 24, true);
+				if (offset) view.setUint32(i * 24, base + offset, true);
+			}
+			if (x.purr_native_call(id, base, count) !== 1) return null;
+			return mem.slice(count * 24);
+		},
 		start: function (argsJson, projectKey) {
 			var p = window.Purr;
 			if (this.started) return 'Purr: close the running Web simulation before opening another.';
@@ -101,8 +118,8 @@ const _JS_BRIDGE := """
 			var ptr = x.purr_page_console(copyStr(x, line || ' '), mode);
 			return ptr ? cstr(memU8(), ptr, 16384) : '';
 		},
-		schema: function () {
-			var x = prog();
+		schema: function (standalone) {
+			var x = prog(standalone);
 			if (!x) return '';
 			var ptr = x.purr_page_schema();
 			var len = ptr ? x.purr_page_schema_size() : 0;
@@ -165,6 +182,14 @@ const _JS_BRIDGE := """
 			var ptr = bytes.length ? copyIn(x, bytes) : 0;
 			if (bytes.length && !ptr) return false;
 			return x.purr_page_command(typeId, bLo >>> 0, bHi >>> 0, lLo >>> 0, lHi >>> 0, ptr, bytes.length) !== 0;
+		},
+		localValue: function (typeId, b64) {
+			var x = prog();
+			if (!x || !x.purr_page_local_value) return false;
+			var bytes = fromB64(b64);
+			var ptr = copyIn(x, bytes);
+			if (!ptr && bytes.length > 0) return false;
+			return x.purr_page_local_value(typeId, 0, 0, 0, 0, ptr, bytes.length) !== 0;
 		},
 		viewWant: function (b64, typesCount) {
 			var x = prog();
@@ -274,8 +299,8 @@ const _JS_BRIDGE := """
 			var len = ptr ? x.purr_page_inspect_size() : 0;
 			return toB64(ptr, len);
 		},
-		work: function (worker, priority, b64) {
-			var x = prog();
+		work: function (standalone, worker, priority, b64) {
+			var x = prog(standalone);
 			if (!x || !x.purr_page_work) return '';
 			var bytes = fromB64(b64);
 			var at = bytes.length ? copyIn(x, bytes) : 0;
@@ -284,27 +309,27 @@ const _JS_BRIDGE := """
 			var high = x.purr_page_work_high() >>> 0;
 			return low || high ? low + ':' + high : '';
 		},
-		workNext: function () {
-			var x = prog();
+		workNext: function (standalone) {
+			var x = prog(standalone);
 			if (!x || !x.purr_page_work_next) return '';
 			var low = x.purr_page_work_next() >>> 0;
 			var high = x.purr_page_work_high() >>> 0;
 			return low || high ? low + ':' + high : '';
 		},
-		workResult: function (low, high) {
-			var x = prog();
+		workResult: function (standalone, low, high) {
+			var x = prog(standalone);
 			if (!x || !x.purr_page_work_result) return '0:';
 			var state = x.purr_page_work_result(low, high) >>> 0;
 			var ptr = state === 2 ? x.purr_page_work_result_bytes() : 0;
 			var len = ptr ? x.purr_page_work_result_size() : 0;
 			return state + ':' + toB64(ptr, len);
 		},
-		workEnd: function (low, high) {
-			var x = prog();
+		workEnd: function (standalone, low, high) {
+			var x = prog(standalone);
 			if (x && x.purr_page_work_end) x.purr_page_work_end(low, high);
 		},
-		workPriority: function (low, high, priority) {
-			var x = prog();
+		workPriority: function (standalone, low, high, priority) {
+			var x = prog(standalone);
 			if (x && x.purr_page_work_priority) x.purr_page_work_priority(low, high, priority);
 		}
 	};
@@ -326,14 +351,16 @@ var _want_dirty := false
 var _authenticates := false   # The program is asked to once it's there
 var _authenticates_dirty := false
 
-# Live entity slot table for GDScript view_step diffing on web
+# Shown entity slot table for GDScript view_step diffing on web (data-only entities hold no slot).
 var _slots := {}          # "birth:lineage" -> int slot
 var _free_slots: Array[int] = []
 var _next_slot := 0
-var _live_keys := {}      # "birth:lineage" -> true
+var _live_keys := {}      # "birth:lineage" -> true (only shown entities)
+var _slot_pres := {}      # slot -> [source_node, scene_id, part_node, part_root_key]
+var _seen_levels := {}    # "birth:lineage" -> source_node (<= -2)
 var _prev_owners := {}    # slot -> int player
 var _slot_parent := {}    # slot -> int parent_slot (-1 when none)
-var _prev_fields := {}    # "slot:comp:field" -> Variant
+var _prev_fields := {}    # slot -> { "comp:field": Variant }
 var _prev_singletons := {} # "type:field" -> Variant
 
 
@@ -351,6 +378,91 @@ func _ensure_bridge() -> bool:
 	JavaScriptBridge.eval(_JS_BRIDGE, true)
 	_bridge_ready = true
 	return true
+
+
+# WebAssembly has its own memory. Pass one flat frame, with offsets relative to the frame's start.
+func native_call(_path: String, id: int, result: int, values: Array) -> Array:
+	if not _ensure_bridge() or values.size() > 8:
+		return []
+	var count := values.size() + 1
+	var slots := count * 24
+	var frame := PackedByteArray()
+	frame.resize(slots + count * 4)
+	frame.fill(0)
+	var offsets := PackedInt32Array()
+	for i in range(count):
+		var value: Variant = values[i - 1] if i else null
+		var kind := typeof(value) if i else result
+		var offset := slots + i * 4
+		var length := -1
+		var shape := 0
+		match kind:
+			TYPE_NIL:
+				if i != 0:
+					return []
+				continue
+			TYPE_FLOAT:
+				shape = 5
+				if i:
+					frame.encode_float(offset, value)
+			TYPE_INT, TYPE_BOOL:
+				shape = 1 if kind == TYPE_BOOL else 3
+				if i:
+					frame.encode_s32(offset, int(value))
+			TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_INT32_ARRAY:
+				if not i:
+					return []
+				shape = 5 if kind == TYPE_PACKED_FLOAT32_ARRAY else 3
+				length = value.size()
+				offset = frame.size()
+				for j in range(i - 1):
+					if is_same(values[j], value):
+						offset = offsets[j] + slots
+						break
+				if offset == frame.size():
+					if offset + length * 4 > 64 * 1024 * 1024:
+						return []
+					frame.append_array(value.to_byte_array())
+			_:
+				return []
+		frame.encode_u32(i * 24, offset)
+		frame.encode_s32(i * 24 + 8, length)
+		frame.encode_u32(i * 24 + 12, 1 if shape == 1 else 4)
+		frame.encode_u32(i * 24 + 16, shape)
+		if i:
+			offsets.append(offset - slots)
+	var output: Variant = JavaScriptBridge.eval("window.__purrGodot.nativeCall(%d,%d,'%s')" % [id, count, Marshalls.raw_to_base64(frame)], true)
+	if not output is PackedByteArray or output.size() != frame.size() - slots:
+		return []
+	for i in range(values.size()):
+		var xs: Variant = values[i]
+		if xs is PackedFloat32Array or xs is PackedInt32Array:
+			var bytes: PackedByteArray = output.slice(offsets[i], offsets[i] + xs.size() * 4)
+			xs.clear()
+			if xs is PackedFloat32Array:
+				xs.append_array(bytes.to_float32_array())
+			else:
+				xs.append_array(bytes.to_int32_array())
+	match result:
+		TYPE_FLOAT: return [output.decode_float(0)]
+		TYPE_INT: return [output.decode_s32(0)]
+		TYPE_BOOL: return [output[0] != 0]
+	return [null]
+
+
+var _standalone := false
+
+
+func open_workers(_folder_path: String, _path: String) -> bool:
+	if _running or not _ensure_bridge():
+		return false
+	_standalone = bool(JavaScriptBridge.eval("!!(window.Purr && window.Purr.workerExports && window.Purr.workerExports.purr_page_workers_create())", true))
+	_running = _standalone
+	return _running
+
+
+func workers_frame() -> void:
+	JavaScriptBridge.eval("window.Purr.workerExports.purr_page_workers_frame()", true)
 
 
 func open(build_folder: String, arguments: PackedStringArray, _tick_rate: int, project_key: String) -> bool:
@@ -386,7 +498,8 @@ func start(build_folder := "res://.purr-export", arguments := PackedStringArray(
 
 func close() -> void:
 	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.close()", true)
+		JavaScriptBridge.eval("window.Purr.workerExports.purr_page_workers_destroy()" if _standalone else "window.__purrGodot.close()", true)
+	_standalone = false
 	_running = false
 	_schema = null
 	_schema_text = ""
@@ -421,7 +534,7 @@ func dev_console(line: String, mode: int) -> String:
 
 func schema() -> String:
 	if _running and _bridge_ready:
-		var live := str(JavaScriptBridge.eval("window.__purrGodot.schema()", true))
+		var live := str(JavaScriptBridge.eval("window.__purrGodot.schema(%s)" % _standalone, true))
 		if live != "":
 			if live != _schema_text:
 				_schema_text = live
@@ -562,7 +675,7 @@ func _push_view_want() -> void:
 
 func view_step() -> Array:
 	var out: Array = []
-	out.resize(24)
+	out.resize(25)
 	if not _running:
 		out[0] = false
 		return out
@@ -572,6 +685,7 @@ func view_step() -> Array:
 	var me := int(st.get("player", 0))
 	var want_quit := bool(st.get("quit", false))
 	out[23] = int(st.get("disconnects", 0))
+	out[24] = int(st.get("state", 0)) != 0 and not st.get("server", false)
 	var raw := view()
 	if raw.is_empty() or _schema == null:
 		out[0] = true
@@ -597,24 +711,53 @@ func view_step() -> Array:
 	out[6] = me
 	out[7] = want_quit
 
-	var current_keys := {}
-	var spawned_ents: Array[Dictionary] = []
+	var current_shown := {}   # key -> true (only entities with an active shown presentation)
+	var current_levels := {}  # key -> source_node (<= -2)
+	var spawned_items: Array = []  # [ent, key, pres]
+	var shown_rows: Array = []     # [idx, slot, ent]
 	var row_slots := PackedInt32Array()
 	row_slots.resize(pkt.entities.size())
-	for idx in pkt.entities.size():
-		var ent: Dictionary = pkt.entities[idx]
-		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
-		current_keys[key] = ent
-		if not _live_keys.has(key):
-			row_slots[idx] = _alloc_slot(key)
-			spawned_ents.append(ent)
-		else:
-			row_slots[idx] = int(_slots.get(key, -1))
-
+	row_slots.fill(-1)
 	var gone_slots := PackedInt32Array()
 	var gone_keys: Array[String] = []
+
+	for idx in pkt.entities.size():
+		var ent: Dictionary = pkt.entities[idx]
+		var comps: Dictionary = ent.components
+		if not (comps.has("GodotSource") or comps.has("GodotScene") or comps.has("GodotPart")):
+			continue
+		var pres := _presentation_of(comps)
+		var shown: bool = pres[0]
+		var level_marker: bool = pres[1]
+		if not shown and not level_marker:
+			continue
+		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
+		if level_marker:
+			current_levels[key] = pres[2]
+			if int(_seen_levels.get(key, 0)) != pres[2]:
+				spawned_items.append([ent, key, pres])
+			continue
+		current_shown[key] = true
+		var sig := [pres[2], pres[3], pres[4], pres[5]]
+		if not _live_keys.has(key):
+			var slot := _alloc_slot(key)
+			row_slots[idx] = slot
+			_slot_pres[slot] = sig
+			spawned_items.append([ent, key, pres])
+			shown_rows.append([idx, slot, ent])
+		else:
+			var slot := int(_slots.get(key, -1))
+			row_slots[idx] = slot
+			if _slot_pres.get(slot) != sig:
+				gone_slots.append(slot)
+				_slot_pres[slot] = sig
+				_slot_parent.erase(slot)
+				_prev_fields.erase(slot)
+				spawned_items.append([ent, key, pres])
+			shown_rows.append([idx, slot, ent])
+
 	for prev_key in _live_keys:
-		if not current_keys.has(prev_key):
+		if not current_shown.has(prev_key):
 			var s := int(_slots.get(prev_key, -1))
 			if s >= 0:
 				gone_slots.append(s)
@@ -622,31 +765,28 @@ func view_step() -> Array:
 
 	var spawned_buf := PackedInt64Array()
 	for pass_idx in 2:
-		for ent in spawned_ents:
-			var comps: Dictionary = ent.components
-			var has_part := comps.has("GodotPart")
-			if has_part != (pass_idx == 1):
+		for item in spawned_items:
+			var ent: Dictionary = item[0]
+			var key: String = item[1]
+			var pres: Array = item[2]
+			var level_marker: bool = pres[1]
+			var part_node: int = pres[4]
+			if (part_node >= 0) != (pass_idx == 1):
 				continue
-			var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
-			var slot := int(_slots.get(key, -1))
-			if slot < 0:
+			var slot := -1 if level_marker else int(_slots.get(key, -1))
+			if not level_marker and slot < 0:
 				continue
-			var source_node := -1
-			var scene_id := -1
-			var part_node := -1
+			var source_node: int = pres[2]
+			var scene_id: int = pres[3]
 			var part_root_slot := -1
-			if has_part:
-				var pv: Dictionary = comps["GodotPart"]
-				part_node = int(pv.get("node", -1))
-				var root_e = pv.get("root", {})
-				if typeof(root_e) == TYPE_DICTIONARY and root_e.has("birth"):
-					part_root_slot = int(_slots.get("%d:%d" % [int(root_e.birth), int(root_e.lineage)], -1))
-			else:
-				if comps.has("GodotSource"):
-					source_node = int((comps["GodotSource"] as Dictionary).get("node", -1))
-				if comps.has("GodotScene"):
-					scene_id = int((comps["GodotScene"] as Dictionary).get("scene", -1))
-			var owner_player := int((comps["Owner"] as Dictionary).get("player", 0)) if comps.has("Owner") else 0
+			if part_node >= 0:
+				var root_key: String = pres[5]
+				if current_shown.has(root_key):
+					part_root_slot = int(_slots.get(root_key, -1))
+			var comps: Dictionary = ent.components
+			var owner_player := 0
+			if not level_marker and comps.has("Owner"):
+				owner_player = int((comps["Owner"] as Dictionary).get("player", 0))
 			spawned_buf.append(slot)
 			spawned_buf.append(int(ent.birth))
 			spawned_buf.append(int(ent.lineage))
@@ -655,7 +795,8 @@ func view_step() -> Array:
 			spawned_buf.append(part_node)
 			spawned_buf.append(part_root_slot)
 			spawned_buf.append(owner_player)
-			_prev_owners[slot] = owner_player
+			if slot >= 0:
+				_prev_owners[slot] = owner_player
 
 	var b3_s := PackedInt32Array()
 	var b3_v := PackedFloat32Array()
@@ -668,10 +809,9 @@ func view_step() -> Array:
 	var field_changes: Array = []
 	var poses: Array = []
 
-	for idx in pkt.entities.size():
-		var slot := row_slots[idx]
-		if slot < 0:
-			continue
+	for row_info in shown_rows:
+		var idx: int = row_info[0]
+		var slot: int = row_info[1]
 		var p_row: int = int(pkt.entities[idx].parent)
 		var p_slot := row_slots[p_row] if p_row != PurrPacket.NONE and p_row >= 0 and p_row < row_slots.size() else -1
 		if int(_slot_parent.get(slot, -1)) != p_slot:
@@ -683,11 +823,9 @@ func view_step() -> Array:
 	for w in _watched_names:
 		watched_map[w] = true
 
-	for ent in pkt.entities:
-		var key := "%d:%d" % [int(ent.birth), int(ent.lineage)]
-		var slot := int(_slots.get(key, -1))
-		if slot < 0:
-			continue
+	for row_info in shown_rows:
+		var slot: int = row_info[1]
+		var ent: Dictionary = row_info[2]
 		var comps: Dictionary = ent.components
 		if comps.has("Animator.Animated"):
 			var animated: Dictionary = comps["Animator.Animated"]
@@ -732,19 +870,22 @@ func view_step() -> Array:
 			own_changes.append(slot)
 			own_changes.append(cur_own)
 
+		var slot_prev: Dictionary = _prev_fields.get(slot, {})
 		for cname in comps:
 			if not watched_map.has(cname):
 				continue
 			var cvals: Dictionary = comps[cname]
 			for fname in cvals:
-				var fkey := "%d:%s:%s" % [slot, cname, fname]
+				var fkey := "%s:%s" % [cname, fname]
 				var val = cvals[fname]
-				if not _prev_fields.has(fkey) or _prev_fields[fkey] != val:
-					_prev_fields[fkey] = val
+				if not slot_prev.has(fkey) or slot_prev[fkey] != val:
+					slot_prev[fkey] = val
 					field_changes.append(slot)
 					field_changes.append(StringName(cname))
 					field_changes.append(StringName(fname))
 					field_changes.append(val)
+		if not slot_prev.is_empty():
+			_prev_fields[slot] = slot_prev
 
 	var singleton_changes: Array = []
 	for sname in pkt.singletons:
@@ -762,10 +903,15 @@ func view_step() -> Array:
 
 	var events_out: Array = []
 	for ev in pkt.events:
+		var ename := str(ev.name)
 		var eb := int(ev.birth)
 		var el := int(ev.lineage)
-		var tslot := int(_slots.get("%d:%d" % [eb, el], -1)) if (eb != 0 or el != 0) else -1
-		events_out.append(str(ev.name))
+		var has_target := eb != 0 or el != 0
+		var tslot := int(_slots.get("%d:%d" % [eb, el], -1)) if has_target else -1
+		if has_target and tslot < 0 and not (ename.begins_with("Godot.Views.") or ename.begins_with("PurrShown_")
+				or ename.begins_with("PurrShownVerified_") or ename.begins_with("Changed<")):
+			continue
+		events_out.append(ename)
 		events_out.append(int(ev.flags))
 		events_out.append(int(ev.tick))
 		events_out.append(eb)
@@ -773,17 +919,20 @@ func view_step() -> Array:
 		events_out.append(tslot)
 		events_out.append(ev.fields)
 
-	# Retire gone entities after resolving events (so Destroyed hears its target_slot)
+	# Retire gone shown entities after resolving events (so Destroyed hears its target_slot)
 	for gk in gone_keys:
 		var gs := int(_slots.get(gk, -1))
 		_slots.erase(gk)
 		_live_keys.erase(gk)
 		if gs >= 0:
+			_slot_pres.erase(gs)
 			_prev_owners.erase(gs)
 			_slot_parent.erase(gs)
+			_prev_fields.erase(gs)
 			_free_slots.append(gs)
-	for ck in current_keys:
+	for ck in current_shown:
 		_live_keys[ck] = true
+	_seen_levels = current_levels
 
 	if not gone_slots.is_empty():
 		out[8] = gone_slots
@@ -858,6 +1007,59 @@ func send_command(cmd_name: String, birth: int, lineage: int, values: Array) -> 
 	return command(type_id, birth, lineage, encoded.bytes as PackedByteArray)
 
 
+## The player's input a script sets, by its name and its fields, as PurrSimulation has it: 0 set, 1 the game is still
+## starting, 2 refused, and last_error says why. A field `fields` hasn't keeps its default (the camera's, which the
+## game's own Sample fills)
+func set_input(input_name: String, fields: Dictionary) -> int:
+	if _schema == null:
+		schema()
+	if _schema == null or not _running or not _bridge_ready:
+		return 1
+	var own := _schema.type_at(_schema.input) if _schema.input >= 0 else {}
+	if own.get("name", "") != input_name:
+		_error = ("Purr: %s isn't this game's input, so setting it did nothing. The game's input is %s: pass that, or build the game again if you just renamed it." % [input_name, own.name]) if not own.is_empty() \
+			else "Purr: %s isn't in the running game as its input, so setting it did nothing. Take it as a parameter of a simulated function that runs each tick and build the game again." % input_name
+		return 2
+	var encoded := _schema.encode_named(own, fields)
+	if encoded.error != "":
+		_error = "Purr: input `%s`: %s" % [input_name, encoded.error]
+		return 2
+	if _local_value(_schema.input, encoded.bytes):
+		return 0
+	_error = "Purr: the game refused the input %s, as it is from another build. Build the game again." % input_name
+	return 2
+
+
+## A local singleton's numbers, in its fields' order, as PurrSimulation has it (the camera's and the screen's)
+func local_singleton(singleton_name: String, numbers: PackedFloat32Array) -> bool:
+	if _schema == null:
+		schema()
+	if _schema == null or not _running or not _bridge_ready:
+		return false
+	var type_id := _schema.type_named(singleton_name)
+	if type_id < 0:
+		return false
+	var encoded := _schema.encode_numbers(_schema.type_at(type_id), numbers)
+	return not encoded.is_empty() and _local_value(type_id, encoded)
+
+
+## The same with whole numbers, into its fields and their structs' in order: the player's camera (notes/player-camera.md)
+func local_singleton_ints(singleton_name: String, numbers: PackedInt32Array) -> bool:
+	if _schema == null:
+		schema()
+	if _schema == null or not _running or not _bridge_ready:
+		return false
+	var type_id := _schema.type_named(singleton_name)
+	if type_id < 0:
+		return false
+	var encoded := _schema.encode_ints(_schema.type_at(type_id), numbers)
+	return not encoded.is_empty() and _local_value(type_id, encoded)
+
+
+func _local_value(type_id: int, value: PackedByteArray) -> bool:
+	return bool(JavaScriptBridge.eval("window.__purrGodot.localValue(%d, %s)" % [type_id, JSON.stringify(Marshalls.raw_to_base64(value))], true))
+
+
 # ---------------------------------------------------------------------------
 # Long work on the game's worker threads, as PurrSimulation has it (notes/godot/extension.md): the page's
 # purr_page_work exports. A work's number is 64 bits and a page's numbers 32, so it crosses in two halves.
@@ -890,7 +1092,7 @@ func work(place: int, priority: int, values: Array) -> int:
 	elif not values.is_empty():
 		_error = ("Purr: worker `%s` takes no values, but %d %s passed." % [w.get("name", ""), values.size(), "was" if values.size() == 1 else "were"])
 		return 0
-	var number := _work_number(str(JavaScriptBridge.eval("window.__purrGodot.work(%d, %d, %s)" % [place, priority, JSON.stringify(b64)], true)))
+	var number := _work_number(str(JavaScriptBridge.eval("window.__purrGodot.work(%s, %d, %d, %s)" % [_standalone, place, priority, JSON.stringify(b64)], true)))
 	if number == 0:
 		_error = ("Purr: the game didn't start worker `%s`. A worker starts once the game runs: wait for the runner's first frame, or build the game again if it has run." % w.get("name", ""))
 	return number
@@ -900,7 +1102,7 @@ func work(place: int, priority: int, values: Array) -> int:
 func work_next() -> int:
 	if not _running or not _bridge_ready:
 		return 0
-	return _work_number(str(JavaScriptBridge.eval("window.__purrGodot.workNext()", true)))
+	return _work_number(str(JavaScriptBridge.eval("window.__purrGodot.workNext(%s)" % _standalone, true)))
 
 
 ## What became of `work` (1 pending, 2 a result, 3 refused, 4 dropped, 0 unknown) and, with a result, what the worker
@@ -908,7 +1110,7 @@ func work_next() -> int:
 func work_result(work_number: int) -> Array:
 	if not _running or not _bridge_ready:
 		return [0, null]
-	var said := str(JavaScriptBridge.eval("window.__purrGodot.workResult(%d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true))
+	var said := str(JavaScriptBridge.eval("window.__purrGodot.workResult(%s, %d, %d)" % [_standalone, work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true))
 	var state := int(said.get_slice(":", 0))
 	if state != 2:
 		return [state, null]
@@ -921,13 +1123,13 @@ func work_result(work_number: int) -> Array:
 ## Done with `work`: its result is freed, and one still pending is abandoned
 func work_end(work_number: int) -> void:
 	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.workEnd(%d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true)
+		JavaScriptBridge.eval("window.__purrGodot.workEnd(%s, %d, %d)" % [_standalone, work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true)
 
 
 ## Another priority for `work` while it waits for a thread
 func work_priority(work_number: int, priority: int) -> void:
 	if _running and _bridge_ready and priority >= 0 and priority <= 2:
-		JavaScriptBridge.eval("window.__purrGodot.workPriority(%d, %d, %d)" % [work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF, priority], true)
+		JavaScriptBridge.eval("window.__purrGodot.workPriority(%s, %d, %d, %d)" % [_standalone, work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF, priority], true)
 
 
 # A work's number from its halves as the page says them ("low:high"): 0 for none
@@ -1159,6 +1361,22 @@ func input_axes(left_x: float, left_y: float, right_x := 0.0, right_y := 0.0, le
 	input_gamepad(true, left_x, left_y, right_x, right_y, left_trigger, right_trigger, 0)
 
 
+static func _presentation_of(comps: Dictionary) -> Array:
+	if comps.has("GodotPart"):
+		var pv: Dictionary = comps["GodotPart"]
+		var part_node := int(pv.get("node", -1))
+		var root_key := ""
+		var root_e = pv.get("root", {})
+		if typeof(root_e) == TYPE_DICTIONARY and root_e.has("birth"):
+			root_key = "%d:%d" % [int(root_e.birth), int(root_e.lineage)]
+		return [part_node >= 0, false, -1, -1, part_node, root_key]
+	var source_node := int((comps["GodotSource"] as Dictionary).get("node", -1)) if comps.has("GodotSource") else -1
+	var scene_id := int((comps["GodotScene"] as Dictionary).get("scene", -1)) if comps.has("GodotScene") else -1
+	var level_marker := source_node <= -2
+	var shown := source_node >= 0 or scene_id >= 0
+	return [shown, level_marker, source_node, scene_id, -1, ""]
+
+
 func _alloc_slot(key: String) -> int:
 	if _slots.has(key):
 		return int(_slots[key])
@@ -1174,6 +1392,8 @@ func _reset_diff() -> void:
 	_free_slots.clear()
 	_next_slot = 0
 	_live_keys.clear()
+	_slot_pres.clear()
+	_seen_levels.clear()
 	_prev_owners.clear()
 	_slot_parent.clear()
 	_prev_fields.clear()

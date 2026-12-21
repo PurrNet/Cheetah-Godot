@@ -13,7 +13,7 @@ minutes.
 
 **[All the guides](docs/index.md)**: a page for each thing you may need, from physics to dedicated servers.
 
-**C#**: [the C# guide](csharp/README.md), for Godot's .NET build.
+**Godot .NET** · [C# setup](csharp/docs/getting-started.md) · [C# tests](csharp/docs/testing.md) · [C# guide](csharp/README.md)
 
 ## Install
 

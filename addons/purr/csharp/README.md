@@ -4,6 +4,8 @@ Write deterministic, server-authoritative, predicted, and rollback-capable multi
 
 ## Documentation
 
+Using GDScript? See [GDScript setup](../docs/getting-started.md) and [GDScript tests](../docs/testing.md).
+
 [The guides](docs/index.md): every page, each in Godot C#. Start with [Your first game](docs/getting-started.md)
 (install, the `.csproj` line, two scripts, press Play, and play with someone); then [Simulated scripts](docs/scripts.md),
 [Spawning, owners and finding objects](docs/spawning.md), [Input](docs/input.md), [Commands and ownership](docs/commands.md), [Events](docs/events.md),

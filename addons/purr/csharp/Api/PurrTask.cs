@@ -84,7 +84,7 @@ namespace PurrNet.Cheetah
         public PurrTask<T> With(WorkerPriority priority)
         {
             if (state != null && state.work != 0 && !state.done && !state.gone)
-                PurrGodotBridge.WorkPriority(state.work, (int)priority);
+                state.workerHost.Call("work_priority", state.work, (int)priority);
             return this;
         }
 
@@ -103,6 +103,7 @@ namespace PurrNet.Cheetah
         internal ExceptionDispatchInfo error;
         internal Action next; // What awaits it
         internal Action run;  // What goes on with the async method whose task it is
+        internal GodotObject workerHost;
         internal long work;   // A worker's task: the runner's number of its work
         // A [View]'s that waits: the node it was run for and the entity that node showed then (PurrGodotBridge). A static
         // view has no `this`, so this is what says its node is gone.
@@ -144,7 +145,11 @@ namespace PurrNet.Cheetah
                 return;
             gone = true;
             if (work != 0)
-                PurrGodotBridge.WorkEnd(work);
+            {
+                workerHost.Call("work_end", work);
+                workerHost = null;
+                work = 0;
+            }
             if (run?.Target is AsyncMethod own && own.awaits is TaskState inner)
             {
                 own.awaits = null;
@@ -309,11 +314,7 @@ namespace PurrNet.Cheetah
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static class Workers
     {
-        /// <summary>
-        /// Starts the running game's worker <paramref name="worker"/> with <paramref name="values"/>, one for each of its
-        /// parameters. False where no game runs that has it, or one can't be given: the caller runs the method's own C#.
-        /// </summary>
-        public static bool Start<T>(string worker, string method, int priority, object[] values, out PurrTask<T> task) =>
-            PurrGodotBridge.WorkStart(worker, method, priority, values, out task);
+        public static PurrTask<T> Start<T>(string worker, string method, int priority, object[] values) =>
+            PurrGodotBridge.WorkStart<T>(worker, method, priority, values);
     }
 }

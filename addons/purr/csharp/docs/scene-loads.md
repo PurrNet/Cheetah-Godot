@@ -120,6 +120,12 @@ public partial class Waves : SimulatedIdentity
 The scene's nodes as this machine holds them, `CurrentScene` itself, its children and its other members, are an
 error in simulated code that says what to write: find a scene's nodes with `FindAll<T>()`.
 
+In a view or test, Godot can give the new root a generated name such as `@Node2D@2` during a reload.
+To check a reload of the same file, save the old root's instance ID first. Wait with a timeout for a
+non-null current scene with the expected file path and a different instance ID. In GDScript use
+`scene_file_path` and `get_instance_id()`. In C# use `SceneFilePath` and `GetInstanceId()`.
+Instance IDs belong to one running process. Compare them only on that machine.
+
 ## What isn't written in simulated code
 
 A change in a view (`[View]`, `View(() => ...)`) or a local handler (`[On<T>, Local]`) is an error: it would change the

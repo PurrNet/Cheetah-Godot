@@ -29,8 +29,8 @@ without a diagnostic.
 
 ## Bodies and colliders
 
-A body is **dynamic** (gravity and pushes move it), **kinematic** (only your code moves it, and it pushes what is in
-its way) or **static** (scenery: never moves). Its colliders (boxes, spheres, capsules, convex hulls, and for scenery
+A body is **dynamic** (gravity and pushes move it), **kinematic** (only your code moves it, and it can push
+dynamic bodies) or **static** (scenery: never moves). Its colliders (boxes, spheres, capsules, convex hulls, and for scenery
 triangle meshes and height maps) give it its shape and, from their volume, how it turns. A collider can be a
 **trigger**: bodies pass through it and it hears what comes in and goes out. Simulated code pushes a body by an
 impulse, a force or a torque, or sets its speed.
@@ -69,6 +69,11 @@ from the body after each step.
 | The node's scale and the shape's | Baked into the shape: a box's size by each axis, a sphere's radius by the largest, a capsule's radius by x and z and its height by y |
 | Collision Layer and Collision Mask | The same, met by Godot's rule: two meet where either one's mask has the other's layer (Layers, below) |
 | Bodies and joints under the root of a scene your code instantiates | The same, placed where the code puts the root |
+
+Use a rigid body for an object that responds to impulses, such as a ball. Move an animatable body
+such as a gate by setting its position and orientation each tick. It can push the ball, but it has
+no rigid body velocity or impulse members. For a character, set its velocity and call
+`move_and_slide()` (`MoveAndSlide()` in C#).
 
 **Refused, each with what to do:** a shape of another class, `WorldBoundaryShape3D` or `SeparationRayShape3D`
 (PGD0087: a wide flat box does a floor's work); a `ConcavePolygonShape3D` or `HeightMapShape3D` on a body that moves,
@@ -111,17 +116,46 @@ Nodes From Collision** off lets the two touch each other:
 | `HingeJoint3D` | A hinge about the joint's z, as Godot's, with **Use Limit** (Lower and Upper) and its **Motor** |
 | `SliderJoint3D` | A slider along the joint's x, within its linear limits; its angular limits (0 and 0) hold its turn |
 | `ConeTwistJoint3D` | A ball joint swinging as far as its **Swing Span**, and twisting within its **Twist Span** where that's under 180 degrees |
-| `Generic6DOFJoint3D` | By the axes it leaves free (an axis is held where its limit is on and Lower is at least Upper): none, a weld; one turning, a hinge; one moving, a slider; all three turning with nothing on them, a ball joint. The free axis's limit, spring (Stiffness, Damping, Equilibrium Point) and motor are read |
+| `Generic6DOFJoint3D` | Lock every axis for a weld, free one angular axis for a hinge or one linear axis for a slider, or free all three angular axes without limits, springs or motors for a ball joint. An axis is locked when its limit is on and Lower is at least Upper. A hinge or slider uses the free axis's limit, spring (Stiffness, Damping, Equilibrium Point) and motor |
+
+### A swinging crane
+
+Under an unrotated `SimulatedIdentity` root, place a static **Mast**, a rigid **Boom** extending from the mast,
+and a rigid **Hook** hanging from the boom's tip. Give each a collision shape. Add two joints as
+siblings of the bodies and set these Inspector values.
+
+| Joint | Node A | Node B | Position and settings |
+|---|---|---|---|
+| `HingeJoint3D` | Mast | Boom | At the pivot on top of the mast. Set **Rotation** to (−90°, 0°, 0°) so local +Z points along world +Y. Enable **Use Limit**, set **Lower** to −75° and **Upper** to 75° |
+| `PinJoint3D` | Boom | Hook | At the attachment point on the tip. The hook can swing freely about that point |
+
+The boom's starting direction is zero. In a saved `.tscn` the limits are radians, so the same hinge has
+`angular_limit/enable = true`, `angular_limit/lower = -1.309` and `angular_limit/upper = 1.309`.
+
+For a steady drive, enable the hinge's **Motor**. The match uses **Target Velocity** as the target
+angular speed in radians per second and **Max Impulse** as its torque cap. For player control, leave
+the motor off and set the boom's angular velocity in its simulated tick before physics. Use
+`angular_velocity = Vector3.UP * speed` in GDScript or `AngularVelocity = Vector3.Up * speed;` in C#.
+A negative speed reverses the turn. The hinge limits still apply.
+
+### Joints during play
+
+The build reads joints and their settings from the scene. To spawn a crane during play, instantiate
+a packed scene containing its bodies and joints. Free the scene root to remove the assembly.
+Simulated code can't add or remove a single joint between existing bodies, retarget it or change its motor.
 
 For a joint that breaks, or that welds two bodies, add a `PurrJoint3D` child to the joint and set its **Break Force**
-(newtons), **Break Torque** (newton meters) or **Fixed** (the joint made fully rigid). Both joined bodies hear the
+(newtons), **Break Torque** (newton meters) or **Fixed** (the joint made fully rigid). The body in **Node B** hears the
 break, in GDScript by `Simulated.on(joint_broke, fn)` (`fn(other, force, torque)`, on a `SimulatedRigidBody3D` or
 `SimulatedAnimatableBody3D`), in C# by `[On<Events.JointBroke>]` (`e.Joint`, `e.Other`, `e.Force`, `e.Torque`).
+The other body is **Node A**. If both bodies need to react, have B notify A from that handler.
+For a breakable joint anchored to the world, leave A empty and put the body that needs the event in B.
 
-**Refused:** a joint of another class, a slider whose angular limits let it turn, a `Generic6DOFJoint3D` free on axes
-that make none of a weld, hinge, slider and ball (one moving and one turning), or turning on all three with a limit,
-spring or motor on one, and a spring between bodies none of which moves (PGD0075); a joint whose Node A or Node B isn't
-a body of the scene the match has (PGD0076).
+Both builders refuse a `Generic6DOFJoint3D` with an unsupported combination of free axes or a spring
+without a moving body (PGD0075). Lock the extra axes or connect the spring to a rigid body. For PGD0076,
+check that each nonempty Node A or Node B points to a physics body in the same scene.
+
+GDScript also reports PGD0075 for an unsupported joint class or a slider whose angular limits let it turn.
 
 ## Queries
 
@@ -234,8 +268,7 @@ way of setting them is refused (PGD0090).
 
 ## Touches
 
-The match's physics says, on every machine, when two colliders start touching, when they stop, and when two bodies
-meet fast. A trigger's touch is the same event as a solid one's, marked as a trigger's. A touch is heard in simulated
+The match reports when two colliders start and stop touching. A trigger's touch is marked as a trigger's. A touch is heard in simulated
 code, which may change the match; a function connected with `Simulated.local(<signal>, fn)` in `_ready` hears it on this machine, for a sound or a spark.
 
 ```gdscript
@@ -256,16 +289,37 @@ func _entered(body: Node3D) -> void:
 		queue_free()
 ```
 
-A body or an area hears touches by its signals, connected with `Simulated.on` in `_ready`: `body_entered(body)` as
+A `SimulatedRigidBody3D` or `SimulatedArea3D` hears touches by its signals, connected with `Simulated.on` in `_ready`: `body_entered(body)` as
 another body starts touching it (or comes into the area), `body_exited(body)` as it stops. `Simulated.local` and
 `Simulated.verified` connect what only shows the touch ([Views and local code](views.md)). An `Area3D` meets a body
 where its own mask has the body's layer; its **Monitorable** isn't read, and an `Area3D` with no script isn't in the
 match (nothing would hear it).
 
+A `SimulatedCharacterBody3D` is kinematic. When it walks into a `StaticBody3D`, neither body
+is dynamic, so the pair produces no solid contact event. Check `is_on_wall()` after
+`move_and_slide()` and use `get_slide_collision(i).get_collider()` to identify the wall.
+To detect a character at a doorway, extend a `SimulatedArea3D` in front of the wall and
+listen for `body_entered` and `body_exited` on the area.
+
+If a crate leaves a `SimulatedArea3D`, the simulated `body_exited(body)` handler can still match
+`body is Crate`. If the crate calls `queue_free()` while inside, the area still hears the exit,
+but `body == null` and the type check fails. To count all occupants, decrement the count before
+checking the body's type.
+
+For a ball striking an animatable gate, connect the signals on the rigid ball. The 3D crate example
+uses the rigid body's `mass` to scale the impulse. In [2D](physics2d.md), the Inspector's **Mass**
+affects physics but simulated GDScript can't read it. Give the ball a tuned impulse directly.
+
+GDScript has no separate high-speed hit signal. For a skiff that takes damage ramming a fixed wall,
+save its incoming velocity in simulated code before the physics step. In `body_entered`, check that
+the other body is a wall and use the saved speed for damage. The solver may already have slowed
+the skiff by then. For two moving bodies, use the length of the difference between their incoming
+velocities for relative speed. This measures speed, not the collision impulse.
+
 ## A character
 
 A character is a capsule your code walks: it climbs ground up to a slope limit and steps up to a step height, slides
-along what it meets, and says whether it stands on the ground. Nothing pushes it; it stops what comes at it.
+along what it meets, and says whether it stands on the ground. It can block a dynamic body.
 
 ```gdscript
 class_name Hero
@@ -295,6 +349,12 @@ mask has, and slid along what it met, up to **Max Slides** times; what it met is
 Max Angle** against **Up Direction**. A floor doesn't slide it down (**Stop On Slope**), and while it stood on a floor
 and isn't going up, it's put back down on it within **Floor Snap Length**. It pushes the bodies it walks into.
 
+The call computes the slide and contacts immediately. The physics step applies the displacement later
+in the tick. Reading `position` (`Position` in C#) just after the call still gives the starting point.
+Assigning a respawn position then leaves the slide pending, so a falling character can end up below
+the spawn point. For a stationary respawn, set the position and clear velocity before calling
+`move_and_slide()` (`MoveAndSlide()` in C#).
+
 - `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()` and their `_only` forms, `get_floor_normal()`, `get_wall_normal()`
   read what its last move left.
 - What it stands on takes it along (a body code moves or turns, or one with a speed), and it keeps that speed as it
@@ -310,6 +370,18 @@ and isn't going up, it's put back down on it within **Floor Snap Length**. It pu
 refused (PGD0093; PGC0003 in C#).
 
 ### Moving platforms and pushing crates
+
+A moving or turning 3D platform carries loose rigid bodies by friction. Set **Physics Material Override** on
+the deck and the crate. With friction 1 on both, the crate accelerates with the deck. With friction 0 on either,
+the deck can slide underneath it. For a loose crate, a scriptless `RigidBody3D` with a `CollisionShape3D` is enough.
+
+To check determinism, compare the same crate at the same tick across peers or replays. Two crates on
+identical decks can tip differently after a reversal. To compare scripted and scriptless decks, keep
+the crate's position and scene order fixed between runs and change only the deck script.
+
+The build copies **Friction** and **Bounce** from the override. Without one, Box3D uses friction 0.6 and bounce 0.
+Box3D combines friction by taking the square root of the product and uses the larger bounce. Godot's **Rough**
+and **Absorbent** flags have no effect in the match.
 
 A platform is a `SimulatedAnimatableBody3D` (or `2D`) that its own tick moves. A character standing on it rides
 along, and its `get_platform_velocity()` is the platform's speed:
@@ -420,6 +492,17 @@ space it gives casts `intersect_ray`, `intersect_shape` and `cast_motion` as the
 - **A layer read is a 32-bit `int`**: layer 32 doesn't fit. A body's second shapes keep the scene's layer when code
   changes the body's.
 - **A character's casts meet the mask its scene gives it**, not one code sets since.
-- **A character isn't pushed out of what it is inside**: its move takes that for a wall ahead. A match's first tick has
-  no bodies to cast against, so one that moves into something in that tick ends inside it: start it clear of the floor
-  by what it falls in a tick.
+- **Start a character clear of the floor** by at least the distance it falls in one tick. The first tick has
+  no bodies to cast against. With floor snap enabled, a grounded capsule moving level or down can recover
+  from a walkable floor overlap. It checks up to one radius above its starting position, at most 25 cm.
+  If it stays stuck, horizontal movement can push it backwards. Place it in clear space and reset its
+  velocity in a tick without a move.
+- **Check the spawn point again when a player joins.** Another rider can move into a spot that was
+  clear at startup. Floor snap won't separate two overlapping characters. For two upright capsules
+  at the same height with radius 0.4 m each, leave more than 0.8 m between their centers. Choose a
+  free spot or wait if all are occupied. Test that each rider lands and can move, even when both
+  peers agree on the position.
+- **Leave riders room to move aside.** A level box on an `AnimatableBody3D` can push an upright capsule
+  as it turns around the vertical axis or moves sideways. The bar keeps its prescribed motion.
+  A wall can block the push, and a fast bar can pass through a rider in one physics tick.
+  Keep the sweep clear of pinch points and test at the fastest speed the bar can reach.

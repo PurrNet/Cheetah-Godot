@@ -53,6 +53,15 @@ public partial class Racer : SimulatedIdentity
 
 ## Sending a command from this machine's code
 
+An unowned scene object can receive a command from any player when the command takes the sender.
+In the example above, the claim command checks that the racer is free before giving ownership to the sender.
+After that, only its owner can rename it.
+
+A command works on a copy of its own object until it returns. If the command sets `ready = true`
+and then calls a helper with `this`, the helper sees the new value through that reference.
+A `FindAll<T>()` loop still sees the stored value for that player. To count ready players,
+count the caller directly and skip its slot in the loop, or count everyone in the next tick.
+
 Call the command from plain code as a method of the object. Leave out the sender. The call queues a request.
 Read the result when the match applies it. Even a successful send can reach a handler whose game rules refuse it.
 
@@ -81,7 +90,18 @@ simulated class (its entity). You can send a struct with fields and auto-propert
 of plain values such as `List<int>` or `List<BuildOrder>`. Keep text and collections out of list elements.
 A map or set can't be sent.
 
-Held input (moving, a trigger held down) isn't a command: it is [input](input.md), sent every tick.
+Use [input](input.md) for a held control such as throttle. The match samples it every tick.
+For a discrete action such as switching tracks, send one command when the player presses the button.
+
+Each player can queue up to 32 unsent commands per channel. A headless test can run hundreds of frames
+between ticks. Sending a command every frame can fill that queue before the match advances. Have the
+test send the request once and wait for its result in the match, with a timeout.
+
+**Two commands can run in the same tick.** If the first calls `AddComponent(new Note { ... })`,
+the addition takes effect at the end of that tick. A second command can run in order and still
+find no note with `TryGetComponent`. For an immediate purchase, calculate the remaining balance
+before adding the note. For a separate purchase, wait until the note exists and check it again
+in the purchase handler.
 
 ## Acting on a predicted turn
 
@@ -91,6 +111,10 @@ It can also run later if delivery takes time or an earlier ordered command is mi
 
 For a one-shot action, enable the button on a [verified event](events.md) announcing the turn. Still check the
 sender, turn and phase in the handler. Two players can act on the same confirmed state.
+
+The same timing matters after a scene change. A guest can already see a new object while the server
+is still in the previous scene. A command addressed to that object can arrive before it exists.
+Wait for confirmation of the new scene and its target before enabling the action.
 
 For example, give a shared machine each job's round, ticket and step. Send all three with a request. Reject a
 stale ticket or step, report a busy arm separately, and advance the step on success. A second request for the
@@ -104,6 +128,38 @@ alone can't distinguish a busy arm from a step another player already took.
 A command may also change who sees what: a hand of cards shown to everyone when its player folds, the table's cards
 for the players who sat down. [Hiding state from players](visibility.md#audiences-of-several-players) has a
 turn-based card table built of commands and audiences.
+
+## Two players changing one switch
+
+Either player can flip this switch. Send the revision shown when the player clicked. The match accepts
+the first request it processes for that revision and remembers who flipped the switch. Later requests
+for the same revision leave the switch where it is.
+
+```csharp
+public partial class RouteSwitch : SimulatedIdentity
+{
+    public int Revision;
+    public bool Diverted;
+    public PlayerID LastOperator;
+
+    [Command]
+    public void Flip(int expected, [Sender] PlayerID sender = default)
+    {
+        if (expected != Revision) return;
+        Diverted = !Diverted;
+        LastOperator = sender;
+        Revision++;
+    }
+}
+```
+
+From a button, call `route.Flip(displayedRevision)`.
+
+For a two-player test, have both players send revision 0. Wait for revision 1 on both machines
+with a deadline. Check that both show the diverted route and the same operator. Send revision 0
+again, then send revision 1 from the same player. The ordered requests should leave both machines
+at revision 2 with the original route restored. Keep the revision increasing across round resets
+so a delayed click from a previous round can't match a new one.
 
 ## Refused
 

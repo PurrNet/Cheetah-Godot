@@ -23,7 +23,8 @@ namespace PurrNet.Cheetah
                 AxisLockAngularX = false;
                 AxisLockAngularY = false;
                 AxisLockAngularZ = false;
-                FreezeMode = FreezeModeEnum.Kinematic;
+                // Keep the runner's static freeze when a spawned body enters the tree.
+                FreezeMode = FreezeModeEnum.Static;
                 Freeze = true;
             }
         }
@@ -55,6 +56,7 @@ namespace PurrNet.Cheetah
         public void _PurrSetEntity(long birth, long lineage, bool alive, long ownerId, bool isOwner)
         {
             Entity = new Entity(unchecked((ulong)birth), unchecked((ulong)lineage));
+            if (Alive != alive) PurrGodotBridge.Listen(this, alive);
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;

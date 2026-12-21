@@ -170,6 +170,7 @@ func _settle() -> bool:
 	if _quiet_frames < SETTLED_FRAMES or Time.get_ticks_msec() - _quiet_since < SETTLED_MS:
 		return false
 	_settled = true
+	_dock.add_project_link()
 	PurrToolchain.the().begin()
 	return true
 
@@ -219,13 +220,8 @@ func _build() -> bool:
 		var build := PurrBuild.new()
 		build.waits = true
 		var built := build.run(true)
-		var explained := false
-		for d in build.diagnostics:
-			if d.severity == "error":
-				printerr(PurrDock.line_of(d))
-				explained = true
-		if not built and not explained:
-			printerr("Cheetah: simulation build failed. Run the separate build steps in the Testing guide.\n" + build.output.strip_edges())
+		for line in PurrDock._headless_lines(built, build.diagnostics, build.output):
+			printerr(line)
 		_libraries = build.shared.watch
 		if built:
 			_built(build)   # a headless editor's Play too: its games take the host's edits (notes/shared-play.md)

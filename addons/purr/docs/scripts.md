@@ -74,6 +74,22 @@ Two more have no node of their own: `SimulatedSystem` (in place of `RefCounted`)
 - **Simulated functions** are the ones you connect with `Simulated.on` or `Simulated.command`, and the helpers they
   call. A helper's name doesn't start with `_`.
 
+### Wiring a node in a text scene
+
+Dragging a node into an exported node field in the Inspector writes two things to `.tscn`.
+If you write the scene by hand, list the field name in the referring node's header as well as
+setting its path. For example, a bell with a field named `tower` can refer to its sibling `Tower`.
+
+```
+[node name="Bell" type="Node3D" parent="." node_paths=PackedStringArray("tower")]
+script = ExtResource("1")
+tower = NodePath("../Tower")
+```
+
+Use the field's exact spelling in both places. If the exported property is `Tower`, capitalize
+both occurrences of `tower`. Without the header entry, Godot can leave the field null even when
+the target exists. A field that stores a `NodePath` value itself needs only the path.
+
 ## What every simulated node has
 
 The simulated classes give your script these, so your own fields and functions need other names (Godot refuses a
@@ -83,7 +99,7 @@ second `alive`, say):
 |---|---|
 | `owner_id` | The player who owns the node, or 0 for nobody ([Owners](spawning.md#owners)) |
 | `is_owner` | Whether this machine's player owns it. For plain code and views |
-| `alive` | Whether the node is still in the match. A destroyed node is hidden first, as a correction can bring it back |
+| `alive` | For plain code and views. A destroyed node is hidden first because a correction can bring it back. In simulated code, use `is_instance_valid(target)` to check for a nonempty reference |
 | `entity` | Which of the match's entities the node shows. Empty until the match makes it |
 | `give_ownership(player)`, `remove_ownership()` | Change the owner, in simulated code |
 | `tick` | The signal of every tick: `Simulated.on(tick, _move)` |
@@ -163,6 +179,10 @@ destroyed.
 | Everything made with it is ready | `Simulated.on(spawned, fn)` |
 | Destroyed | `Simulated.on(destroyed, fn)` |
 
+Use `early_spawned` to initialize the node's own fields. Read exported links to other scene nodes
+in `spawned`, after the scene has wired them. For example, a puzzle can compute its grid position in
+`early_spawned` and count the mirrors in an exported array in `spawned`.
+
 `_ready()` connects; `_process` is this machine's code. Simulated functions run only once connected: an unconnected
 `_tick` or `_on_<signal>` is refused (PGD0097).
 
@@ -171,11 +191,41 @@ destroyed.
 A method with no mark is a helper: the match's code calls it, and it runs in the match where it's called. It can call
 another object's methods through a reference (see [Spawning](spawning.md)).
 
+`Simulated.on(tick, _move)` registers a callback, so `_move` can run in the match. Inside it, call
+`advance(direction, delta)` as in [Your first game](getting-started.md). An unregistered
+`_advance` is local. For PGD0021, rename both the helper and its calls if it does simulation work.
+Keep display work in a view.
+
+### Constants and grid cells
+
+A simulation `const` holds one `int`, `float`, `bool`, `String`, `Vector2`, `Vector3`, `Vector4`,
+`Vector2i`, `Vector3i`, `Quaternion` or `Color`. Adding an element type to a constant array still
+gives PGD0031. For a grid, keep the cell size constant and populate a typed field when the board spawns.
+
+```gdscript
+class_name Board
+extends SimulatedIdentity2D
+
+const CELL_SIZE := 32
+var cells: Array[Vector2i] = []
+
+func _ready() -> void:
+	Simulated.on(spawned, _fill)
+
+func _fill() -> void:
+	cells.append(Vector2i(0, 0))
+	cells.append(Vector2i(1, 0))
+```
+
+The field is mutable match state. A palette used only for drawing can stay a constant array in a plain script.
+
 ## The types a field may have
 
 - `int`, `float`, `bool`, `String`, vectors (`Vector2`, `Vector3`, `Vector2i`, `Vector3i`), `Quaternion`, `Color`, and
   their usual methods.
 - Enums: `enum ZoneKind { SAFE, REPAIR = 2, HAZARD }`, as field types, dictionary keys and `match` arms.
+  Use `ZoneKind` for a helper that takes or returns a zone. Where the signature says `int`, pass or return
+  `int(ZoneKind.REPAIR)` to use its number.
 - Other simulated nodes.
 - Typed arrays (`Array[Player]`), `Packed*Array`s and typed dictionaries (`Dictionary[String, int]`) of those (see
   [Collections](collections.md)). An untyped `Array` or `Dictionary` is refused (PGD0005, PGD0008).
@@ -212,5 +262,30 @@ static func recover(guard: Guard, stunnable: Stunnable, delta: float) -> void:  
 ```
 
 ## Data with no object
+
+### Reading a batch in a view
+
+One view can draw every bullet. Ask for the component each frame to get the same blended values a view would
+see. Copy a field into your own buffer for an instanced mesh, or read the batch once to build your own instance
+data. Rows can move when entities spawn or disappear. Use the returned count for this frame.
+
+Use the component and field names from the game. The extension packs the field in native code and replaces the
+contents of your packed array. For custom packing, `read` hands the callback a packed byte copy of the rows and
+the distance in bytes between them. `Simulated.find_all(Enemy)` still finds nodes.
+
+```gdscript
+var positions := PackedVector3Array()
+
+func _process(_delta: float) -> void:
+    var bullets := Purr.find_all("Bullet")
+    var count := bullets.copy_to(positions, "position")
+    # Upload positions for count instances.
+    bullets.read(func(bytes: PackedByteArray, stride: int) -> void:
+        # A Vector3 at offset 0, for a Bullet whose first field is position.
+        for i in count:
+            var x := bytes.decode_float(i * stride)
+            # Use x in your own layout.
+    )
+```
 
 A line the match can't run is refused before Play, at its line, with what to write instead.

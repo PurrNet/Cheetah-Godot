@@ -7,6 +7,13 @@ player's entity, keeps the chunks around it loaded for that player. A chunk is m
 fill it. Once nobody has been near it for a while, it goes, and you empty it. Each player is sent only the chunks near
 their viewers, with what you put in them.
 
+Put one `WorldStreamer` in the scene. The plain `Spawn` below creates only the components you give it.
+An empty `Explorer : SimulatedIdentity` and a `PurrChunkViewer` alone have no position and load **zero**
+chunks. Add the simulation's `Builtins.Transform` even at the origin. With the radius below, the viewer
+loads 75 chunks (5 x 3 x 5) and `Fill` puts islands in the 25 on layer zero.
+
+Give `Island : SimulatedIdentity` a `public string ChunkKey;` field. For a player node, see [Streaming around a packed scene](#streaming-around-a-packed-scene).
+
 ```csharp
 public partial class WorldStreamer : SimulatedIdentity
 {
@@ -21,7 +28,9 @@ public partial class WorldStreamer : SimulatedIdentity
     static void Join(Events.PlayerJoined e)
     {
         // The player's entity: two chunks to each side, one up and down, kept loaded around it
-        Spawn(new Explorer(), new PurrChunkViewer { Player = e.Player, Radius = new Vector3I(2, 1, 2) });
+        Spawn(new Explorer(),
+            new PurrNet.Cheetah.Builtins.Transform { localPosition = Vector3.Zero },
+            new PurrChunkViewer { Player = e.Player, Radius = new Vector3I(2, 1, 2) });
     }
 
     [On<Chunks.Loading>]
@@ -41,7 +50,88 @@ public partial class WorldStreamer : SimulatedIdentity
 }
 ```
 
+## Streaming around a packed scene
+
+Use this streamer in place of the first one. Save each class in its own file. Make two scenes with
+`Explorer` and `Island` on their respective Node3D roots. Assign both packed scenes on the streamer.
+The player scene supplies the transform. Set position and ownership before `AddSibling`, then add the
+viewer in the player's own `EarlySpawned` handler so it can read that owner.
+
+```csharp
+public partial class Explorer : SimulatedIdentity
+{
+    [On<Events.EarlySpawned>]
+    void Watch()
+    {
+        AddComponent(new PurrChunkViewer { Player = OwnerId, Radius = new Vector3I(1, 0, 0) });
+    }
+}
+```
+
+Keep the chunk key on the island so the streamer can remove it on unload.
+
+```csharp
+public partial class Island : SimulatedIdentity
+{
+    public string ChunkKey;
+}
+```
+
+Call `Chunks.Attach` after adding the island to the scene. The rule covers that entity only.
+If a nested sign has its own simulated identity, attach it to the chunk too. Parenting alone
+can leave the sign visible to players who cannot see the island.
+
+```csharp
+public partial class WorldStreamer : SimulatedIdentity
+{
+    [Export] public PackedScene ExplorerScene;
+    [Export] public PackedScene IslandScene;
+
+    [On<Events.EarlySpawned>]
+    void Configure() => Chunks.Size = 16f;
+
+    [On<Events.PlayerJoined>]
+    void Join(Events.PlayerJoined e)
+    {
+        var player = ExplorerScene.Instantiate<Explorer>();
+        player.Position = Vector3.Zero;
+        player.GiveOwnership(e.Player);
+        AddSibling(player);
+    }
+
+    [On<Chunks.Loading>]
+    void Fill(Chunk chunk)
+    {
+        var island = IslandScene.Instantiate<Island>();
+        island.Position = chunk.Center;
+        island.ChunkKey = chunk.Key;
+        AddSibling(island);
+        Chunks.Attach(island, chunk);
+    }
+
+    [On<Chunks.Unloading>]
+    void Empty(Chunk chunk)
+    {
+        foreach (var island in FindAll<Island>())
+            if (island.ChunkKey == chunk.Key)
+                island.QueueFree();
+    }
+}
+```
+
+This loads the player's chunk and its two X neighbours. To check a private component on a visible
+island, use `island.TryGetComponent(out Secret secret)` in a native view on the guest. The listen host
+has every component. See the [native view example](visibility.md).
+
 ## What a chunk has
+
+Each grid coordinate is the floor of the world coordinate divided by the chunk size. With 16 m
+chunks, chunk (0, 0, 0) covers `[0, 16)` on each axis and has center (8, 8, 8). At X = −0.1 m
+you are in column −1. At X = 16 m you are in column 1.
+
+A viewer with a Y radius of zero follows its current layer. If you populate only layer 0,
+a player descending to Y = −0.01 m on uneven ground stops seeing it. Give the viewer a Y
+radius of 1 to keep layer 0 in range while crossing between layers −1 and 0.
 
 | Member | What it is |
 |---|---|
@@ -62,6 +152,9 @@ public partial class WorldStreamer : SimulatedIdentity
   its player to another: the old chunks go after the linger, and the new ones are made and filled.
 - **The server holds every loaded chunk**, and each player only those near them. So chunks don't go together with
   host migration (see [When the host leaves](network.md#when-the-host-leaves)).
+- **Count nearby chunks locally** for a debug display. If a globally visible streamer changes a total
+  whenever a distant player loads or unloads chunks, other players can't predict those changes.
+  Their [projection repairs](visibility.md#predicting-without-a-secret) can rise even while they stand still.
 
 - `PurrChunkViewer` works on any entity with a place: a plain object, a body or a character controller. Its
   `dimension` moves it between dimensions.

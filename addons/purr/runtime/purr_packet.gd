@@ -132,14 +132,14 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 				if row < count and not t.is_empty():
 					var into: Dictionary = p.entities[row].components
 					var name: String = _owner_name(schema, t, kind)
-					var value := schema.decode(bytes, values + r * stride, t)
+					var value := schema._decode(bytes, values + r * stride, t, p)
 					if into.has(name):
 						into[name].merge(value, true)
 					else:
 						into[name] = value
 		elif (kind == SINGLETON or kind == SINGLETON_LOCAL) and not t.is_empty():
 			var name: String = _owner_name(schema, t, kind)
-			var value := schema.decode(bytes, body, t)
+			var value := schema._decode(bytes, body, t, p)
 			if p.singletons.has(name):
 				p.singletons[name].merge(value, true)
 			else:
@@ -157,7 +157,7 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 				if not et.is_empty():
 					p.events.append({"name": et.get("name", ""), "flags": bytes.decode_u32(r + 8),
 						"tick": bytes.decode_u32(r + 12), "birth": bytes.decode_u64(r + 16),
-						"lineage": bytes.decode_u64(r + 24), "fields": schema.decode(bytes, r + EVENT, et)})
+						"lineage": bytes.decode_u64(r + 24), "fields": schema._decode(bytes, r + EVENT, et, p)})
 				if record < EVENT:
 					p.error = "Purr: the view data has an event of only %d bytes. Build the game again." % record
 					return p
@@ -241,9 +241,22 @@ func _each(bytes: PackedByteArray, body: PackedByteArray, ef: Dictionary, schema
 	return out
 
 
-# STRINGS carries list payloads and UTF-8 bytes. The field stores a one-based entry handle.
+# The writer appends STRINGS after the values that reference it. Locate it once on the first
+# nonzero handle, so frames without payloads need no extra section walk.
 func _entry(bytes: PackedByteArray, handle: int) -> PackedByteArray:
-	if _strings_at < 0 or handle <= 0:
+	if handle <= 0:
+		return PackedByteArray()
+	if _strings_at == -1:
+		_strings_at = -2 # No table unless found below.
+		var at := _align8(HEADER + bytes.decode_u32(36) * ENTITY)
+		for i in bytes.decode_u32(40):
+			if at + SECTION > bytes.size():
+				break
+			if bytes.decode_u32(at) == STRINGS:
+				_strings_at = at
+				break
+			at = _align8(at + SECTION + bytes.decode_u32(at + 16))
+	if _strings_at < 0:
 		return PackedByteArray()
 	var count := bytes.decode_u32(_strings_at + 8)
 	var size := bytes.decode_u32(_strings_at + 16)

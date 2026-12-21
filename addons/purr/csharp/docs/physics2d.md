@@ -49,10 +49,13 @@ public partial class Jumper : SimulatedRigidBody2D
 | **One Way Collision**, on a shape or a tile's polygon | A one-way shape (One-way platforms, below) |
 | **Collision Layer** and **Collision Mask** | The same, met by Godot's rule, as in [3D](physics.md) |
 
-A body's own code reads and sets `linear_velocity`, `angular_velocity`, `rotation` and its place, pushes it by
+A rigid body's own code reads and sets `linear_velocity`, `angular_velocity`, `rotation` and its place, pushes it by
 `apply_central_impulse`, `apply_impulse(j, at)`, `apply_central_force`, `apply_force(f, at)`, `apply_torque` and
 `apply_torque_impulse` (a force lasts the tick's step, as Godot's), and sets its layers as in 3D. In C# they are
-`LinearVelocity`, `ApplyCentralImpulse` and the others; another node's body is pushed the same way.
+`LinearVelocity`, `ApplyCentralImpulse` and the others. Another node's rigid body is pushed the same way.
+Drive an animatable body by its position and rotation. Its motion during the physics step can push rigid bodies
+and carry them by friction. A crate can slip as the platform accelerates or reverses. Let friction move the crate
+instead of adding the platform's displacement to it each tick. The platform has no rigid body velocity or impulse members.
 
 **Refused, each with what to do:** a `WorldBoundaryShape2D` (PGD0087: a floor as wide as the level does it), a
 `SeparationRayShape2D`; a body's own center of mass (Custom) or inertia (PGD0092); a force or impulse on another class,
@@ -60,6 +63,12 @@ or with arguments that aren't Godot's (PGD0094); `rotation_degrees`, `transform`
 character's `linear_velocity` (PGD0015); a joint of another class, a spring of no stiffness or between bodies none of
 which moves (PGD0075); a joint whose Node A or B isn't a body (PGD0076); a 3D query or shape in a 2D game (PGD0077,
 PGD0089); a game with 2D bodies and 3D ones (PGD0091; PGC0002 in C#).
+
+To drive a platform that has no script, declare `[Export] public AnimatableBody2D Deck;` on the
+simulated controller and assign the platform in the Inspector. In a simulated method, use
+`Deck.GlobalPosition += new Vector2(dx, 0f);` where `dx` is the horizontal distance in pixels
+for this tick. To check the grip, compare how far the crate slips relative to the deck with
+its usual friction and with zero friction.
 
 ## One-way platforms
 
@@ -74,7 +83,10 @@ read: the match's physics holds a touch off in its own way.
 
 ## Joints
 
-Add Godot's 2D joints to your scene as usual. Node A and Node B are the two bodies:
+Add Godot's 2D joints to your scene. Set Node A and Node B to bodies in that scene, or leave one empty to
+anchor the other body to the world. The build reads the joints and their settings from the scene. To bring
+in a joint during play, instantiate a packed scene with a simulated root containing the joint and its bodies. Simulated code
+can't add, remove or retarget an individual joint on existing bodies.
 
 | Joint | In the match |
 |---|---|
@@ -110,6 +122,8 @@ radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30.
 
 A 2D body's **Collision Layer** and **Collision Mask** are read and set as in [3D](physics.md): `collision_layer`,
 `collision_mask`, `set_collision_layer_value` and `set_collision_mask_value` (in C# `CollisionLayer` and the others).
+
+For one-sided contacts with runtime layer changes, see the [Area query limits](physics.md#layers).
 
 ## Touches
 
@@ -201,8 +215,12 @@ Tick **Rewind** in the Inspector of each body that can be shot (or set `Rewind =
 - **100 pixels are a meter** to the match's physics, whose slop (half a pixel), speeds at rest and greatest speed are
   a meter's. A Godot 2D game's bodies are tens of pixels, which suits it.
 - **A character keeps a pixel** from what it stands on and walks into, where Godot's keeps its **Safe Margin** (0.08);
-  a character that starts touching something is moved a pixel up first. Its mask is the one the first node of its
-  class in the scene has.
+  a character that starts touching something is moved a pixel up first. Movement uses the character's own baked collision mask,
+  including on characters spawned from packed scenes.
+- **Moving a lift by writing its position** places it at the next position each tick. Rigid cargo can slip
+  through a thin lift if the lift moves farther each tick than the solver can push the cargo out. Try a
+  thicker platform or less travel per tick. Continuous collision detection on the cargo cannot reconstruct
+  the lift's path between position writes. Test the load separately from a character riding the lift.
 - **Friction and bounce mix another way**: friction as the square root of the two multiplied (Godot's takes the
   lesser), bounce as the greater (Godot's adds them, up to 1).
 - **Damping** slows a body by `v / (1 + c dt)` where Godot's slows it by `v (1 - c dt)`, and the physics takes four

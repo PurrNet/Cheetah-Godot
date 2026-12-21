@@ -3,8 +3,15 @@
 # Long work on another thread
 
 Building a chunk's mesh or a large level can take longer than a frame. Put that work in a `[Worker]` method and it runs on
-another thread, so the game doesn't stutter. Calling it starts it, and `await` gives you what it made. It's for what
-this machine shows, not for the match itself.
+another thread. Calling it starts it, and `await` gives you what it made. You can use it in a menu, an editor tool,
+or a view. You don’t need a running match.
+
+**Build the game first.** A worker needs its compiled code, even in the editor. If the code is missing or the
+arguments have changed, rebuild the Cheetah game. The call won’t run the original method on the caller’s thread.
+
+The worker gets a copy of the inputs when you call it. You can immediately reuse your array. To keep the worker’s
+changes, return the array and use the result of `await`. A call started before a match can finish after the match
+starts. On the web, enable cross-origin isolation so the browser can start WebAssembly threads.
 
 ```csharp
 using System.Collections.Generic;
@@ -61,7 +68,6 @@ public partial class Chunk : SimulatedIdentity
 - **A worker returns `PurrTask<T>` and isn't `async`.** Write `return mesh;` and the caller awaits it.
 - **If the object is destroyed or starts showing another entity, the result is dropped** and the method doesn't go
   on. A view is called again for the new entity.
-- **With no game running**, as in the editor, the worker's code runs at once where it is called.
 
 ## Where you can await one
 

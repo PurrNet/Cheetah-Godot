@@ -7,7 +7,12 @@ nearest walkable point, and whether a straight walk along the ground is blocked.
 machine gets the same path, to the bit.
 
 Up is +Y, and the triangles face up. Build one from a mesh made in code (see [Procedural geometry](geometry.md)),
-keep it in a field, and ask it things in a tick.
+keep it in a field, and query it each tick.
+
+The first corner is the start projected onto the mesh. On open ground a direct path usually
+has just two corners, the start and the goal. A turn can lie on a tile edge, and adjacent corners
+can coincide. Skip points already within reach. If none remain, stay put. On a partial path the
+last point is reachable even though the goal is beyond it.
 
 ```gdscript
 class_name Walker
@@ -33,8 +38,13 @@ func _build_nav() -> void:
 func _walk(_delta: float) -> void:
 	var corners: Array[Vector3] = []
 	var status := nav.find_path(position, goal, corners)
-	if status != Navigation.PathStatus.INVALID and corners.size() > 0:
-		next_corner = corners[0]
+	next_corner = position
+	if status != Navigation.PathStatus.INVALID:
+		for i in range(corners.size()):
+			if position.distance_to(corners[i]) <= 0.01:
+				continue
+			next_corner = corners[i]
+			break
 
 	blocked = nav.raycast(position, goal).hit
 	var near := nav.nearest(goal)

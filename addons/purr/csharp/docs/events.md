@@ -88,6 +88,11 @@ public partial class Arena : SimulatedIdentity
 Each `Match.Send` queues one event. At the end of the tick, `Begin` runs once for every matching `Arena` entity.
 A `static` handler with only the event or singleton parameters runs once per send, even if there are no arenas.
 
+On this machine, each matching instance currently shown hears the broadcast in its
+`[On<RoundOver>, Local]` method. Add `Verified` to wait for confirmation. For one banner per broadcast
+regardless of how many arenas are shown, subscribe once with `PurrEvents.Subscribe<RoundOver>`.
+An individual object's `Subscribe<RoundOver>` only hears events sent directly to that object.
+
 Use separate event types for broadcasts and targeted sends when a handler needs an entity. For example, send
 `RoundOver` to the match and `Hit` to one player. To wait inside a handler, send a separate event to that entity.
 
@@ -121,6 +126,12 @@ and a method marked `[On<T>, Local, Verified]` once the server confirmed it. A f
 | In the match | On every machine, in the match | Rules: health, score, spawning |
 | method marked `[On<T>, Local]` | On this machine, at once | Effects that should feel instant |
 | method marked `[On<T>, Local, Verified]` | On this machine, once the server confirmed it | What must never be wrong: a "you won" screen, an achievement |
+
+A confirmed event can arrive without a predicted one. For example, your machine may predict
+that a remote musician pressed no keys, then hear the chord only when the server confirms the tick.
+If you want immediate feedback for your own notes and one sound for each remote chord, play
+your own notes on prediction and other players' chords on confirmation. Include the player
+in the event so each handler can tell which sounds to play.
 
 Plain code, a HUD or a sound player, hears the match's events too, as predicted or once confirmed:
 

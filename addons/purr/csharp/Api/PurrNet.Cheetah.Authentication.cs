@@ -33,7 +33,7 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Lets the player in. <paramref name="account"/> must be unique to the player and never change, like a Steam
-        /// ID. A player who joins again with the same account gets their place back.
+        /// ID. A player who joins again with the same account gets their place back while the slot is still theirs.
         /// </summary>
         public static AuthenticationResult Accept(string account)
         {

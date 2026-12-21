@@ -22,8 +22,8 @@ var priority: int:
 			return
 		_priority = level
 		if _work != 0:
-			var runner = _sim()._runner()
-			if runner != null:
+			var runner = _owner
+			if is_instance_valid(runner):
 				runner.work_priority(_work, level)
 
 ## True from when `done` is emitted. For code that didn't await it in time: `if not task.finished: await task.done`.
@@ -54,6 +54,7 @@ var _given: Array = []        # the values it is passed
 var _starter := "worker"      # the call that made it, for what is said: `Simulated.<_starter>`
 var _handle := false          # `Simulated.start_worker` gave it: `done` is emitted, on a later frame
 var _priority := -1           # -1: not known yet, its worker's own
+var _owner: Object
 var _work := 0                # the runner's number of its work while that is pending
 var _returns := {}            # what its function says it returns (Simulated._worker_plan)
 var _state := _PENDING
@@ -70,15 +71,14 @@ func cancel() -> void:
 		return
 	_cancelled = true
 	if _work != 0:
-		var runner = _sim()._runner()
-		if runner != null:
+		var runner = _owner
+		if is_instance_valid(runner):
 			runner.work_end(_work)
 		_work = 0
 	_end()
 
 
-# Made by `Simulated.worker` (`handle` false: what awaits it goes on as soon as what it made is known, which is at the
-# call where no game takes the work) or by `Simulated.start_worker`
+# Simulated.worker waits directly. Simulated.start_worker gives a handle first.
 func _begin(fn: Callable, given: Array, starter: String, handle: bool) -> void:
 	_fn = fn
 	_given = given
@@ -90,7 +90,7 @@ func _begin(fn: Callable, given: Array, starter: String, handle: bool) -> void:
 	_start()
 
 
-# Starts its work on the game's worker threads; where no game takes it, the function is plain GDScript, and runs here.
+# Starts only compiled work.
 # Again for each build of the game loaded while it runs (_hear)
 func _start() -> void:
 	var target := _fn.get_object()
@@ -101,11 +101,11 @@ func _start() -> void:
 		return
 	var method := _fn.get_method()
 	var home := (target if target is Script else target.get_script()) as Script
-	var runner = _sim()._runner()
+	_owner = _sim()._worker_host()
+	var runner = _owner
 	if runner == null:
-		if _priority < 0:
-			_priority = _sim()._priority_of(home, method, null, "")
-		_know(_fn.callv(_given))   # no game runs
+		push_error("Purr: can't start compiled worker %s. Install the Cheetah addon and rebuild the game. Web builds need threads and cross-origin isolation." % method)
+		_know(null)
 		return
 	var plan = _sim()._plan(home, method)
 	# The nearest class's that the game has: a child that writes the function again has its own worker
@@ -117,18 +117,13 @@ func _start() -> void:
 	if _priority < 0:
 		_priority = _sim()._priority_of(home, method, runner, worker_name)
 	if worker_name == "":
-		if not _sim()._state().said.has(plan[0][0]):
-			_sim()._state().said[plan[0][0]] = true
-			push_warning("Purr: `%s` isn't a worker of the running game, so it runs on the main thread and holds the frame. Build the game again." % method)
-		_know(_fn.callv(_given))
+		push_error("Purr: no compiled worker for %s. Build the game again." % method)
+		_know(null)
 		return
 	_returns = plan[1]
 	_work = runner.work_start(worker_name, _priority, _given, _hear)
 	if _work == 0:
-		if not _sim()._state().said.has(worker_name):
-			_sim()._state().said[worker_name] = true
-			push_warning("Purr: the game's worker didn't take what `%s` was passed (the error before this says which value), so it runs on the main thread and holds the frame." % method)
-		_know(_fn.callv(_given))
+		_know(null)
 
 
 # The runner says once what became of its work: 2 with what the worker returned, 3 for values the game's build

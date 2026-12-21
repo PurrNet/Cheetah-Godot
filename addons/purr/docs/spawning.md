@@ -7,6 +7,12 @@ from the end of the tick: every machine shows it from then on.
 
 ## An object for each player
 
+When the host plays too, the match handles that player's join at the end of the first tick.
+If a scene object increments `age` from zero every tick, its join handler already sees `1`.
+A check for `age == 0` would skip the first player. For setup that should happen only once,
+store a flag in the match and set it when you create the objects. A checkpoint keeps the flag
+alongside those objects.
+
 Hear each player join, make their object, and give it to them:
 
 ```gdscript
@@ -30,10 +36,20 @@ func _on_player_joined(player: int) -> void:
 	joined += 1
 ```
 
-Use the new node only between instantiating it and adding it (`add_child`/`AddChild`, or
-`add_sibling`/`AddSibling`): set it up there, and don't use it after that line. The build bakes the scene's own
-nodes, colliders and Inspector values, so what the editor shows is what spawns; what you set before adding it goes
-over them.
+The build bakes the scene's nodes, colliders and Inspector values. Set the new node's initial values
+between instantiating it and adding it. They override the Inspector values.
+The root keeps the position and rotation saved in the packed scene. Setting only its position keeps
+its rotation, and setting only its rotation keeps its position. When you add a simulated child to a
+simulated parent and neither is a physics body, both values are local to that parent.
+For example, a 2D stamp saved at (36, 22) with a rotation of 0.75 radians keeps that rotation
+when you override only its position. If you override only the rotation, its local offset stays (36, 22).
+
+In simulated GDScript, the local returned by `instantiate()` is only for setting up and adding the node.
+You can write `p.number = joined` before adding it. You can't save the node itself in a field
+(`last_player = p`), either before or after `add_child(p)` or `add_sibling(p)` (PGD0065).
+
+To find that player later, save its number when you spawn it. On a later tick, loop over
+`Simulated.find_all(Player)` and compare each player's `number` with the saved number.
 
 Where it goes is the line that adds it, as in Godot:
 
@@ -63,6 +79,8 @@ func _ready() -> void:
 
 func _on_player_left(player: int) -> void:
 	if owner_id == player:
+		for board: Scoreboard in Simulated.find_all(Scoreboard):
+			board.record_exit()
 		queue_free()
 ```
 
@@ -70,6 +88,21 @@ func _on_player_left(player: int) -> void:
 reference to it, as an entity you hold is. This machine's code (a HUD, a `_process`) doesn't destroy what the
 match has: it sends a [command](commands.md) that does. For an explosion or a sound as it goes, hear its destroyed
 event in a function connected with `Simulated.local(<signal>, fn)` in `_ready` ([Events](events.md)).
+
+Put one `Scoreboard` in the main scene alongside `Arena` to count departures. The player updates it
+before leaving. Keeping that counter separate lets `Arena` spawn a `Player` without `Player` having
+to look up `Arena` in return. That cycle can [crash Godot 4.7.2 at exit](testing.md).
+
+```gdscript
+class_name Scoreboard
+extends SimulatedIdentity
+
+var departures := 0
+
+
+func record_exit() -> void:
+	departures += 1
+```
 
 `other.queue_free()` destroys another simulated node. A `player_joined` or `player_left` handler runs once for each node
 of its script, and changes that node's own state, as `queue_free()` here: one that `await`s and then changes its node
@@ -109,8 +142,14 @@ func _on_player_joined(player: int) -> void:
   it is for views and `_process`.
 - In the match's code, compare players (`owner_id`, a field that holds one) with `==` and `!=`. A player isn't a number
   to count with: for a seat or a color, keep a field of your own, `var slot: int`.
-- In plain scripts `owner_id` is an `int`, and 0 means nobody.
-- `give_ownership(player)` and `remove_ownership()` change the owner during the match, in the match's code.
+- Plain scripts read `owner_id` and fields holding a player as integers starting at 1. **0 means nobody.**
+  For example, assigning the player from `player_joined` to `second` makes it a player field even if you
+  declared it as an `int`. Initialize it with `var second := 0` and wait for `board.second != 0` in a test.
+  A negative value such as `-1` also means nobody in the simulation and reads back as 0, so
+  `board.second != -1` can pass before the guest arrives.
+- `give_ownership(player)` and `remove_ownership()` queue ownership changes. In the same handler,
+  `owner_id` can still read the previous owner. To give a player both an explorer and its compass,
+  call `explorer.give_ownership(player)` and `compass.give_ownership(player)` with the same argument.
 
 A player takes or hands back an object by sending a command: see [Commands](commands.md).
 
@@ -146,6 +185,9 @@ func _shoot(_delta: float) -> void:
 This machine's code finds them too, to show them:
 
 `Simulated.find_all(Target)` in a HUD's `_process`.
+
+The order can differ from the scene tree. To fill the lowest free seat, compare a seat number on each
+free object instead of taking the first one you find.
 
 Walk it with a typed `for` (`for t: Target in Simulated.find_all(Target):`), in the match's code and in `_process`.
 `size()` counts them and `is_empty()` says there are none. To keep some of them, put them in a typed array

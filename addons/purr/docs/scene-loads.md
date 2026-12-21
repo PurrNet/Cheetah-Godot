@@ -57,7 +57,6 @@ class_name Score
 extends SimulatedIdentity
 
 var points := 0
-var kept := false
 
 
 func _ready() -> void:
@@ -65,11 +64,10 @@ func _ready() -> void:
 
 
 func _setup() -> void:
-	for other: Score in Simulated.find_all(Score):
-		if other != self and other.kept:
-			queue_free()   # The next scene's copy: the kept one is there
-			return
-	kept = true
+	# This node starts in the opening scene and lives for the whole match.
+	if Match.tick > 0:
+		queue_free()   # A later scene brought another copy
+		return
 	reparent(get_tree().root)
 ```
 
@@ -127,6 +125,12 @@ func _spawning(_delta: float) -> void:
 
 The scene's nodes as this machine holds them, `current_scene` itself, its children and its other members, are an
 error in simulated code that says what to write: find a scene's nodes with `Simulated.find_all(Type)`.
+
+In a view or test, Godot can give the new root a generated name such as `@Node2D@2` during a reload.
+To check a reload of the same file, save the old root's instance ID first. Wait with a timeout for a
+non-null current scene with the expected file path and a different instance ID. In GDScript use
+`scene_file_path` and `get_instance_id()`. In C# use `SceneFilePath` and `GetInstanceId()`.
+Instance IDs belong to one running process. Compare them only on that machine.
 
 ## What isn't written in simulated code
 

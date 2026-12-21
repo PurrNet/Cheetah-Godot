@@ -65,6 +65,14 @@ Spawn `Explorer` as in [Spawning](spawning.md), with its owner given. In the two
 
 ## What a chunk has
 
+Each grid coordinate is the floor of the world coordinate divided by the chunk size. With 16 m
+chunks, chunk (0, 0, 0) covers `[0, 16)` on each axis and has center (8, 8, 8). At X = −0.1 m
+you are in column −1. At X = 16 m you are in column 1.
+
+A viewer with a Y radius of zero follows its current layer. If you populate only layer 0,
+a player descending to Y = −0.01 m on uneven ground stops seeing it. Give the viewer a Y
+radius of 1 to keep layer 0 in range while crossing between layers −1 and 0.
+
 | Member | What it is |
 |---|---|
 | `chunk.at` | Its place on the grid of chunks (`Vector3i`) |
@@ -83,6 +91,9 @@ Spawn `Explorer` as in [Spawning](spawning.md), with its owner given. In the two
   its player to another: the old chunks go after the linger, and the new ones are made and filled.
 - **The server holds every loaded chunk**, and each player only those near them. So chunks don't go together with
   host migration (see [When the host leaves](network.md#when-the-host-leaves)).
+- **Count nearby chunks locally** for a debug display. If a globally visible streamer changes a total
+  whenever a distant player loads or unloads chunks, other players can't predict those changes.
+  Their [projection repairs](visibility.md#predicting-without-a-secret) can rise even while they stand still.
 
 - `Chunks.set_viewer(node, player, radius, dimension)` makes a node a viewer, or changes it; `Chunks.remove_viewer(node)`
   stops it.

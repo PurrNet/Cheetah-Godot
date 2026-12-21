@@ -172,6 +172,12 @@ and a function connected with `Simulated.verified(<signal>, fn)` in `_ready` onc
 | function connected with `Simulated.local(<signal>, fn)` in `_ready` | On this machine, at once | Effects that should feel instant |
 | function connected with `Simulated.verified(<signal>, fn)` in `_ready` | On this machine, once the server confirmed it | What must never be wrong: a "you won" screen, an achievement |
 
+A confirmed event can arrive without a predicted one. For example, your machine may predict
+that a remote musician pressed no keys, then hear the chord only when the server confirms the tick.
+If you want immediate feedback for your own notes and one sound for each remote chord, play
+your own notes on prediction and other players' chords on confirmation. Include the player
+in the event so each handler can tell which sounds to play.
+
 A `static var` watched in the match with `Simulated.changed` is the whole match's: its function runs once for every
 node of the script, and may do what a handler of a whole match's signal does (To the whole match, above).
 

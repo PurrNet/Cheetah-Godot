@@ -1,8 +1,10 @@
 // Runtime bridge between Godot C# simulated scripts / UI and the shared /root/Purr (PurrRunner) autoload.
 using System;
 using System.Collections.Generic;
+using Expression = System.Linq.Expressions.Expression;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Godot;
 
 namespace PurrNet.Cheetah
@@ -10,12 +12,31 @@ namespace PurrNet.Cheetah
     /// <summary>What the runner asks of the game's C# that is no node's. Called by the addon's own script of the
     /// game's assembly (csharp/PurrCSharpGlobals.cs), which the runner loads by its path; nothing a game calls.</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public static class PurrGlobals
+    public sealed class PurrGlobals
     {
         public static void DispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
             => PurrGodotBridge.DispatchGlobalEvent(eventName, fields, predicted, verified);
 
         public static void SyncStatics(Godot.Collections.Dictionary singletons) => PurrGodotBridge.SyncStatics(singletons);
+
+        // A runner owns its node references. Reflection and delegate caches alone are shared.
+        readonly PurrGodotBridge.Presentation presentation = new PurrGodotBridge.Presentation();
+
+        public bool RegisterSlot(int slot, Node node, long birth, long lineage,
+            Godot.Collections.Dictionary compMap, Godot.Collections.Array compNodes)
+            => presentation.RegisterSlot(slot, node, birth, lineage, compMap, compNodes);
+
+        public void UnregisterSlot(int slot) => presentation.UnregisterSlot(slot);
+
+        public void ClearLeaving() => presentation.ClearLeaving();
+
+        public void ClearSlots() => presentation.ClearSlots();
+
+        public void BindFields(Godot.Collections.Array names) => presentation.BindFields(names);
+
+        public void ApplyFields(Godot.Collections.Array changes) => presentation.ApplyFields(changes);
+
+        public void DispatchAllViews() => presentation.DispatchAllViews();
     }
 
     internal static class PurrGodotBridge
@@ -201,26 +222,42 @@ namespace PurrNet.Cheetah
             runner.Call("command_raw", command, birth, lineage, arr);
         }
 
+        // The player's input (Session.SetInput): its fields by name, as a command's struct crosses. One Dictionary an input
+        // type, filled again each time
+        static class GivenInput<T> where T : struct, IInput
+        {
+            static readonly StructInfo Info = StructInfoFor(typeof(T));
+            static readonly string Name = (typeof(T).FullName ?? typeof(T).Name).Replace('+', '.');
+            static Godot.Collections.Dictionary fields;
+
+            internal static bool Give(in T input)
+            {
+                var runner = Runner();
+                if (runner == null)
+                {
+                    GD.PushError($"Purr: can't set the input {typeof(T).Name}, as " + NoRunner());
+                    return false;
+                }
+                fields ??= new Godot.Collections.Dictionary();
+                object boxed = input;
+                foreach (var (field, _) in Info.Fields) fields[field.Name] = ToVariant(field.GetValue(boxed));
+                foreach (var property in Info.InputProperties) fields[property.Name] = ToVariant(property.GetValue(boxed));
+                return runner.Call("input_raw", Name, fields).AsBool();
+            }
+        }
+
+        internal static bool SetInput<T>(in T input) where T : struct, IInput => GivenInput<T>.Give(input);
+
         // ---- Workers (PurrTask.cs): started through the runner, and done by what it calls back ----
 
-        static readonly HashSet<string> WorkersSaid = new HashSet<string>(StringComparer.Ordinal); // Each said once
-
-        // Starts the running game's worker `worker` (the name its code has there) for `method` (as the game's C# says
-        // it, for what is said). False where no game runs, which is no fault, and where the game hasn't the worker or
-        // didn't take a value, which is said: the caller runs the method's own C#.
-        internal static bool WorkStart<T>(string worker, string method, int priority, object[] values, out PurrTask<T> task)
+        internal static PurrTask<T> WorkStart<T>(string worker, string method, int priority, object[] values)
         {
-            task = default;
-            var runner = Runner();
+            GodotObject runner = Runner();
             var game = runner?.Get("simulation").AsGodotObject();
             if (game == null || !game.Call("is_running").AsBool())
-                return false;
-            if (!runner.Call("has_worker", worker).AsBool())
-            {
-                if (WorkersSaid.Add(worker))
-                    GD.PushWarning($"Purr: {method} is a [Worker], and the running game hasn't it, so its work runs on Godot's main thread. Build the game again.");
-                return false;
-            }
+                runner = GD.Load<Script>("res://addons/purr/runtime/simulated.gd")?.Call("_worker_host").AsGodotObject();
+            if (runner == null || !runner.Call("has_worker", worker).AsBool())
+                throw new InvalidOperationException($"Can't start compiled [Worker] {method}. Rebuild the Cheetah game with the addon installed.");
             var given = new Godot.Collections.Array();
             if (values != null)
             {
@@ -231,15 +268,13 @@ namespace PurrNet.Cheetah
             long work = runner.Call("work_start", worker, priority, given,
                 Callable.From<long, Variant>((became, value) => WorkDone(state, method, became, value))).AsInt64();
             if (work == 0)
-            {
-                if (WorkersSaid.Add(worker))
-                    GD.PushWarning($"Purr: {method}'s work runs on Godot's main thread, since the game's worker didn't take what it was passed. The error before this says which value.");
-                return false;
-            }
+                throw new InvalidOperationException($"The compiled worker {method} rejected its inputs. Check the argument types and rebuild the Cheetah game.");
             if (state.Waits)
+            {
+                state.workerHost = runner;
                 state.work = work;
-            task = new PurrTask<T>(state);
-            return true;
+            }
+            return new PurrTask<T>(state);
         }
 
         // What the runner says of a work once: 2 with what the worker returned, 3 for values it refused, 4 for work
@@ -247,6 +282,7 @@ namespace PurrNet.Cheetah
         static void WorkDone<T>(TaskState<T> state, string method, long became, Variant value)
         {
             state.work = 0;
+            state.workerHost = null;
             if (became == 2)
             {
                 try
@@ -266,8 +302,7 @@ namespace PurrNet.Cheetah
                 state.Abandon();
         }
 
-        internal static void WorkEnd(long work) => Runner()?.Call("work_end", work);
-        internal static void WorkPriority(long work, int priority) => Runner()?.Call("work_priority", work, priority);
+
 
         // Commands and workers share the schema's field names. Packed arrays cross whole, and an array
         // of game structs crosses as one Dictionary per element, just like a single struct argument.
@@ -317,8 +352,51 @@ namespace PurrNet.Cheetah
             return fields;
         }
 
+        // FindAll also accepts node classes, so bind the struct-only cast once per component.
+        static ReadOnlySpan<T> CastBytes<T>(byte[] bytes) where T : struct => MemoryMarshal.Cast<byte, T>(bytes);
+
+        internal static class Component<T>
+        {
+            internal delegate ReadOnlySpan<T> Reader(byte[] bytes);
+            internal static readonly Reader Cast = (Reader)typeof(PurrGodotBridge)
+                .GetMethod(nameof(CastBytes), BindingFlags.Static | BindingFlags.NonPublic)
+                .MakeGenericMethod(typeof(T)).CreateDelegate(typeof(Reader));
+            internal static readonly string Layout = Describe();
+
+            static string Describe()
+            {
+                var type = typeof(T);
+                if (!typeof(IComponent).IsAssignableFrom(type) || !type.IsLayoutSequential ||
+                    RuntimeHelpers.IsReferenceOrContainsReferences<T>()) return null;
+                var fields = type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var parts = new List<string>();
+                foreach (var f in fields)
+                {
+                    var t = f.FieldType;
+                    string name = t == typeof(int) ? "int" : t == typeof(uint) ? "uint" :
+                        t == typeof(float) ? "float" : t == typeof(byte) ? "byte" :
+                        t == typeof(Vector2) ? "float2" : t == typeof(Vector3) ? "float3" :
+                        t == typeof(Vector4) ? "float4" : t == typeof(Quaternion) ? "quaternion" : null;
+                    if (name == null) return null;
+                    parts.Add($"{f.Name}:{name}@{Marshal.OffsetOf(type, f.Name)}");
+                }
+                parts.Sort(StringComparer.Ordinal);
+                return Marshal.SizeOf(type) + "/" + string.Join(",", parts);
+            }
+        }
+
         internal static Found<T> FindAll<T>()
         {
+            if (typeof(T).IsValueType)
+            {
+                var runner = Runner();
+                if (runner == null) return default;
+                var layout = Component<T>.Layout;
+                if (layout == null)
+                    throw new InvalidOperationException($"Match.FindAll<{typeof(T).Name}>() needs a sequential IComponent with numeric or vector fields. Project other values in simulated code.");
+                using var result = runner.Call("_component_bytes", typeof(T).FullName, typeof(T).Name, layout);
+                return new Found<T>(result.AsByteArray());
+            }
             var list = new List<T>();
             var tree = Engine.GetMainLoop() as SceneTree;
             var root = tree?.CurrentScene;
@@ -356,6 +434,7 @@ namespace PurrNet.Cheetah
             readonly MethodInfo method;
             readonly Type[] types;
             readonly object[] args;
+            readonly Action<object[]> fastInvoke;
             readonly List<Type> with = new List<Type>();
             readonly List<Type> without = new List<Type>();
             readonly bool? owned;
@@ -365,14 +444,31 @@ namespace PurrNet.Cheetah
             readonly ConditionalWeakTable<Node, TaskState> began;
             TaskState once;
 
+            public bool PerEntity => types.Length != 0 || with.Count != 0;
+
             public StaticView(MethodInfo method)
             {
                 this.method = method;
-                types = Array.ConvertAll(method.GetParameters(), p =>
-                    p.ParameterType.IsByRef ? p.ParameterType.GetElementType() : p.ParameterType);
+                var ps = method.GetParameters();
+                bool hasByRef = false;
+                types = new Type[ps.Length];
+                for (int i = 0; i < ps.Length; i++)
+                {
+                    if (ps[i].ParameterType.IsByRef)
+                    {
+                        hasByRef = true;
+                        types[i] = ps[i].ParameterType.GetElementType();
+                    }
+                    else
+                    {
+                        types[i] = ps[i].ParameterType;
+                    }
+                }
                 args = new object[types.Length];
                 waits = method.ReturnType == typeof(PurrTask);
                 if (waits) began = new ConditionalWeakTable<Node, TaskState>();
+                else if (!hasByRef && method.ReturnType == typeof(void) && !method.IsGenericMethod)
+                    fastInvoke = BindStaticVoid(method, types);
                 foreach (var a in method.GetCustomAttributesData())
                 {
                     var t = a.AttributeType;
@@ -386,6 +482,20 @@ namespace PurrNet.Cheetah
                 }
             }
 
+            static Action<object[]> BindStaticVoid(MethodInfo method, Type[] types)
+            {
+                if (!RuntimeFeature.IsDynamicCodeSupported) return null;
+                try
+                {
+                    var values = Expression.Parameter(typeof(object[]));
+                    var args = new Expression[types.Length];
+                    for (int i = 0; i < types.Length; i++)
+                        args[i] = Expression.Convert(Expression.ArrayIndex(values, Expression.Constant(i)), types[i]);
+                    return Expression.Lambda<Action<object[]>>(Expression.Call(method, args), values).Compile();
+                }
+                catch (NotSupportedException) { return null; }
+            }
+
             static bool CanBind(Type type, Type root) => type == typeof(Entity) ||
                 type.IsAssignableFrom(root) || typeof(SimulatedComponent).IsAssignableFrom(type);
 
@@ -396,10 +506,18 @@ namespace PurrNet.Cheetah
                 return true;
             }
 
-            static Node Find(Type type, Node root)
+            static Node Find(Type type, Node root, Node[] comps)
             {
                 if (type.IsInstanceOfType(root)) return root;
                 if (!typeof(SimulatedComponent).IsAssignableFrom(type)) return null;
+                if (comps != null)
+                {
+                    for (int i = 0; i < comps.Length; i++)
+                    {
+                        var c = comps[i];
+                        if (c != null && GodotObject.IsInstanceValid(c) && type.IsInstanceOfType(c)) return c;
+                    }
+                }
                 // A component on a plain node's entity (Carrier): the others are beside it
                 if (root is SimulatedComponent && Carrier(root) is Node up) root = up;
                 for (int i = 0, count = root.GetChildCount(); i < count; i++)
@@ -411,27 +529,27 @@ namespace PurrNet.Cheetah
             }
 
             // Whether the node is one the view runs for, with what it takes of it in `args`
-            bool Meets(Node node)
+            bool Meets(Node node, Node[] comps)
             {
                 var script = (ISimulatedNode)node;
                 if (owned.HasValue && owned.Value != script.IsOwner) return false;
-                foreach (var t in with) if (Find(t, node) == null) return false;
-                foreach (var t in without) if (Find(t, node) != null) return false;
+                foreach (var t in with) if (Find(t, node, comps) == null) return false;
+                foreach (var t in without) if (Find(t, node, comps) != null) return false;
                 for (int i = 0; i < types.Length; i++)
                 {
-                    args[i] = types[i] == typeof(Entity) ? (object)script.Entity : Find(types[i], node);
+                    args[i] = types[i] == typeof(Entity) ? (object)script.Entity : Find(types[i], node, comps);
                     if (args[i] == null) return false;
                 }
                 return true;
             }
 
-            public void Invoke(Node node, bool first)
+            public void Invoke(Node node, bool first, Node[] comps = null)
             {
-                bool each = types.Length != 0 || with.Count != 0;
+                bool each = PerEntity;
                 if (!each && !first) return;
                 try
                 {
-                    bool meets = Meets(node);
+                    bool meets = Meets(node, comps);
                     if (waits)
                     {
                         TaskState waiting = once;
@@ -443,6 +561,11 @@ namespace PurrNet.Cheetah
                         }
                     }
                     if (!meets) return;
+                    if (!waits && fastInvoke != null)
+                    {
+                        fastInvoke(args);
+                        return;
+                    }
                     var returned = method.Invoke(null, args);
                     if (!waits) return;
                     var task = Began(returned, each ? node : null);
@@ -477,30 +600,416 @@ namespace PurrNet.Cheetah
         sealed class NodeDispatchInfo
         {
             public readonly List<StaticView> StaticViews = new List<StaticView>();
-            public readonly List<MethodInfo> Views = new List<MethodInfo>();
+            public bool HasPerEntityStatic;
+            public readonly List<Func<Node, object>> Views = new List<Func<Node, object>>();
             public bool Waits; // One of Views is `async PurrTask`
-            public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified)>> LocalHandlers
-                = new Dictionary<string, List<(MethodInfo, Type, bool)>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, List<(MethodInfo Method, Type EventType, bool Verified, bool TakesEvent)>> LocalHandlers
+                = new Dictionary<string, List<(MethodInfo, Type, bool, bool)>>(StringComparer.Ordinal);
             public readonly Dictionary<string, List<(MethodInfo Method, Type FieldType, int ParamCount, bool Verified)>> LocalChangedHandlers
                 = new Dictionary<string, List<(MethodInfo, Type, int, bool)>>(StringComparer.Ordinal);
             public readonly Dictionary<string, FieldInfo> Fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
             public readonly Dictionary<string, PropertyInfo> Props = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
+            public readonly Dictionary<string, Setter> Setters = new Dictionary<string, Setter>(StringComparer.Ordinal);
+        }
+
+        static Func<Node, object> BindView(MethodInfo method)
+        {
+            if (RuntimeFeature.IsDynamicCodeSupported && !method.ContainsGenericParameters)
+            {
+                try
+                {
+                    var node = Expression.Parameter(typeof(Node));
+                    var call = Expression.Call(Expression.Convert(node, method.DeclaringType), method);
+                    Expression body = method.ReturnType == typeof(void)
+                        ? Expression.Block(call, Expression.Constant(null, typeof(object)))
+                        : Expression.Convert(call, typeof(object));
+                    return Expression.Lambda<Func<Node, object>>(body, node).Compile();
+                }
+                catch (NotSupportedException) { }
+            }
+            return node => method.Invoke(node, null);
+        }
+
+        // Bind only fields actually delivered by the match. Compiling all the engine's inherited
+        // properties on the first frame costs more than the fields a typical script synchronizes.
+        delegate void Setter(Node node, Variant value, Presentation presentation);
+        static readonly Setter Ignore = static (_, _, _) => { };
+
+        static Setter BindSetter(NodeDispatchInfo info, string name)
+        {
+            info.Fields.TryGetValue(name, out var field);
+            info.Props.TryGetValue(name, out var prop);
+            Type type = field?.FieldType ?? prop?.PropertyType;
+            if (type == null || typeof(Resource).IsAssignableFrom(type)) return Ignore;
+            if (RuntimeFeature.IsDynamicCodeSupported && field?.IsInitOnly != true)
+            {
+                // Keep scalar writes unboxed. The shared conversion handles collections and references.
+                string read = type == typeof(int) || type.IsEnum ? nameof(Variant.AsInt32)
+                    : type == typeof(float) ? nameof(Variant.AsSingle)
+                    : type == typeof(bool) ? nameof(Variant.AsBool)
+                    : type == typeof(long) ? nameof(Variant.AsInt64)
+                    : type == typeof(Vector2) ? nameof(Variant.AsVector2)
+                    : type == typeof(Vector3) ? nameof(Variant.AsVector3)
+                    : type == typeof(string) ? nameof(Variant.AsString)
+                    : null;
+                if (read != null)
+                {
+                    try
+                    {
+                        var node = Expression.Parameter(typeof(Node));
+                        var val = Expression.Parameter(typeof(Variant));
+                        MemberInfo member = (MemberInfo)field ?? prop;
+                        var target = Expression.MakeMemberAccess(Expression.Convert(node, member.DeclaringType), member);
+                        Expression converted = Expression.Call(val, read, null);
+                        if (type.IsEnum) converted = Expression.Convert(converted, type);
+                        return Expression.Lambda<Setter>(Expression.Assign(target, converted), node, val,
+                            Expression.Parameter(typeof(Presentation))).Compile();
+                    }
+                    catch (NotSupportedException) { }
+                }
+            }
+            return (node, value, presentation) =>
+            {
+                object converted = FromVariant(value, type, presentation);
+                if (converted == null ? type.IsValueType : !type.IsInstanceOfType(converted)) return;
+                if (field != null) field.SetValue(node, converted);
+                else prop.SetValue(node, converted);
+            };
+        }
+
+        static void SetField(NodeDispatchInfo info, Node node, string name, Variant value, Presentation presentation)
+        {
+            if (!info.Setters.TryGetValue(name, out var setter))
+                info.Setters[name] = setter = BindSetter(info, name);
+            setter(node, value, presentation);
+        }
+
+        struct SlotEntry
+        {
+            public Node Node;
+            public NodeDispatchInfo NodeInfo;
+            public ulong Birth;
+            public ulong Lineage;
+            public Dictionary<string, (Node Node, NodeDispatchInfo Info)> CompsByName;
+            public ViewEntry LastView;
+        }
+
+        sealed class ViewEntry
+        {
+            public int Slot;
+            public int Order;
+            public Node Node;
+            public Node[] Comps;
+            public NodeDispatchInfo Info;
+            public bool RunsStatic;
+            public bool HasPerNode;
+            public int Index;
+            public ViewEntry Previous;
+        }
+
+        internal sealed class Presentation
+        {
+            SlotEntry[] Slots = Array.Empty<SlotEntry>();
+            readonly Dictionary<(ulong, ulong), Node> ByEntity = new Dictionary<(ulong, ulong), Node>();
+            readonly Dictionary<(ulong, ulong), Node> LeavingByEntity = new Dictionary<(ulong, ulong), Node>();
+            readonly List<ViewEntry> ActiveViews = new List<ViewEntry>();
+            bool ActiveViewsDirty;
+
+            // Unlink only this slot's views. Re-sort once after all arrivals and departures.
+            void RemoveActiveViewsForSlot(int slot)
+            {
+                for (var e = Slots[slot].LastView; e != null; e = e.Previous)
+                {
+                    var last = ActiveViews[ActiveViews.Count - 1];
+                    ActiveViews[e.Index] = last;
+                    last.Index = e.Index;
+                    ActiveViews.RemoveAt(ActiveViews.Count - 1);
+                    ActiveViewsDirty = true;
+                }
+                Slots[slot].LastView = null;
+            }
+
+            bool TryAddViewEntry(int slot, int order, Node n, Node[] comps)
+            {
+                if (n == null || !(n is ISimulatedNode)) return false;
+                var info = InfoFor(n.GetType());
+                bool runsStatic = !(n is SimulatedComponent) || (Carrier(n) is Node up && FirstComponent(up) == n);
+                bool hasPerNode = info.Views.Count > 0 || (runsStatic && info.HasPerEntityStatic);
+                if (!hasPerNode && !(runsStatic && info.StaticViews.Count > 0)) return false;
+                var entry = new ViewEntry
+                {
+                    Slot = slot,
+                    Order = order,
+                    Node = n,
+                    Comps = comps,
+                    Info = info,
+                    RunsStatic = runsStatic,
+                    HasPerNode = hasPerNode,
+                    Index = ActiveViews.Count,
+                    Previous = Slots[slot].LastView,
+                };
+                Slots[slot].LastView = entry;
+                ActiveViews.Add(entry);
+                ActiveViewsDirty = true;
+                return true;
+            }
+
+            internal bool RegisterSlot(int slot, Node node, long birth, long lineage,
+                Godot.Collections.Dictionary compMap, Godot.Collections.Array compNodes)
+            {
+                if (slot < 0) return false;
+                if (slot >= Slots.Length)
+                {
+                    int next = Slots.Length == 0 ? 32 : Slots.Length * 2;
+                    while (next <= slot) next *= 2;
+                    Array.Resize(ref Slots, next);
+                }
+                RemoveActiveViewsForSlot(slot);
+                ref var prev = ref Slots[slot];
+                if (prev.Node != null && (prev.Birth != 0UL || prev.Lineage != 0UL))
+                {
+                    var prevKey = (prev.Birth, prev.Lineage);
+                    if (ByEntity.TryGetValue(prevKey, out var cur) && ReferenceEquals(cur, prev.Node))
+                        ByEntity.Remove(prevKey);
+                }
+
+                Dictionary<string, (Node Node, NodeDispatchInfo Info)> compsByName = null;
+                if (compMap != null && compMap.Count > 0)
+                {
+                    compsByName = new Dictionary<string, (Node, NodeDispatchInfo)>(compMap.Count, StringComparer.Ordinal);
+                    foreach (var kv in compMap)
+                    {
+                        if (kv.Value.AsGodotObject() is Node cn && GodotObject.IsInstanceValid(cn))
+                            compsByName[kv.Key.AsString()] = (cn, InfoFor(cn.GetType()));
+                    }
+                }
+                Node[] cnodes = null;
+                if (compNodes != null && compNodes.Count > 0)
+                {
+                    cnodes = new Node[compNodes.Count];
+                    for (int i = 0; i < compNodes.Count; i++)
+                        cnodes[i] = compNodes[i].AsGodotObject() as Node;
+                }
+
+                var nodeInfo = node is ISimulatedNode ? InfoFor(node.GetType()) : null;
+                ulong ub = unchecked((ulong)birth);
+                ulong ul = unchecked((ulong)lineage);
+                Slots[slot] = new SlotEntry
+                {
+                    Node = node,
+                    NodeInfo = nodeInfo,
+                    Birth = ub,
+                    Lineage = ul,
+                    CompsByName = compsByName,
+                };
+                if (node != null && (ub != 0UL || ul != 0UL))
+                    ByEntity[(ub, ul)] = node;
+
+                bool anyViews = TryAddViewEntry(slot, 0, node, cnodes);
+                if (cnodes != null)
+                {
+                    for (int i = 0; i < cnodes.Length; i++)
+                        anyViews |= TryAddViewEntry(slot, i + 1, cnodes[i], cnodes);
+                }
+                return anyViews;
+            }
+
+            internal void UnregisterSlot(int slot)
+            {
+                if ((uint)slot < (uint)Slots.Length)
+                {
+                    ref var entry = ref Slots[slot];
+                    if (entry.Node != null && (entry.Birth != 0UL || entry.Lineage != 0UL))
+                    {
+                        var key = (entry.Birth, entry.Lineage);
+                        if (ByEntity.TryGetValue(key, out var cur) && ReferenceEquals(cur, entry.Node))
+                            ByEntity.Remove(key);
+                        LeavingByEntity[key] = entry.Node;
+                    }
+                    RemoveActiveViewsForSlot(slot);
+                    entry = default;
+                }
+            }
+
+            internal void ClearLeaving() => LeavingByEntity.Clear();
+
+            internal void ClearSlots()
+            {
+                Array.Clear(Slots, 0, Slots.Length);
+                ByEntity.Clear();
+                LeavingByEntity.Clear();
+                ActiveViews.Clear();
+                ActiveViewsDirty = false;
+            }
+
+            (string Component, string Field)[] fields = Array.Empty<(string, string)>();
+
+            internal void BindFields(Godot.Collections.Array names)
+            {
+                fields = new (string, string)[names.Count / 2];
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    using var component = names[2 * i];
+                    using var field = names[2 * i + 1];
+                    fields[i] = (component.AsString(), field.AsString());
+                }
+            }
+
+            // Packed records are in the same order as named writes. Values that need the full
+            // Godot conversion (including node references) stay in the array after the records.
+            void ApplyPacked(ReadOnlySpan<int> words, Godot.Collections.Array changes)
+            {
+                // A setter can make a first FindAll request and change the next packet's selection.
+                var bindings = fields;
+                for (int i = 0; i + 3 < words.Length; i += 4)
+                {
+                    int slot = words[i], index = words[i + 1], kind = words[i + 2], bits = words[i + 3];
+                    if ((uint)slot >= (uint)Slots.Length || (uint)index >= (uint)bindings.Length) continue;
+                    ref var entry = ref Slots[slot];
+                    ref var field = ref bindings[index];
+                    Node node = entry.Node;
+                    NodeDispatchInfo info = entry.NodeInfo;
+                    if (entry.CompsByName != null && entry.CompsByName.TryGetValue(field.Component, out var comp))
+                        (node, info) = comp;
+                    if (info == null || !GodotObject.IsInstanceValid(node)) continue;
+                    try
+                    {
+                        using Variant value = kind switch
+                        {
+                            1 => (Variant)bits,
+                            2 => (Variant)BitConverter.Int32BitsToSingle(bits),
+                            _ => changes[bits],
+                        };
+                        SetField(info, node, field.Field, value, this);
+                    }
+                    catch (Exception ex) { GD.PushError($"Purr: could not set {node.GetType().Name}.{field.Field}: {ex}"); }
+                }
+            }
+
+            internal void ApplyFields(Godot.Collections.Array changes)
+            {
+                int n = changes?.Count ?? 0;
+                if (n == 0) return;
+#if NET8_0_OR_GREATER
+                // The managed indexer wraps a packed Variant and Obj copies its data into an int[].
+                // Borrow the first element from the nonempty array only to acquire a separate
+                // packed-array reference. It keeps the span valid even if a setter reenters Godot.
+                using var owner = Godot.NativeInterop.VariantUtils.CreateFromArray(changes);
+                unsafe
+                {
+                    ref readonly var first = ref owner.Array.Elements[0];
+                    if (first.Type == Variant.Type.PackedInt32Array)
+                    {
+                        using var packed = Godot.NativeInterop.NativeFuncs.godotsharp_variant_as_packed_int32_array(in first);
+                        ApplyPacked(new ReadOnlySpan<int>(packed.Buffer, packed.Size), changes);
+                        return;
+                    }
+                }
+#else
+                // The compiler's Godot stubs already hold the original managed array.
+                using var first = changes[0];
+                if (first.Obj is int[] words)
+                {
+                    ApplyPacked(words, changes);
+                    return;
+                }
+#endif
+                var slots = Slots;
+                for (int i = 0; i + 3 < n; i += 4)
+                {
+                    int slot = changes[i].AsInt32();
+                    if ((uint)slot >= (uint)slots.Length) continue;
+                    ref var entry = ref slots[slot];
+                    Node target = entry.Node;
+                    NodeDispatchInfo info = entry.NodeInfo;
+                    if (entry.CompsByName != null)
+                    {
+                        using var vComp = changes[i + 1];
+                        string compName = vComp.AsString();
+                        if (entry.CompsByName.TryGetValue(compName, out var cinfo))
+                        {
+                            target = cinfo.Node;
+                            info = cinfo.Info;
+                        }
+                    }
+                    if (target == null || info == null || !GodotObject.IsInstanceValid(target)) continue;
+                    using var vField = changes[i + 2];
+                    string fname = vField.AsString();
+                    if (string.IsNullOrEmpty(fname)) continue;
+                    using var val = changes[i + 3];
+                    try { SetField(info, target, fname, val, this); }
+                    catch (Exception ex) { GD.PushError($"Purr: could not set {target.GetType().Name}.{fname}: {ex}"); }
+                }
+            }
+
+            internal void DispatchAllViews()
+            {
+                if (ActiveViews.Count == 0) return;
+                if (ActiveViewsDirty)
+                {
+                    ActiveViews.Sort(static (a, b) => a.Slot != b.Slot ? a.Slot.CompareTo(b.Slot) : a.Order.CompareTo(b.Order));
+                    for (int i = 0; i < ActiveViews.Count; i++) ActiveViews[i].Index = i;
+                    ActiveViewsDirty = false;
+                }
+                bool first = true;
+                for (int i = 0; i < ActiveViews.Count; i++)
+                {
+                    var e = ActiveViews[i];
+                    if (e.Node == null || !GodotObject.IsInstanceValid(e.Node)) continue;
+                    if (e.HasPerNode || first)
+                    {
+                        try { DispatchViews(e.Node, e.Info, first, e.RunsStatic, e.Comps); }
+                        catch (Exception ex) { GD.PushError($"Purr: [View] on {e.Node.GetType().Name} failed: {ex}"); }
+                    }
+                    first = false;
+                }
+            }
+
+            internal Node Resolve(ulong birth, ulong lineage)
+            {
+                if (birth == 0UL && lineage == 0UL) return null;
+                var key = (birth, lineage);
+                if (ByEntity.TryGetValue(key, out var node) && GodotObject.IsInstanceValid(node)) return node;
+                if (LeavingByEntity.TryGetValue(key, out node) && GodotObject.IsInstanceValid(node)) return node;
+                var runner = Runner();
+                if (runner == null) return null;
+                using var found = runner.Call("_node_of_ids", unchecked((long)birth), unchecked((long)lineage));
+                return found.Obj as Node;
+            }
         }
 
         static readonly Dictionary<Type, NodeDispatchInfo> Cache = new Dictionary<Type, NodeDispatchInfo>();
+        static readonly Dictionary<string, StringName> ListenerGroups = new Dictionary<string, StringName>(StringComparer.Ordinal);
+
+        // The scene tree owns membership, including cleanup if a node is freed at shutdown.
+        // One group per event, even when a node hears both predicted and confirmed deliveries.
+        internal static void Listen(Node node, bool alive)
+        {
+            foreach (var name in InfoFor(node.GetType()).LocalHandlers.Keys)
+            {
+                if (!ListenerGroups.TryGetValue(name, out var group))
+                    ListenerGroups[name] = group = new StringName("_purr_local_" + name);
+                if (alive) node.AddToGroup(group);
+                else node.RemoveFromGroup(group);
+            }
+        }
 
         static NodeDispatchInfo InfoFor(Type type)
         {
             if (Cache.TryGetValue(type, out var info)) return info;
             info = new NodeDispatchInfo();
             foreach (var view in ViewsIn(type.Assembly))
-                if (view.Matches(type)) info.StaticViews.Add(view);
+            {
+                if (!view.Matches(type)) continue;
+                info.StaticViews.Add(view);
+                info.HasPerEntityStatic |= view.PerEntity;
+            }
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             foreach (var m in type.GetMethods(flags))
             {
                 if (m.GetCustomAttribute<ViewAttribute>() != null && m.GetCustomAttribute<NativeAttribute>() == null && m.GetParameters().Length == 0)
                 {
-                    info.Views.Add(m);
+                    info.Views.Add(BindView(m));
                     info.Waits |= m.ReturnType == typeof(PurrTask);
                 }
                 if (m.GetCustomAttribute<LocalAttribute>() != null)
@@ -534,8 +1043,10 @@ namespace PurrNet.Cheetah
                         var et = at.GetGenericArguments()[0];
                         string key = et.Name;
                         if (!info.LocalHandlers.TryGetValue(key, out var list))
-                            info.LocalHandlers[key] = list = new List<(MethodInfo, Type, bool)>();
-                        list.Add((m, et, verified));
+                            info.LocalHandlers[key] = list = new List<(MethodInfo, Type, bool, bool)>();
+                        var parameters = m.GetParameters();
+                        bool takesEvent = parameters.Length > 0;
+                        list.Add((m, et, verified || takesEvent && parameters[0].IsDefined(typeof(VerifiedAttribute), false), takesEvent));
                     }
                 }
             }
@@ -555,21 +1066,7 @@ namespace PurrNet.Cheetah
         {
             if (node == null || string.IsNullOrEmpty(name)) return;
             var info = InfoFor(node.GetType());
-            if (info.Fields.TryGetValue(name, out var fi))
-            {
-                if (typeof(Resource).IsAssignableFrom(fi.FieldType)) return;
-                object converted = FromVariant(value, fi.FieldType);
-                if (converted == null ? !fi.FieldType.IsValueType : fi.FieldType.IsInstanceOfType(converted))
-                    fi.SetValue(node, converted);
-                return;
-            }
-            if (info.Props.TryGetValue(name, out var pi))
-            {
-                if (typeof(Resource).IsAssignableFrom(pi.PropertyType)) return;
-                object converted = FromVariant(value, pi.PropertyType);
-                if (converted == null ? !pi.PropertyType.IsValueType : pi.PropertyType.IsInstanceOfType(converted))
-                    pi.SetValue(node, converted);
-            }
+            SetField(info, node, name, value, null);
         }
 
         internal static void SetNodeEntityField(Node node, string name, long birth, long lineage, GodotObject target)
@@ -595,28 +1092,24 @@ namespace PurrNet.Cheetah
 
         internal static void DispatchNodeViews(Node node, bool first)
         {
-            var info = InfoFor(node.GetType());
-            if (!info.Waits)
+            bool runsStatic = node is not SimulatedComponent || (Carrier(node) is Node up && FirstComponent(up) == node);
+            DispatchViews(node, InfoFor(node.GetType()), first, runsStatic, null);
+        }
+
+        static void DispatchViews(Node node, NodeDispatchInfo info, bool first, bool runsStatic, Node[] comps)
+        {
+            TaskState[] waits = null;
+            if (info.Waits && !NodeWaits.TryGetValue(node, out waits))
+                NodeWaits.Add(node, waits = new TaskState[info.Views.Count]);
+            for (int i = 0; i < info.Views.Count; i++)
             {
-                for (int i = 0; i < info.Views.Count; i++)
-                    info.Views[i].Invoke(node, null);
+                if (waits != null && Waiting(waits[i])) continue;
+                var result = info.Views[i](node);
+                if (waits != null) waits[i] = Began(result, node);
             }
-            else
-            {
-                if (!NodeWaits.TryGetValue(node, out var waits))
-                    NodeWaits.Add(node, waits = new TaskState[info.Views.Count]);
-                for (int i = 0; i < info.Views.Count; i++)
-                {
-                    if (Waiting(waits[i]))
-                        continue;
-                    waits[i] = Began(info.Views[i].Invoke(node, null), node);
-                }
-            }
-            // A SimulatedComponent child is on its parent's entity: a simulated parent's dispatch runs the static views,
-            // finding the child beside it (StaticView.Find), and on a plain node's entity the first child runs them, so
-            // they run once for the entity
-            if (node is SimulatedComponent && !(Carrier(node) is Node up && FirstComponent(up) == node)) return;
-            foreach (var view in info.StaticViews) view.Invoke(node, first);
+            // Keep the discovery order even when once-per-frame and per-entity views alternate.
+            if (runsStatic)
+                foreach (var view in info.StaticViews) view.Invoke(node, first, comps);
         }
 
         // The tasks of a node's [View]s that wait, in the order of its class's views: a view that waits isn't called
@@ -689,21 +1182,25 @@ namespace PurrNet.Cheetah
             }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
+            InvokeLocal(node, info, shortName, fields, predicted, verified);
+            InvokeSubscriptions(EntitySubs, node, shortName, fields, predicted, verified);
+        }
+
+        static void InvokeLocal(Node node, NodeDispatchInfo info, string shortName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
+        {
             if (info.LocalHandlers.TryGetValue(shortName, out var list))
             {
                 for (int i = 0; i < list.Count; i++)
                 {
-                    var (method, eventType, wantVerified) = list[i];
+                    var (method, eventType, wantVerified, takesEvent) = list[i];
                     if (wantVerified && !verified) continue;
                     if (!wantVerified && !predicted) continue;
-                    var ps = method.GetParameters();
-                    if (ps.Length == 0)
+                    if (!takesEvent)
                         method.Invoke(node, null);
                     else
                         method.Invoke(node, new[] { HydrateEvent(eventType, fields) });
                 }
             }
-            InvokeSubscriptions(EntitySubs, node, shortName, fields, predicted, verified);
         }
 
         internal static void DispatchGlobalEvent(string eventName, Godot.Collections.Dictionary fields, bool predicted, bool verified)
@@ -718,6 +1215,12 @@ namespace PurrNet.Cheetah
             }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
+            if (ListenerGroups.TryGetValue(shortName, out var group) && Engine.GetMainLoop() is SceneTree tree)
+            {
+                foreach (var node in tree.GetNodesInGroup(group))
+                    if (GodotObject.IsInstanceValid(node) && node is ISimulatedNode sim && sim.Alive)
+                        InvokeLocal(node, InfoFor(node.GetType()), shortName, fields, predicted, verified);
+            }
             InvokeGlobalSubscriptions(shortName, fields, predicted, verified);
         }
 
@@ -889,7 +1392,7 @@ namespace PurrNet.Cheetah
             return info;
         }
 
-        static object HydrateStruct(Type structType, Godot.Collections.Dictionary fields)
+        static object HydrateStruct(Type structType, Godot.Collections.Dictionary fields, Presentation presentation = null)
         {
             var inst = Activator.CreateInstance(structType);
             if (fields == null) return inst;
@@ -899,7 +1402,7 @@ namespace PurrNet.Cheetah
                 var (f, camel) = sinfo.Fields[i];
                 if (!fields.TryGetValue(f.Name, out var v) && !fields.TryGetValue(camel, out v))
                     continue;
-                object val = FromVariant(v, f.FieldType);
+                object val = FromVariant(v, f.FieldType, presentation);
                 if (val == null ? !f.FieldType.IsValueType : f.FieldType.IsInstanceOfType(val))
                     f.SetValue(inst, val);
             }
@@ -908,7 +1411,7 @@ namespace PurrNet.Cheetah
                 var (p, camel) = sinfo.Props[i];
                 if (!fields.TryGetValue(p.Name, out var v) && !fields.TryGetValue(camel, out v))
                     continue;
-                object val = FromVariant(v, p.PropertyType);
+                object val = FromVariant(v, p.PropertyType, presentation);
                 if (val == null ? !p.PropertyType.IsValueType : p.PropertyType.IsInstanceOfType(val))
                     p.SetValue(inst, val);
             }
@@ -1032,7 +1535,7 @@ namespace PurrNet.Cheetah
             }
         }
 
-        static object FromVariant(Variant v, Type target)
+        static object FromVariant(Variant v, Type target, Presentation presentation = null)
         {
             // A `T?`: nothing, the value, or as the game keeps one (a worker's result): its value and whether it's there
             var maybe = Nullable.GetUnderlyingType(target);
@@ -1040,8 +1543,8 @@ namespace PurrNet.Cheetah
             {
                 if (v.Obj == null) return null;
                 if (v.Obj is Godot.Collections.Dictionary kept && kept.Count == 2 && kept.TryGetValue("ok", out var there) && kept.TryGetValue("value", out var held))
-                    return there.AsBool() ? FromVariant(held, maybe) : null;
-                return FromVariant(v, maybe);
+                    return there.AsBool() ? FromVariant(held, maybe, presentation) : null;
+                return FromVariant(v, maybe, presentation);
             }
             if (target == typeof(byte)) return unchecked((byte)v.AsInt32());
             if (target == typeof(sbyte)) return unchecked((sbyte)v.AsInt32());
@@ -1067,7 +1570,6 @@ namespace PurrNet.Cheetah
             {
                 if (v.Obj is Entity ent) return ent;
                 if (v.Obj is ISimulatedNode sn) return sn.Entity;
-                if (v.AsGodotObject() is ISimulatedNode sn2) return sn2.Entity;
                 if (v.Obj is Godot.Collections.Dictionary ed)
                 {
                     long birth = ed.TryGetValue("birth", out var bv) ? bv.AsInt64() : 0L;
@@ -1093,7 +1595,7 @@ namespace PurrNet.Cheetah
                 var elemType = target.GetElementType();
                 var arr = Array.CreateInstance(elemType, srcArr.Count);
                 for (int i = 0; i < srcArr.Count; i++)
-                    arr.SetValue(FromVariant(srcArr[i], elemType), i);
+                    arr.SetValue(FromVariant(srcArr[i], elemType, presentation), i);
                 return arr;
             }
             if (target.IsGenericType)
@@ -1104,7 +1606,7 @@ namespace PurrNet.Cheetah
                     var elemType = target.GetGenericArguments()[0];
                     var list = (System.Collections.IList)Activator.CreateInstance(target);
                     for (int i = 0; i < srcList.Count; i++)
-                        list.Add(FromVariant(srcList[i], elemType));
+                        list.Add(FromVariant(srcList[i], elemType, presentation));
                     return list;
                 }
                 if (gen == typeof(HashSet<>) && v.Obj is Godot.Collections.Array srcSet)
@@ -1113,7 +1615,7 @@ namespace PurrNet.Cheetah
                     var set = Activator.CreateInstance(target);
                     var add = target.GetMethod("Add");
                     for (int i = 0; i < srcSet.Count; i++)
-                        add?.Invoke(set, new[] { FromVariant(srcSet[i], elemType) });
+                        add?.Invoke(set, new[] { FromVariant(srcSet[i], elemType, presentation) });
                     return set;
                 }
                 if (gen == typeof(Dictionary<,>) && v.Obj is Godot.Collections.Dictionary srcDict)
@@ -1121,20 +1623,24 @@ namespace PurrNet.Cheetah
                     var args = target.GetGenericArguments();
                     var dict = (System.Collections.IDictionary)Activator.CreateInstance(target);
                     foreach (var kv in srcDict)
-                        dict[FromVariant(kv.Key, args[0])] = FromVariant(kv.Value, args[1]);
+                        dict[FromVariant(kv.Key, args[0], presentation)] = FromVariant(kv.Value, args[1], presentation);
                     return dict;
                 }
             }
             if (typeof(GodotObject).IsAssignableFrom(target))
             {
-                var o = v.AsGodotObject();
-                return o != null && target.IsInstanceOfType(o) ? o : null;
+                object raw = v.Obj;
+                GodotObject obj = raw as GodotObject;
+                if (presentation != null && raw is Godot.Collections.Dictionary ed && ed.Count == 2 &&
+                    ed.TryGetValue("birth", out var b) && ed.TryGetValue("lineage", out var l))
+                    obj = presentation.Resolve(unchecked((ulong)b.AsInt64()), unchecked((ulong)l.AsInt64()));
+                return obj != null && target.IsInstanceOfType(obj) ? obj : null;
             }
             if (target.IsValueType && !target.IsPrimitive && !target.IsEnum)
             {
                 if (v.Obj != null && target.IsInstanceOfType(v.Obj)) return v.Obj;
                 if (v.Obj is Godot.Collections.Dictionary srcStruct)
-                    return HydrateStruct(target, srcStruct);
+                    return HydrateStruct(target, srcStruct, presentation);
                 return Activator.CreateInstance(target);
             }
             return v.Obj;

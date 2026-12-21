@@ -37,7 +37,8 @@ func _process(_delta: float) -> void:                  # every frame
 
 - **A function connected with `Simulated.local(<signal>, fn)` in `_ready`** hears an event of the match on this machine, as this machine predicted the tick: a rollback
   may take it back, so let it start an effect, not count. A function connected with `Simulated.verified(<signal>, fn)` in `_ready` hears it once the server confirmed
-  the tick, never taken back.
+  the tick. Network rollback can't take that confirmation back. Playing a [recording](testing.md)
+  can deliver the event again.
 - **A `_process`** runs on this machine every frame, reading the match's fields as this frame has them: a health
   bar, a panel shown while something is true, a model's wobble.
 - **A field whose name starts with `_`** is this machine's: never sent, rolled back or checked. Only this machine's code reads and
@@ -208,6 +209,9 @@ to read each knight with a `Health` component. You can omit the frame delta.
 
 To hear a knight's signal from a static system, select it with a typed parameter. The handler
 receives the signal arguments first, then components from the knight that sent it.
+The sending node also goes after the signal arguments. For example, if a basket emits two
+integers, a system using `Simulated.on` can receive them alongside two components with
+`static func store(a: int, b: int, basket: Basket, apple: Apple, pear: Pear) -> void:`.
 
 ```gdscript
 class_name KnightEffects

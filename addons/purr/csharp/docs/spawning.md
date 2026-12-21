@@ -7,6 +7,12 @@ from the end of the tick: every machine shows it from then on.
 
 ## An object for each player
 
+When the host plays too, the match handles that player's join at the end of the first tick.
+If a scene object increments `age` from zero every tick, its join handler already sees `1`.
+A check for `age == 0` would skip the first player. For setup that should happen only once,
+store a flag in the match and set it when you create the objects. A checkpoint keeps the flag
+alongside those objects.
+
 Hear each player join, make their object, and give it to them:
 
 ```csharp
@@ -28,13 +34,29 @@ public partial class Arena : SimulatedIdentity
 }
 ```
 
-Use the new node only between instantiating it and adding it (`add_child`/`AddChild`, or
-`add_sibling`/`AddSibling`): set it up there, and don't use it after that line. The build bakes the scene's own
-nodes, colliders and Inspector values, so what the editor shows is what spawns; what you set before adding it goes
-over them.
+The build bakes the scene's nodes, colliders and Inspector values. Set the new node's initial values
+between instantiating it and adding it. They override the Inspector values.
+The root keeps the position and rotation saved in the packed scene. Setting only its position keeps
+its rotation, and setting only its rotation keeps its position. When you add a simulated child to a
+simulated parent and neither is a physics body, both values are local to that parent.
+For example, a 2D stamp saved at (36, 22) with a rotation of 0.75 radians keeps that rotation
+when you override only its position. If you override only the rotation, its local offset stays (36, 22).
+
+When a packed scene spawns, a direct `SimulatedComponent` child shares the root's entity.
+Leave an exported reference from the root to that component empty. If the child needs its own
+entity (for example, a clue with separate visibility), make it a `SimulatedIdentity` on a Node3D
+and reassign the exported field in the Inspector.
+
+Put `[Export] public PackedScene PlayerScene;` on the node that spawns the player and assign the scene in
+the Inspector. Call `PlayerScene.Instantiate<Player>()` or `this.PlayerScene.Instantiate<Player>()`.
+The bake can't follow another node's field such as `arena.PlayerScene` (PGC0003).
 
 Keep `Instantiate<T>()`, the assignments and `AddSibling` or `AddChild` together in one block. Decide whether to
 spawn before calling `Instantiate<T>()`. If a value depends on a condition, compute it first.
+
+In Godot C#, you can save the reference after adding the node. GDScript doesn't support this step. For example, a crane with a `public Cargo Hooked;`
+field can write `AddSibling(crate); Hooked = crate;` and use `Hooked` on later ticks. Keep setup
+such as `crate.Position = hookPoint;` before `AddSibling(crate);`.
 
 ## Removing it when they leave
 
@@ -188,5 +210,8 @@ public partial class Crate : SimulatedIdentity
 
 Call it in the same tick as the move: a respawn, a portal, wrapping round the screen's edge. Another object is snapped
 through a reference to it.
+
+Call `Snap()` directly in a simulated `[Simulate]`, `[On<T>]` or `[Command]` method. If PCS0579 points
+to a helper, let the helper calculate the destination and move the snap into its caller, just after the move.
 
 `other.Entity.Snap()`.

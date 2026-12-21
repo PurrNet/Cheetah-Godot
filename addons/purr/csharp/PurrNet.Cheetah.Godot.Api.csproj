@@ -4,6 +4,7 @@
        treats PurrNet.Cheetah symbols as external API metadata rather than game source. -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>PurrNet.Cheetah.Godot.Api</AssemblyName>
     <RootNamespace>PurrNet.Cheetah</RootNamespace>
     <LangVersion>12.0</LangVersion>

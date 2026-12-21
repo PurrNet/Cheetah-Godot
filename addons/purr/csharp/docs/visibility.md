@@ -4,10 +4,18 @@
 
 What a player's machine receives, a cheater can read. `Visibility` keeps an object, or one part of its data, from
 being sent to the players who shouldn't have it: cards in a hand, a spy's intel, an enemy team's base. The server
-leaves hidden state out before it sends anything, so it never reaches their machine.
+leaves hidden state out of the data it sends. A guest can still calculate anything derived from public
+state and shared simulation code. See [predicting without a secret](#predicting-without-a-secret).
 
 First say who may see, with an `Audience`: everyone, nobody, one player, or a list of players. Then give it to what you
 hide.
+
+Publishing a component reveals every field in it. If you publish a score, keep the card that earned it
+in a separate private component. Check what the points themselves reveal, too. A perfect score against
+a public target can identify the card even when you never send its value.
+
+The fixed codes below make it easy to check who receives a component. Anyone with the game can read
+a constant. For a private value supplied during play, see [the card table](#audiences-of-several-players).
 
 ## One part of an object
 
@@ -32,6 +40,11 @@ public partial class SpyAgent : SimulatedIdentity
 
 The object itself is still seen by everyone: only that part is hidden. An `Audience` is `All`, `None`, `Only(player)`
 or `From(players)`, and `Add`, `Remove` and `Contains` change and read one you made.
+
+On `PlayerLeft`, remove the departing player from private audiences or destroy their private
+objects. Otherwise the next player assigned that number could receive the previous player's hand.
+To restore a hand on reconnect, first check the account as described in
+[When a player number is reused](who-joins.md#when-a-player-number-is-reused).
 
 ## Whole objects, shared by a group
 
@@ -98,7 +111,12 @@ public partial class Dossier : SimulatedIdentity
 ```
 
 `TryGetComponent` names the object's own `Visibility`, and a change to it is a change in the match. This works for any
-struct component of the object's own. `var vis = GetComponent<Visibility>();` gives a copy instead, as a struct is in
+struct component of the object's own. In a helper that returns a value, put the change inside
+`if (TryGetComponent(out Visibility vis)) { ... }` with no other condition or `else`. Only a bare
+`return;` in a void method lets you use the early return shown above. A guard such as
+`if (!TryGetComponent(out Visibility vis)) return false;` leaves a later write outside the block (PCS0511).
+
+`var vis = GetComponent<Visibility>();` gives a copy instead, as a struct is in
 C#: give it back with `AddComponent(vis)` once you have changed it.
 
 ## Audiences of several players
@@ -107,31 +125,40 @@ An audience of some players is made from a list of them. An audience is a value:
 `Add` and `Remove`, and after changing it you hand it back to the group or the part it is for, and the change reaches
 the players on the next tick.
 
-A turn-based card table: each player's hand is theirs alone, the players who sat down see the table's cards, and a
-player who folds shows their hand to everyone.
+Each player secretly chooses one card from their own deck, then reveals it. Only seated players see
+the table's cards. Spawn each seat with its player as owner. Call the choice command from the player's
+UI, then the reveal command when they're ready. The server rejects a second choice.
+
+With visibility enabled, only the server runs the [command](commands.md). Other guests receive no card
+value until reveal. The host can always read it. Keep the choice out of shared inputs and predicted
+ticks, including spawn handlers. A guest can repeat a deal made from shared [random numbers](random.md).
 
 ```csharp
 public struct Hand : IComponent
 {
-    public int First, Second;
+    public int Card;
 }
 
 public partial class Seat : SimulatedIdentity
 {
-    [On<Events.Spawned>]
-    void Deal()
+    public bool Chosen;
+
+    [Command, WithOwnership]
+    public void Choose(int card)
     {
-        AddComponent(new Hand { First = GD.RandRange(1, 52), Second = GD.RandRange(1, 52) });
+        if (Chosen || card < 1 || card > 52) return;
+        Chosen = true;
+        AddComponent(new Hand { Card = card });
         var vis = new Visibility();
         vis.Set<Hand>(Audience.Only(OwnerId));         // the player in this seat alone
         AddComponent(vis);
     }
 
     [Command, WithOwnership]
-    public void Fold()
+    public void Reveal()
     {
         if (!TryGetComponent(out Visibility vis)) return;
-        vis.Set<Hand>(Audience.All);                   // everyone sees the folded hand
+        vis.Set<Hand>(Audience.All);                   // everyone sees the card
     }
 }
 ```
@@ -174,7 +201,46 @@ A command that changes who sees what runs on the host alone, as every command do
 
 ## Predicting without a secret
 
-A hidden component is absent on that client. Test for it before reading it. A missing reserve price doesn't
+A guest can run a join handler before receiving the server's correction. If that handler deals both
+players' cards from shared inputs, the guest can create both hands locally, even when the server sends
+only one. Filtering the HUD cannot make that deal private. Keep private decisions on the server. In a
+match with visibility, a [command](commands.md) runs only there. Another option is to place the dealer
+in a group with no audience **before** guests join and deal only where the dealer is present. For
+unpredictable outcomes, keep the source of the secret off the guest as well. A shared random sequence
+can be reproduced locally.
+
+Test for the dealer with `HasComponent<Dealer>()` in simulation. On the board, add the dealer component
+and restrict it with `vis.Set<Dealer>(Audience.None)` during initial setup. In the join handler, update
+the public roster everywhere, then skip the deal where the dealer is missing. For the HUD, put each
+hand's display fields on a node restricted to its recipient. Plain C# and `[View]` can read those nodes.
+
+If the hand is already an `IComponent` struct on a public player, read it in a native view.
+In Godot, `Entity.TryGetComponent` cannot read match components from plain C# or an ordinary
+`[View]`. Use `[View, Native]` for the lookup and let the HUD read the resulting local field.
+This example goes inside `Player`. It clears the old card even when the new hand is missing.
+The HUD reads `ShownCard` on the local player's node and hides the card for `-1`.
+In a GDScript test, also check the player's entry in `Purr.frame_shown` on every frame, including
+the first frame after revocation. This checks what reaches the view. It does not inspect network traffic.
+
+```csharp
+[Local] public int ShownCard;
+
+[View, Native]
+static void ReadHands()
+{
+    foreach (var player in FindAll<Player>())
+    {
+        player.ShownCard = -1;
+        if (!player.TryGetComponent(out Hand hand)) continue;
+        if (hand.ForRole == player.Role) player.ShownCard = hand.Slot0;
+    }
+}
+```
+
+A listen host has every hand. Select the local player's node before drawing. Check what a
+guest can read on the guest itself.
+
+A hidden component is absent from the match data sent to that client. Test for it before reading it. A missing reserve price doesn't
 mean the reserve is zero. Keep the public auction clock running everywhere, calculate the sale where the
 reserve exists, and announce the result on a [verified event](events.md).
 
@@ -183,11 +249,21 @@ grid, skipping the whole tick when the grid is missing also skips the thief's pu
 Run those independently. Let the grid decide whether to raise the alarm and expose only the intended result.
 Every public change that depends on a secret can cost a correction on a machine without it.
 
+In a match with hidden state, a guest can predict an async handler, but the server never sends
+its pending waits. A correction replaces the guest's prediction, including those waits. To keep a
+countdown visible through corrections and late joins, store its deadline in a field the guest can see.
+
 In the network status, **repairs** counts corrections applied to a player's projection. One repair can cover
 several ticks. **Ticks run again** (`againTicks` or `again_ticks`) counts prediction work repeated after
 corrections or wrong guesses. Both can grow with zero **world resends** (replacement worlds) and zero
 **resyncs** (recovery from a full-world hash mismatch). If one role repeats far more ticks, look for public
 work behind a check for a component that role lacks.
+
+Two corrections close together can start a one-second stream of updates. At 30 Hz a guest can count
+about 30 repairs during that second, even while standing still. Each update counts, including those
+requested before trying to predict the next confirmed tick. The host shares the server's world and
+receives no such stream. In a projected match, `resyncs` stays zero even if a repair fails and the
+server sends a replacement world. Check world resends and whether the verified tick keeps advancing.
 
 ## Comparing hashes
 
@@ -199,6 +275,17 @@ guest against the server's projection for that player. The host and guest can ha
 hashes even when everyone sees every object. Turning off hiding at runtime leaves the projection code in place.
 Compare confirmed public results at the same tick and check each role's access separately. For a full-world
 control, build both peers without visibility references.
+
+## Testing a secret
+
+Run the same match twice with the same public actions. For example, swap two private votes from
+2 and 5 to 5 and 2. The public total stays 7. On an observer, record which fields are present,
+their values and the HUD each frame from join through reveal. Compare the runs at the same game
+steps. Check transient frames too. A predicted ballot with initial values can appear briefly.
+Record its fields so you can tell whether they change with the private vote.
+
+In a disposable build, deliberately show the observer one vote. The comparison should now fail
+before reveal. This also checks that the test reads the field where a leak would occur.
 
 ## Good to know
 

@@ -11,6 +11,7 @@ var types: Array = []
 var prefabs: Array = []
 var commands: Array = []
 var workers: Array = []   # [{name, inputs, result}]: the types of what a worker takes and returns (-1: none)
+var input := -1           # the place of the player's input, which a script may set: -1 for none
 var _workers := {}        # name: the worker's place
 var _index := {}   # name: the type's place
 var _owners := {}  # a local-fields type's place: the name of the type whose local fields they are
@@ -28,6 +29,7 @@ static func parse(text: String) -> PurrSchema:
 	s.prefabs = json.get("prefabs", [])
 	s.commands = json.get("commands", [])
 	s.workers = json.get("workers", [])
+	s.input = int(json.get("input", -1))
 	for i in s.workers.size():
 		s._workers[s.workers[i].get("name", "")] = i
 	for i in s.types.size():
@@ -63,9 +65,14 @@ func local_owner(name: String) -> String:
 
 ## A value of the type `t` at `at` in `bytes`, as {field: value}
 func decode(bytes: PackedByteArray, at: int, t: Dictionary) -> Dictionary:
+	return _decode(bytes, at, t, null)
+
+
+# PurrPacket already references this script. Keep the reverse link free of script dependencies.
+func _decode(bytes: PackedByteArray, at: int, t: Dictionary, packet: RefCounted) -> Dictionary:
 	var out := {}
 	for f in t.get("fields", []):
-		out[f.name] = _field(bytes, at + int(f.offset), f)
+		out[f.name] = _field(bytes, at + int(f.offset), f, packet)
 	return out
 
 
@@ -80,11 +87,7 @@ const GODOT_TYPES := {"float2": "Vector2", "float3": "Vector3", "float4": "Vecto
 ## value fit; else which and what it takes. `entity_of` turns a node into its entity ({birth, lineage}), or {} where
 ## it has none.
 func encode(t: Dictionary, values: Array, entity_of: Callable) -> Dictionary:
-	var bytes := PackedByteArray()
-	bytes.resize(int(t.get("size", 0)))
-	var defaults: String = t.get("defaults", "")
-	if defaults.length() == bytes.size() * 2:
-		bytes = defaults.hex_decode()
+	var bytes := _at_defaults(t)
 	var fields: Array = t.get("fields", [])
 	if values.size() != fields.size():
 		var names := []
@@ -112,6 +115,72 @@ func encode(t: Dictionary, values: Array, entity_of: Callable) -> Dictionary:
 		bytes.append_array(table)
 		bytes.append_array(tail)
 	return {"bytes": bytes, "error": ""}
+
+
+## The bytes of a value whose fields are given by name ({field: value}), each other one at its default: {bytes, error},
+## as `encode` gives them. For the player's input, which holds no text, lists or maps
+func encode_named(t: Dictionary, values: Dictionary) -> Dictionary:
+	var bytes := _at_defaults(t)
+	for f in t.get("fields", []):
+		if not values.has(f.name):
+			continue
+		var v = values[f.name]
+		var why := _put(bytes, int(f.offset), f, v, func(e): return e if typeof(e) == TYPE_DICTIONARY else {}, [])
+		if why != "":
+			return {"error": "`%s` %s, but got %s (%s)" % [f.name, why, var_to_str(v), type_string(typeof(v))]}
+	return {"bytes": bytes, "error": ""}
+
+
+## The bytes of a value made of `numbers`, in its fields' order; none where they aren't as many as it takes
+func encode_numbers(t: Dictionary, numbers: PackedFloat32Array) -> PackedByteArray:
+	var bytes := _at_defaults(t)
+	var next := 0
+	for f in t.get("fields", []):
+		for k in maxi(int(f.get("dim", 1)), 1):
+			if next >= numbers.size():
+				return PackedByteArray()
+			var at := int(f.offset) + k * 4
+			match f.get("kind", ""):
+				"float": bytes.encode_float(at, numbers[next])
+				"int": bytes.encode_s32(at, int(numbers[next]))
+				"bool": bytes.encode_u8(int(f.offset), 1 if numbers[next] != 0.0 else 0)
+				_: return PackedByteArray()
+			next += 1
+	return bytes if next == numbers.size() else PackedByteArray()
+
+
+## A value of `t` from whole numbers, a field's parts and a struct's fields in order, what's missing zero: the player's
+## camera, which a float would round (notes/player-camera.md)
+func encode_ints(t: Dictionary, numbers: PackedInt32Array) -> PackedByteArray:
+	var bytes := PackedByteArray()
+	bytes.resize(int(t.get("size", 0)))
+	_put_ints(bytes, 0, t, numbers, [0], 0)
+	return bytes
+
+
+func _put_ints(bytes: PackedByteArray, base: int, t: Dictionary, numbers: PackedInt32Array, next: Array, depth: int) -> void:
+	for f in t.get("fields", []):
+		var at := base + int(f.offset)
+		match f.get("kind", ""):
+			"struct":
+				var ref := int(f.get("ref", -1))
+				if ref >= 0 and ref < types.size() and depth < 8:
+					_put_ints(bytes, at, types[ref], numbers, next, depth + 1)
+			"int", "float", "bool":
+				for k in maxi(int(f.get("dim", 1)), 1):
+					var v: int = numbers[next[0]] if next[0] < numbers.size() else 0
+					next[0] += 1
+					match f.kind:
+						"int": bytes.encode_s32(at + k * 4, v)
+						"float": bytes.encode_float(at + k * 4, float(v))
+						"bool": bytes.encode_u8(at, 1 if v != 0 else 0)
+
+
+static func _at_defaults(t: Dictionary) -> PackedByteArray:
+	var bytes := PackedByteArray()
+	bytes.resize(int(t.get("size", 0)))
+	var defaults: String = t.get("defaults", "")
+	return defaults.hex_decode() if defaults.length() == bytes.size() * 2 and not bytes.is_empty() else bytes
 
 
 ## The packed arrays a list takes whole
@@ -311,7 +380,7 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entity_of: Callable
 	return ""
 
 
-func _field(bytes: PackedByteArray, at: int, f: Dictionary):
+func _field(bytes: PackedByteArray, at: int, f: Dictionary, packet: RefCounted = null):
 	var dim := int(f.get("dim", 0))
 	match f.get("kind", ""):
 		"float":
@@ -340,10 +409,19 @@ func _field(bytes: PackedByteArray, at: int, f: Dictionary):
 			return bytes.decode_u8(at) != 0
 		"entity":
 			return {"birth": bytes.decode_u64(at), "lineage": bytes.decode_u64(at + 8)}
+		"text":
+			if packet != null:
+				return packet._entry(bytes, bytes.decode_u32(at)).get_string_from_utf8()
+		"list":
+			# Array[int] can lower to player places. Both layouts store four bytes per element.
+			var type: String = f.get("type", "")
+			if packet != null and (type == "List<int>" or type == "List<PlayerID>"):
+				var body: PackedByteArray = packet._entry(bytes, bytes.decode_u32(at))
+				return body.to_int32_array() if body.size() % 4 == 0 else PackedInt32Array()
 		"struct":
 			var ref := int(f.get("ref", -1))
 			if ref >= 0 and ref < types.size():
-				return decode(bytes, at, types[ref])
+				return _decode(bytes, at, types[ref], packet)
 		"plain":
 			match f.get("type", ""):
 				"PlayerID":
@@ -353,5 +431,5 @@ func _field(bytes: PackedByteArray, at: int, f: Dictionary):
 				"Color":
 					if int(f.get("size", 0)) == 16:
 						return Color(bytes.decode_float(at), bytes.decode_float(at + 4), bytes.decode_float(at + 8), bytes.decode_float(at + 12))
-	# Text, lists and Purr's own plain values (PlayerID, Color): their bytes as they are
+	# Without a packet handles stay raw, as do unsupported containers and plain values
 	return bytes.slice(at, at + int(f.get("size", 0)))

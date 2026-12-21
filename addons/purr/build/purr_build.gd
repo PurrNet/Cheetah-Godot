@@ -474,6 +474,8 @@ func lower_project() -> PurrLower:
 		pkg_lines.append("chunks")
 	if lower.uses_behaviortrees:
 		pkg_lines.append("behaviortrees")
+	if lower.uses_statemachines:
+		pkg_lines.append("statemachines")
 	if lower.uses_animator:
 		pkg_lines.append("animator")
 	if not pkg_lines.is_empty():
@@ -528,7 +530,7 @@ func _errors() -> int:
 	return n
 
 
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
+const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedInput|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 
 const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
@@ -565,7 +567,7 @@ func _find_scripts(dir: String, out: Array, plain = null) -> void:
 	for s in all:
 		if simulated.has(s.path):
 			out.append(s)
-		elif plain != null and (s.text.contains("worker") or PurrLower.has_physics_read(s.text)):
+		elif plain != null and (s.text.contains("worker") or s.text.contains("native") or PurrLower.has_physics_read(s.text)):
 			plain.append(s)
 
 
@@ -686,6 +688,7 @@ func _scene_nodes(path: String, simulated: Dictionary):
 	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
 	var out := []
 	_walk(root, root, simulated, out)
+	_record_unresolved_links(packed, out)
 	free_instance(root)
 	return out
 
@@ -833,8 +836,48 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 				at.position = to_root * (at.position as Vector3)
 				at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
 		d["nested"] = nested
+		_record_unresolved_links(packed, [d] + nested)
 	free_instance(root)
 	return d
+
+
+# A hand-written scene can store a NodePath but omit the node_paths entry Godot needs to resolve it.
+# Keep only explicit, nonempty paths where the instantiated field is null. The lowering knows which
+# fields are exported simulated node references (including those declared by an ancestor).
+static func _record_unresolved_links(packed: PackedScene, nodes: Array) -> void:
+	var slots := {}
+	for n in nodes:
+		for holder in [n] + n.get("components", []):
+			for name in holder.get("fields", {}):
+				if holder.fields[name] == null:
+					if not slots.has(holder.path):
+						slots[holder.path] = {}
+					slots[holder.path][name] = holder
+	for link in unresolved_links(packed, slots):
+		var holder: Dictionary = slots[link.path][link.field]
+		if not holder.has("unresolved_links"):
+			holder["unresolved_links"] = {}
+		holder.unresolved_links[link.field] = link.target
+
+
+## Both bakes supply null slots keyed by node path and field name. No assignment means an optional reference.
+static func unresolved_links(packed: PackedScene, slots: Dictionary) -> Array:
+	var out := []
+	if slots.is_empty():
+		return out
+	var state := packed.get_state()
+	for i in state.get_node_count():
+		var path := str(state.get_node_path(i)).trim_prefix("./")
+		if not slots.has(path):
+			continue
+		for j in state.get_node_property_count(i):
+			var name := str(state.get_node_property_name(i, j))
+			if not slots[path].has(name):
+				continue
+			var value = state.get_node_property_value(i, j)
+			if value is NodePath and not value.is_empty():
+				out.append({"path": path, "field": name, "target": str(value)})
+	return out
 
 
 ## What the match has of a node: {path, class ("" for scenery), fields, position, rotation, scale (in the world), body
@@ -1086,6 +1129,7 @@ static func _body(node: Node) -> Dictionary:
 	else:
 		return {}
 	var co := node as CollisionObject3D
+	b["native_class"] = node.get_class()
 	b["layer"] = co.collision_layer
 	b["mask"] = co.collision_mask
 	if node.get("rewind") == true or node.get("Rewind") == true:   # null on a body without the property, which bool() can't take

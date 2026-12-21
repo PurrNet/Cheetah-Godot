@@ -46,6 +46,14 @@ func _process(_delta: float) -> void:                   # this machine's, every 
   from this machine's code: the server takes it into the match, and every machine has it from then on
   ([Commands](commands.md)).
 
+A [checkpoint](testing.md) restores the match. Godot can replace the nodes that display it.
+The scene root itself can be a `SimulatedIdentity` or `SimulatedIdentity2D`. Repeated loads restore
+the saved hierarchy, including nested children spawned before the save. A plain parent is optional.
+After a successful load, discard cached node references, wait until the runner has shown the restored
+world, then look up each node again by a stable game ID. Reconnect any signals you wired by hand.
+For example, an undo button can keep a gear's grid cell and find the gear at that cell after restore.
+Keep the button on a plain UI node that survives the load.
+
 A `ConfigFile` in `user://` holds what this machine saved. A field whose name starts with `_` is this machine's.
 The body of `_ready` after the `Simulated.*` bindings, `_process` and a function connected with `Simulated.local`
 run on this machine, and the match never reads them. Simulated code that names a `_` field is refused (`PGD0074`):
