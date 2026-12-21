@@ -91,6 +91,9 @@ directly at the host's address (`"127.0.0.1"` on this one), with no relay betwee
 
 ## Your own network, no relay
 
+Ports and IP addresses are for a local network and for your own servers. To play over the internet, use
+[a room code](#rooms-on-purrnets-relay).
+
 Godot's own UDP carries the match instead of the relay. Set it on the `Purr` autoload before the match opens:
 
 ```csharp

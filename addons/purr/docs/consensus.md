@@ -11,6 +11,8 @@ the agreed inputs differ. The person who created the room can leave and everyone
 1. Set **Project Settings > Cheetah > Hosting Mode** to **Consensus**. New projects start with it. An older one stays
    **Player Hosted** until you change it. A `PurrRunner` node can have its own choice in the Inspector.
 2. At the top of the **Cheetah** panel, sign in and link a PurrNet project: a new free one, or one you already have.
+   Consensus always needs it. To test without one, on [the shared test relay](network.md#rooms-on-purrnets-relay), set
+   Hosting Mode to **Player Hosted**.
 
 ## Open a room and join it
 
@@ -32,7 +34,8 @@ Session.leave()
 
 ## When a room won't open
 
-- **No project**: link one at the top of the Cheetah panel.
+- **No project**: link one at the top of the Cheetah panel, or set Hosting Mode to **Player Hosted** to test on the
+  shared test relay without one.
 - **Unregistered build**: a room takes only builds its project knows. Sign in there as a member of the project. Then
   opening a room in Play registers what you play, and an export registers what it carries.
 - **Exporting on a build machine**: set `PURR_CONSENSUS_PUBLISHER_TOKEN` to the token on your project's Relay page.

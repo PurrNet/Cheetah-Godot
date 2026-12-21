@@ -13,6 +13,9 @@ A check for `age == 0` would skip the first player. For setup that should happen
 store a flag in the match and set it when you create the objects. A checkpoint keeps the flag
 alongside those objects.
 
+In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
+points. To do more than that, write your own.
+
 Hear each player join, make their object, and give it to them:
 
 ```csharp
