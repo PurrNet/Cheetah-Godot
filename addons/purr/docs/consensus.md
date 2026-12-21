@@ -43,7 +43,7 @@ Session.leave()
 
 ## What a room takes
 
-- 2 to 32 players, at 1 to 120 ticks a second.
+- 2 to 64 players, at 1 to 120 ticks a second.
 - Up to 254 bytes of input from each player every tick.
 - Nothing that needs a host: [hiding state](visibility.md), [endless worlds](chunks.md),
   [hitting what a player saw](physics.md#hitting-what-a-player-saw) and
