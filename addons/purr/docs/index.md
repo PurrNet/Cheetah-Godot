@@ -9,6 +9,9 @@ script that extends `SimulatedIdentity` (or one of the simulated bodies) is part
 New here? Make [your first game](getting-started.md): install, a first simulated script, Play, and a second machine
 joining. Then read [Simulated scripts](scripts.md).
 
+Want friends or viewers to play it? [Share a link](share-link.md): a web build goes online with one command and no
+account, and rooms work in it.
+
 ## Start
 
 | Page | What it answers |
@@ -51,6 +54,10 @@ joining. Then read [Simulated scripts](scripts.md).
 | [Endless worlds](chunks.md) | Chunks streamed to the players near them |
 
 ## Playing together
+
+| Page | What it answers |
+|---|---|
+| [A link anyone can play](share-link.md) | A web build online with one command, and a link that puts people in your room |
 
 | Page | What it answers |
 |---|---|

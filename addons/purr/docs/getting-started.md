@@ -152,6 +152,9 @@ It isn't simulated code, so it isn't part of the match: it runs on this machine 
 The same works between two computers anywhere: the room is on PurrNet's relay, so nobody opens a port. Both machines
 need the same build of the game. A Join from another is refused with a sentence that says so.
 
+**To play with friends now, share a link.** Publish a web build with one command, no account needed:
+[A link anyone can play](share-link.md). Adding `?join=` and a room's code to the link puts whoever opens it in that room.
+
 **Before you export the game**, link a free PurrNet project at the top of the Cheetah panel. Rooms without one work only
 while you play from the editor. [Where a match is played](network.md) has the local network and dedicated servers.
 

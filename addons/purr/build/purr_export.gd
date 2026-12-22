@@ -142,7 +142,7 @@ func _register(built: String, platform: String) -> void:
 		return
 	var why := ""
 	if project == "":
-		why = "this export has no PurrNet project, so Session.open() and Session.join() will be refused in it. Rooms without one work only while you play from the editor. Link a free project in the Cheetah dock and export again. If the game doesn't use Consensus, set Project Settings > Cheetah > Hosting Mode to Player Hosted."
+		why = "this export has no PurrNet project, so Session.open() and Session.join() will be refused in it. Rooms without one work only while you play from the editor, and in a web export published to a temporary link. Link a free project in the Cheetah dock and export again. If the game doesn't use Consensus, set Project Settings > Cheetah > Hosting Mode to Player Hosted."
 	else:
 		var headless := DisplayServer.get_name() == "headless"
 		why = registered(built, project, platform, OS.get_environment("PURR_CONSENSUS_PUBLISHER_TOKEN") if headless else "")
