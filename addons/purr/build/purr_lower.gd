@@ -10,13 +10,15 @@ extends RefCounted
 
 ## The Simulated bases, and the physics body each node of one is: "" none (a Transform), or Box3D's (Box2D's for the
 ## 2D ones: FLAT_BASES)
-const BASES := {"SimulatedIdentity": "", "SimulatedIdentity2D": "", "SimulatedComponent": "", "SimulatedRigidBody3D": "Dynamic", "SimulatedAnimatableBody3D": "Kinematic",
+const BASES := {"SimulatedIdentity": "", "SimulatedIdentity2D": "", "SimulatedComponent": "", "SimulatedRigidBody3D": "Dynamic", "SimulatedVehicleBody3D": "Dynamic", "SimulatedAnimatableBody3D": "Kinematic",
 	"SimulatedCharacterBody3D": "Character", "SimulatedArea3D": "Area", "SimulatedRigidBody2D": "Dynamic", "SimulatedAnimatableBody2D": "Kinematic",
 	"SimulatedCharacterBody2D": "Character", "SimulatedArea2D": "Area"}
 const FLAT_BASES := ["SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D"]
+const RIGID_3D := ["SimulatedRigidBody3D", "SimulatedVehicleBody3D"]
 ## Body base types a `SimulatedSystem` static function parameter may name directly (`body: SimulatedRigidBody3D`, etc.)
 const SYSTEM_BODY_BASES := {
 	"SimulatedRigidBody3D": "SimulatedRigidBody3D", "RigidBody3D": "SimulatedRigidBody3D",
+	"SimulatedVehicleBody3D": "SimulatedVehicleBody3D", "VehicleBody3D": "SimulatedVehicleBody3D",
 	"SimulatedAnimatableBody3D": "SimulatedAnimatableBody3D", "AnimatableBody3D": "SimulatedAnimatableBody3D",
 	"SimulatedCharacterBody3D": "SimulatedCharacterBody3D", "CharacterBody3D": "SimulatedCharacterBody3D",
 	"SimulatedArea3D": "SimulatedArea3D", "Area3D": "SimulatedArea3D",
@@ -50,6 +52,12 @@ var uses_geometry := false
 var uses_navigation := false
 ## Whether the game uses packages/chunks (`Chunks.*`)
 var uses_chunks := false
+## Whether the game has cars (`VehicleBody3D`): packages/vehicles
+var uses_vehicles := false
+## Whether a scene of the match has a wheel for the runner to show (GodotWheel)
+var wheels_shown := false
+## What a scene has that does nothing, said beside the errors and stopping nothing: [{file, line, col, code, message}]
+var warnings: Array[Dictionary] = []
 ## Whether the game uses direct Visibility state hiding (`Visibility.*`)
 var uses_visibility := false
 ## Whether the game uses packages/behaviortrees (`BehaviorTree`, `BehaviorStatus`)
@@ -83,8 +91,10 @@ var _has_built := false     # the main scene's fill keeps GodotBuilt
 var keeps := {}
 ## How the language keeps a node, for _keeps_nested's words: GDScript's, or C#'s (PurrBuildCSharp.keep_problems)
 var keep_call := "reparent(get_tree().root)"
-## Godot's gravity, down, in meters a second squared (Project Settings > Physics > 3D)
-var gravity := 9.8
+## Whether the game's language has a simulated base for a body that never moves: C#'s SimulatedStaticBody3D and 2D
+var static_bases := false
+## Godot's 3D gravity, in meters a second squared, its way (Project Settings > Physics > 3D)
+var gravity := Vector3(0.0, -9.8, 0.0)
 ## Godot's 2D gravity, in pixels a second squared, its way (Project Settings > Physics > 2D)
 var gravity_2d := Vector2(0.0, 980.0)
 ## Whether the game's physics is 2D (Box2D's): its bodies are Godot's 2D ones. A game is one or the other.
@@ -132,12 +142,15 @@ var _autoloads := {}     # an events autoload's name: true
 var _input_used := {}    # Godot action names the code reads: their functions are written once
 var _vector_used := false
 var _carries := false    # a body has a simulated node nested under it
+var _placing := ""       # the scene code instantiates whose nodes are being placed, "" for the match's own scenes
 var _parted := false     # a spawned scene creates a GodotPart, including bodies and joints the runner doesn't show
 var _ids := {}           # the main scene's nodes' numbers (_node_id) given so far
 var _link_handlers := {}  # component and linked fields -> one targeted event and handler
 var _listed: Array = []  # the main scene's nodes the match has: [{id, lines (its Spawn, where Godot_Refill may add it)}]
 var _action_map := {}    # the InputMap as lower() was handed it: {name: {deadzone, events}}
 var _helpers_used := {}  # Godot.<name> helpers the code calls
+var _place_lines := {}   # class: {file, line, col} of the first line of its code that has its node's own place
+var _place_asked := {}   # class: true, where code that has it runs for its nodes (_on_a_body)
 var _body_tags := {}  # Native node classes requested by type tests, keyed by their empty component
 var _asked := {}  # What the code reads of its characters' moves (PurrLowerCtx.COLLIDES): they keep nothing else of them
 var _extra_helpers := {} # generated typed helper bodies in namespace Godot (MapKeys_*, PopBack_*, Reverse_*, ToInt, ToFloat)
@@ -568,6 +581,8 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		_emit(animate_3d("Godot.MatchTime" if _time_scaled else ""), "", 0)
 	_view_events_code()
 	_time_scale_code()
+	if wheels_shown:
+		_emit(PurrLowerVehicle.SHOWN, "", 0)
 	if uses_chunks and physics:
 		if flat:
 			_emit("\n// Physics bodies carry Box2D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"
@@ -716,6 +731,7 @@ const PACKED_ARRAYS := {
 const MAP_KEY_PURR := ["int", "string", "int2", "int3", "PlayerID", "Entity"]
 ## A field or parameter of these types holds another node of the match: an Entity
 const NODE_TYPES := ["Node", "Node3D", "SimulatedIdentity", "SimulatedIdentity2D", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D",
+	"SimulatedVehicleBody3D", "VehicleBody3D", "VehicleWheel3D",
 	"SimulatedCharacterBody3D", "SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D", "CharacterBody3D",
 	"Node2D", "SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
 	"PhysicsBody2D", "RigidBody2D", "CollisionObject2D", "Area2D", "StaticBody2D", "AnimatableBody2D", "CharacterBody2D"]
@@ -1141,6 +1157,10 @@ func _ctx_type(t: String, ctx_cls := "") -> String:
 		return PACKED_ARRAYS[t][1]
 	if _classes.has(t):
 		return "Entity:" + t
+	if t == "SimulatedVehicleBody3D":
+		return PurrLowerVehicle.CAR
+	if t in ["VehicleBody3D", "VehicleWheel3D"]:
+		return "Entity:" + t   # Whose members simulated code has with no class of the game's (PurrLowerVehicle)
 	if t in NODE_TYPES:
 		return "Entity"
 	if t == ("KinematicCollision2D" if flat else "KinematicCollision3D"):
@@ -1804,7 +1824,7 @@ func _resolve_binding_signal(info: Dictionary, bkind: String, sig_expr: Dictiona
 				return {"kind": "body_event", "purr_event": box() + (".Touched" if sig_name == "body_entered" else ".Parted"), "sig_name": sig_name}
 			"joint_broke":
 				if (selector or bkind == "on") and (BASES[info.base] == "" or info.base in FLAT_BASES):
-					_error(sig_expr.line, sig_expr.col, "PGD0052", "`joint_broke` needs a 3D physics body. Extend SimulatedRigidBody3D or SimulatedAnimatableBody3D.")
+					_error(sig_expr.line, sig_expr.col, "PGD0052", "`joint_broke` needs a 3D physics body. Extend SimulatedRigidBody3D, SimulatedVehicleBody3D or SimulatedAnimatableBody3D.")
 					return {}
 				return {"kind": "joint_broke", "purr_event": "Box3D.JointBroke", "sig_name": sig_name}
 		if declaring(info.name, "signals", sig_name) != "" or (not selector and _signals.has(sig_name) and not _signals[sig_name].has("world")):
@@ -2398,10 +2418,13 @@ func _params(info: Dictionary, n: RefCounted, ctx_kind: String) -> Array:
 	if n.xf > 0:
 		var xf := "%s.Body body" % box() if BASES[info.base] != "" else "Transform transform"
 		out.append(("mut " if n.xf == 2 else "") + xf)
+		_place_asked[name] = true
 	if n.character > 0:
 		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
 	if n.character3d > 0:
 		out.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
+	if n.vehicle > 0:
+		out.append(("mut " if n.vehicle == 2 else "") + "Vehicles.Vehicle vehicle")
 	if n.time:
 		out.append("Time time")
 	if n.match_time > 0:
@@ -2459,6 +2482,8 @@ func _args(info: Dictionary, n: RefCounted, me: String) -> Array:
 		out.append("body" if BASES[info.base] != "" else "transform")
 	if n.character > 0 or n.character3d > 0:
 		out.append("character")
+	if n.vehicle > 0:
+		out.append("vehicle")
 	if n.time:
 		out.append("time")
 	if n.match_time > 0:
@@ -2783,6 +2808,10 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 		ctx.locals[p.name] = t
 		ctx.renamed[p.name] = "%s.%s" % [var_name, fields[i]]
 	ctx.run(f.body)
+	if event == "EarlySpawned" and ctx.needs.wheels:
+		# The scene's links are filled after it (_links), so each would be null, and what it's told nothing's
+		var at: Dictionary = ctx.firsts.get("wheels", {"line": f.line, "col": 1})
+		_error(at.line, at.col, "PGD0118", "A car's wheels are made after `early_spawned`, so `%s` would have none of them. Bind it with `Simulated.on(spawned, %s)`, which runs once the whole car is there, before its first tick." % [f.name, f.name])
 	var attrs := _order_attrs(info, binding, false)
 	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", event, (" " + var_name) if var_name != "" else ""]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], [])
@@ -2888,7 +2917,7 @@ func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> v
 # Provisional (2026-12-18, from the blind trial: `player_left` that checks `owner_id` and sets a field was refused,
 # while the pages show such handlers as any other): node state is what a handler of the node has everywhere else.
 static func _through_world(n: RefCounted) -> bool:
-	return (n.comp == 2 and n.world > 0) or n.xf > 0 or n.character > 0 or n.character3d > 0 or not n.parents.is_empty() \
+	return (n.comp == 2 and n.world > 0) or n.xf > 0 or n.character > 0 or n.character3d > 0 or n.vehicle > 0 or not n.parents.is_empty() \
 		or n.layers > 0 or n.animator > 0 or n.behavior_agent > 0
 
 
@@ -2942,6 +2971,8 @@ func _each_through_world(info: Dictionary, n: RefCounted, lead: Array, each_fn: 
 		held.append(["GodotCharacter2D", "character", n.character == 2])
 	if n.character3d > 0:
 		held.append(["GodotCharacter3D", "character", n.character3d == 2])
+	if n.vehicle > 0:
+		held.append(["Vehicles.Vehicle", "vehicle", n.vehicle == 2])
 	if n.layers > 0:
 		held.append(["GodotLayers", "layers", n.layers == 2])
 	if n.layers == 2:
@@ -2975,6 +3006,7 @@ func _outer_through_world(n: RefCounted) -> RefCounted:
 	outer.xf = 0
 	outer.character = 0
 	outer.character3d = 0
+	outer.vehicle = 0
 	outer.layers = 0
 	outer.behavior_agent = 0
 	outer.animator = 0
@@ -3256,7 +3288,7 @@ func _check_local_methods(classes: Array) -> void:
 
 
 static func has_physics_read(source: String) -> bool:
-	return source.contains("velocity") or source.contains("is_on_") or source.contains("_normal")
+	return RegEx.create_from_string("velocity|is_on_|_normal|engine_force|steering|brake|get_rpm|get_skidinfo|is_in_contact|get_contact_").search(source) != null
 
 
 # Record parameter names even in signatures with typed containers and defaults. A local of unknown type still
@@ -3285,12 +3317,15 @@ func _view_type(tokens: Array, i: int) -> String:
 
 const _CONTACT_READS := ["is_on_floor", "is_on_wall", "is_on_ceiling", "is_on_floor_only",
 	"is_on_wall_only", "is_on_ceiling_only", "get_floor_normal", "get_wall_normal", "get_platform_velocity"]
+const _WHEEL_READS := ["is_in_contact", "get_skidinfo", "get_rpm", "get_contact_body", "get_contact_point", "get_contact_normal"]
+const _CAR_READS := ["engine_force", "steering", "brake"]
 
 
 # Follow only named, typed receivers. A native CharacterBody or an unknown Variant may be ordinary Godot physics.
 func _check_physics_read(cls: String, tokens: Array, at: int, names: Dictionary, inner: Dictionary) -> void:
 	var t: Dictionary = tokens[at]
-	var contact: bool = t.text in _CONTACT_READS
+	var wheel: bool = t.text in _WHEEL_READS
+	var contact: bool = wheel or t.text in _CONTACT_READS
 	if at + 1 >= tokens.size() or (contact and tokens[at + 1].text != "("):
 		return
 	var end := at + 1
@@ -3312,19 +3347,31 @@ func _check_physics_read(cls: String, tokens: Array, at: int, names: Dictionary,
 	elif inner.has(root) or names.has(root):
 		cls = inner.get(root, names.get(root, ""))
 		first += 2
+	var held := ""   # the simulated class whose field reaches it
 	while first < at:
 		var field: String = tokens[first].text
 		var table := "local_fields" if field.begins_with("_") else "fields"
 		var owner := declaring(cls, table, field)
 		if owner == "":
 			return
+		held = cls
 		cls = _classes[owner][table][field].type
 		first += 2
 	var base: String = _classes[cls].base if _classes.has(cls) else cls
+	if wheel or (cls == "VehicleWheel3D" and t.text in _CAR_READS):
+		if cls != "VehicleWheel3D" or held == "":   # A wheel no simulated node holds may be a plain car's
+			return
+		_error(t.line, t.col, "PGD0115", "`%s` asks Godot's own wheel here, which the match doesn't turn. Save the match's value in a simulated field in the tick (`sample = %s`) and read that field here." % [
+			t.text, "%s.%s%s" % [tokens[at - 2].text, t.text, "()" if wheel else ""]])
+		return
+	if t.text in _CAR_READS:
+		if base == PurrLowerVehicle.BASE:
+			_error(t.line, t.col, "PGD0115", "`%s` of a simulated car is the match's, and this machine's node doesn't have it. Save it in a simulated field in the tick (`sample = %s`) and read that field here." % [t.text, t.text])
+		return
 	if contact or t.text == "velocity":
 		if base not in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
 			return
-	elif base not in ["SimulatedRigidBody2D", "SimulatedRigidBody3D"]:
+	elif base != "SimulatedRigidBody2D" and base not in RIGID_3D:
 		return
 	var sample := "after move_and_slide() (`sample = %s()`)" % t.text if contact else "(`sample = %s`)" % t.text
 	_error(t.line, t.col, "PGD0115", "`%s` reads Godot's local physics here. Save the match value in a simulated field in the tick %s and read that field here." % [t.text, sample])
@@ -3361,7 +3408,7 @@ func _check_view_access(cls: String, tokens: Array, called_local := false) -> vo
 			i = _view_parameters(tokens, i, inner)
 		elif cls == "" and t.k == "kw" and t.text == "func" and i + 1 < tokens.size() and tokens[i + 1].text == "(":
 			i = _view_parameters(tokens, i + 1, inner)
-		elif t.k == "ident" and (t.text in _CONTACT_READS or t.text in ["velocity", "linear_velocity", "angular_velocity"]):
+		elif t.k == "ident" and (t.text in _CONTACT_READS or t.text in _WHEEL_READS or t.text in _CAR_READS or t.text in ["velocity", "linear_velocity", "angular_velocity"]):
 			_check_physics_read(cls, tokens, i - 1, names, inner)
 		elif not called_local and cls != "" and t.k == "op" and (t.text in _ctx_script._VIEW_ASSIGN_OPS or t.text == "**="):
 			_check_view_target(cls, tokens, i - 2, names, inner)
@@ -3414,11 +3461,16 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 	for j in range(start, path.size()):
 		var field := path[j]
 		var base: String = _classes[cls].base if _classes.has(cls) else cls
+		var placed: bool = field in ["position", "global_position", "transform", "global_transform", "basis", "global_basis",
+				"quaternion", "rotation", "global_rotation", "rotation_degrees", "global_rotation_degrees", "scale", "global_scale"]
 		if not BASES.has(base):
-			return false
-		if field == "owner_id" or (base != "SimulatedComponent" and field in ["position", "global_position",
-				"transform", "global_transform", "basis", "global_basis", "quaternion", "rotation", "global_rotation",
-				"rotation_degrees", "global_rotation_degrees", "scale", "global_scale"]):
+			# A node of Godot's own that a simulated field holds: its place is the match's, and a wheel's settings, but not
+			# how it looks
+			return base in NODE_TYPES and j > start and (placed or (base == "VehicleWheel3D" and \
+				[PurrLowerVehicle.SAID, PurrLowerVehicle.TAKES, PurrLowerVehicle.SETTINGS].any(func(names: Dictionary) -> bool: return names.has(field))))
+		if field == "owner_id" or (base != "SimulatedComponent" and placed):
+			return true
+		if base == PurrLowerVehicle.BASE and PurrLowerVehicle.SAID.has(field):
 			return true
 		if BASES[base] != "" and field in ["linear_velocity", "angular_velocity", "velocity", "collision_layer", "collision_mask", "rewind"]:
 			return true
@@ -3427,7 +3479,8 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 		if owner == "":
 			return declaring(cls, "statics", field) != ""
 		var type: String = _classes[owner][kind][field].type
-		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type)):
+		# A `_` field's node of Godot's own is this machine's, not the match's
+		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type) or (kind == "fields" and type in NODE_TYPES)):
 			return kind == "fields"
 		cls = type
 	return false
@@ -3555,6 +3608,46 @@ func keeper(cls: String) -> Dictionary:
 	return {}
 
 
+## Keeps the first line of `cls`'s code, or of another's, that has the own place of a node of `cls`
+func note_place(cls: String, at: Dictionary, file: String, asked := false) -> void:
+	if not _place_lines.has(cls):
+		_place_lines[cls] = {"file": _file if _file != "" else file, "line": at.get("line", 0), "col": at.get("col", 1)}
+	if asked:
+		_place_asked[cls] = true
+
+
+# A physics body whose script is a plain node's (`extends SimulatedIdentity`) and has its place in simulated code: that
+# place is a Transform's, and this node's is its body's, so the code would never run for it. An error where the code has
+# it, naming the node and what to extend; and one of a simulated script on a joint or a car's wheel, which has none
+func _on_a_body(n: Dictionary, scene_file: String) -> void:
+	var cls: String = n.get("class", "")
+	var body: Dictionary = n.get("body", {})
+	if n.has("lost"):
+		var here := _file
+		_file = scene_file
+		_error(0, 0, "PGD0120", n.lost)
+		_file = here
+	if not _classes.has(cls) or BASES[_classes[cls].base] != "" or body.is_empty():
+		return
+	for c: String in _classes[cls].chain:
+		if not _place_asked.has(c):
+			continue
+		var at: Dictionary = _place_lines.get(c, {"file": _classes[c].file, "line": 0, "col": 0})
+		var native: String = body.get("native_class", "")
+		var own := "Simulated" + native
+		var first: String = _classes[cls].chain[0]   # what extends the simulated base itself
+		var fix := "Make %s extend %s instead of %s." % [first, own, _classes[cls].base]
+		if not BASES.has(own) and not (static_bases and native.begins_with("StaticBody")):
+			var moved: String = "AnimatableBody2D" if n.get("flat", false) else "AnimatableBody3D"
+			fix = "Change the node to an %s and make %s extend Simulated%s." % [moved, first, moved]
+		var was := _file
+		_file = at.file
+		_error(at.line, at.col, "PGD0120", "This is the place of a plain node, and %s in %s, which has %s, is a %s: the match keeps its place in its body, which this code never reaches. %s" % [
+			"the root" if n.get("path", ".") == "." else n.path, scene_file, cls, native, fix])
+		_file = was
+		return
+
+
 # A node of a scene whose code keeps it when the scene changes, where the scene file shows it isn't at the top: an error
 # naming the node, the node at the top it's under, the line that keeps it and the fix (owner, 2026-12-18: an error, as
 # Unity's DontDestroyOnLoad of an object under another is). `top`: the node it's under at its scene's top, "" for a
@@ -3578,8 +3671,10 @@ func _keeps_nested(n: Dictionary, scene_file: String, instanced := false) -> voi
 
 func _scene(scene: Array, level := 0) -> void:
 	var scene_file: String = levels[level].path if level > 0 else _scene_file()
+	PurrLowerVehicle.link(self, scene, scene_file)
 	for n in scene:
 		_keeps_nested(n, scene_file)
+		_on_a_body(n, scene_file)
 		_check_unresolved_links(n, scene_file)
 	var main := level == 0
 	var params := "with Main" if main else "with GodotLevel%d" % level
@@ -3603,14 +3698,16 @@ func _scene(scene: Array, level := 0) -> void:
 		_emit("    physics.contactSpeed = %s;\n    physics.bounceSpeed = %s;\n    physics.hitSpeed = %s;" % [
 			_float(3.0 * PIXELS_PER_METER), _float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
 	elif physics and main:
-		_emit("    physics.gravity = float3(0.0, %s, 0.0);" % _float(-gravity), "", 0)
+		_emit("    physics.gravity = %s;" % _float3(gravity), "", 0)
 	var joints := []
-	var joined := {}   # the paths of bodies a joint names
+	var joined := {}   # the paths of bodies a joint names, or with wheels
 	for n in scene:
 		if n.has("joint"):
 			joints.append(n)
 			joined[n.joint.a] = true
 			joined[n.joint.b] = true
+		elif n.has("wheel"):
+			joined[n.wheel.car] = true
 	var above := {}   # the paths of simulated nodes another is nested under
 	for n in scene:
 		if n.get("parent", "") != "":
@@ -3626,6 +3723,21 @@ func _scene(scene: Array, level := 0) -> void:
 	for i in scene.size():
 		var n: Dictionary = scene[i]
 		if n.has("joint"):
+			continue
+		var id := _node_id(n.path if main else "%s::%s" % [levels[level].path, n.path])
+		var shown: Array = nodes if main else levels[level].nodes
+		var comps_shown: Array = components if main else levels[level].components
+		if n.has("wheel"):
+			if names.has(n.wheel.car):   # A Part of its car's body, spawned after it: the scene has a wheel under its car
+				var its := PurrLowerVehicle.parts(self, n, names[n.wheel.car])
+				its.append_array(_component_values(n, comps_shown, {"owner_id": id}))
+				its.append("GodotSource { node = %d }" % id)
+				shown.append({"path": n.path, "class": "", "parent": -1, "id": id})
+				if linked.has(n.path):
+					names[n.path] = "wheel_%d" % i
+				_emit("    %sSpawn(%s); // %s" % ["var wheel_%d = " % i if linked.has(n.path) else "", ", ".join(its), n.path], "", 0)
+				if main:
+					_listed.append({"id": id, "lines": []})
 			continue
 		var cls: String = n.get("class", "")
 		if not _shapes_held(n):
@@ -3645,15 +3757,8 @@ func _scene(scene: Array, level := 0) -> void:
 				continue
 			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
 		var up: Dictionary = spawned.get(n.get("parent", ""), {})
-		var id := _node_id(n.path if main else "%s::%s" % [levels[level].path, n.path])
-		var shown: Array = nodes if main else levels[level].nodes
-		var comps_shown: Array = components if main else levels[level].components
 		var node_comps: Array = n.get("components", [])
-		for comp in node_comps:
-			var ccls: String = comp.get("class", "")
-			if _classes.has(ccls):
-				parts.append_array(_chain_values(ccls, comp.get("fields", {})))
-				comps_shown.append({"path": comp.path, "class": ccls, "owner_id": id})
+		parts.append_array(_component_values(n, comps_shown, {"owner_id": id}))
 		if cls != "" or not node_comps.is_empty() or n.body.type != "Static":
 			# A body that moves is shown by its node, with a script or none; a nested node by its place under its parent's
 			parts.append("GodotSource { node = %d }" % id)
@@ -3695,6 +3800,18 @@ func _scene(scene: Array, level := 0) -> void:
 		_refill()
 	else:
 		_emit("}", "", 0)
+
+
+# The components of a node's SimulatedComponent children, which go on its entity, with the Inspector's values; each is
+# listed in `shown` for the runner, with `whose` its entity is
+func _component_values(n: Dictionary, shown: Array, whose: Dictionary) -> Array:
+	var out := []
+	for comp in n.get("components", []):
+		var cls: String = comp.get("class", "")
+		if _classes.has(cls):
+			out.append_array(_chain_values(cls, comp.get("fields", {})))
+			shown.append({"path": comp.path, "class": cls}.merged(whose))
+	return out
 
 
 static func unresolved_link_message(owner: String, name: String, path: String, target: String) -> String:
@@ -4135,30 +4252,22 @@ func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 		return ["Transform { localPosition = %s, localRotation = %s, localScale = %s }" % [position, rotation, _float3(n.scale)]]
 	var type: String = "Kinematic" if body.type in ["Area", "Character"] else body.type
 	var b := PackedStringArray(["type = Box3D.BodyType." + type, "position = " + position, "rotation = " + rotation])
-	if type == "Dynamic":
-		b.append("mass = " + _float(body.get("mass", 1.0)))
-		if body.get("velocity", Vector3.ZERO) != Vector3.ZERO:
-			b.append("velocity = " + _float3(body.velocity))
-		if body.get("spin", Vector3.ZERO) != Vector3.ZERO:
-			b.append("angularVelocity = " + _float3(body.spin))
-		if body.get("gravity_scale", 1.0) != 1.0:
-			b.append("gravityScale = " + _float(body.gravity_scale))
-		if body.get("linear_damp", 0.0) != 0.0:
-			b.append("linearDamping = " + _float(body.linear_damp))
-		if body.get("angular_damp", 0.0) != 0.0:
-			b.append("angularDamping = " + _float(body.angular_damp))
+	for s in body_settings_3d(body):
+		b.append("%s = %s" % s)
 	if body.get("rewind", false):
 		b.append("rewind = true")
 	var out := ["Box3D.Body { %s }" % ", ".join(b)]
 	if body.type == "Kinematic":
 		_helpers_used["Animate3D"] = true
 		out.append("Box3D.Target")
-	var locks: Array = body.get("locks", [])
-	if not locks.is_empty():
-		var l := PackedStringArray()
-		for k in locks:
-			l.append("%s = true" % k)
-		out.append("Box3D.BodySettings { %s }" % ", ".join(l))
+	var controls := body_controls_3d(body)
+	if controls != "":
+		out.append(controls)
+	if body.has("vehicle"):
+		uses_vehicles = true
+		out.append("Vehicles.Vehicle")
+		if body.vehicle.values().any(func(v: float) -> bool: return v != 0.0):
+			_said_for_nothing(n, body.vehicle)
 	out.append(_filter_mark(body))
 	var shapes := _shapes(n)
 	if not shapes.is_empty():
@@ -4166,6 +4275,17 @@ func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 	if body.type == "Character":
 		out.append(_character_3d(n))
 	return out
+
+
+# A VehicleBody3D's Engine Force, Steering and Brake as the Inspector has them reach no wheel, in Godot itself: only what
+# code sets there is each wheel's
+func _said_for_nothing(n: Dictionary, vehicle: Dictionary) -> void:
+	var names := vehicle.keys().filter(func(name: String) -> bool: return vehicle[name] != 0.0).map(func(name: String) -> String: return name.capitalize())
+	var w := {"file": _placing if _placing != "" else _scene_file(), "line": 0, "col": 0, "code": "PGD0119",
+		"message": "%s's %s in the Inspector moves no wheel, as in Godot: a VehicleBody3D gives its wheels what code sets. Set it in the car's tick, or on each VehicleWheel3D in the Inspector." % [
+			"The root" if n.get("path", ".") == "." else n.path, " and ".join(names)]}
+	if not warnings.has(w):
+		warnings.append(w)
 
 
 func _character_3d(n: Dictionary) -> String:
@@ -4243,6 +4363,53 @@ system Godot_Animate2D(mut Box2D.Body body, mut Box2D.Target target%s)
         body.angle = body.stepAngle;
     }
 }""".replace("\r", "") % [", " + clock + " clock" if clock != "" else "", " || !clock.fixedStep" if clock != "" else ""]
+
+
+## A 3D body's Godot settings (PurrBuild._body) as Box3D.Body's fields, [name, value] each: those a dynamic one has from
+## the start, in GDScript's games and in C#'s (PurrBuildCSharp)
+static func body_settings_3d(body: Dictionary) -> Array:
+	var b := []
+	if body.type != "Dynamic":
+		return b
+	b.append(["mass", _float(body.get("mass", 1.0))])
+	if body.has("center"):
+		b.append_array([["automaticCenterOfMass", "false"], ["centerOfMass", _float3(body.center)]])
+	if body.get("velocity", Vector3.ZERO) != Vector3.ZERO:
+		b.append(["velocity", _float3(body.velocity)])
+	if body.get("spin", Vector3.ZERO) != Vector3.ZERO:
+		b.append(["angularVelocity", _float3(body.spin)])
+	if body.get("gravity_scale", 1.0) != 1.0:
+		b.append(["gravityScale", _float(body.gravity_scale)])
+	if body.get("linear_damp", 0.0) != 0.0:
+		b.append(["linearDamping", _float(body.linear_damp)])
+	if body.get("angular_damp", 0.0) != 0.0:
+		b.append(["angularDamping", _float(body.angular_damp)])
+	if body.get("continuous", false):
+		b.append(["bullet", "true"])
+	if body.get("sleeping", false):
+		b.append(["asleep", "true"])
+	return b
+
+
+## The Box3D.BodySettings a 3D body needs: its locked axes, and Can Sleep off. "" where it needs none
+static func body_controls_3d(body: Dictionary) -> String:
+	var l := PackedStringArray()
+	for k in body.get("locks", []):
+		l.append("%s = true" % k)
+	if body.type == "Dynamic" and not body.get("can_sleep", true):
+		l.append("sleeping = false")
+	return "Box3D.BodySettings { %s }" % ", ".join(l) if not l.is_empty() else ""
+
+
+# A rigid body's settings the match hasn't, said: an inertia of its own, and a force or torque the Inspector gives it
+# for good. [code, sentence] each
+static func _settings_held(body: Dictionary, path: String) -> Array:
+	var problems := []
+	if body.get("inertia", 0.0) > 0.0:
+		problems.append(["PGD0092", "%s has custom inertia, which isn't supported. Set Inertia to 0, or lock its rotation to stop it turning." % path])
+	if body.get("pushed", false):
+		problems.append(["PGD0092", "%s has a Constant Force or Constant Torque, which the match doesn't apply. Set them to 0 and call `apply_central_force` or `apply_torque` in its script's tick." % path])
+	return problems
 
 
 ## A 2D body's Godot settings (PurrBuild2D._body) as Box2D.Body's fields, [name, value] each, its type first: those it
@@ -4400,8 +4567,7 @@ func _shapes_held_2d(n: Dictionary, scene := "") -> bool:
 			problems.append(["PGD0087", "%s's %s is a %s, which isn't supported. Use a rectangle, circle, capsule, segment, convex or concave polygon shape." % [path, s.path, s["class"]]])
 	if body.get("custom_center", false):
 		problems.append(["PGD0092", "%s has a custom center of mass, which isn't supported. Set Center of Mass Mode to Auto." % path])
-	if body.get("inertia", 0.0) > 0.0:
-		problems.append(["PGD0092", "%s has custom inertia (%s), which isn't supported. Set Inertia to 0, or use Lock Rotation to stop it turning." % [path, body.inertia]])
+	problems.append_array(_settings_held(body, path))
 	if body.get("type", "") == "Character" and n.get("class", "") != "":
 		var shapes: Array = body.get("shapes", [])
 		if shapes.size() != 1 or not shapes[0].kind in ["Box", "Circle", "Capsule"]:
@@ -4420,8 +4586,8 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 	if n.get("flat", false):
 		return _shapes_held_2d(n, scene)
 	var body: Dictionary = n.get("body", {})
-	var held := true
 	var path: String = n.get("path", scene)
+	var problems := _settings_held(body, path)
 	for s in body.get("shapes", []):
 		var problem := ""
 		var code := "PGD0087"
@@ -4434,11 +4600,12 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 			code = "PGD0088"
 			problem = "%s can't contain a HeightMapShape3D, because code instantiates it. Put the terrain in the main scene." % scene
 		if problem != "":
-			_file = scene if scene != "" else _scene_file()
-			_error(0, 0, code, problem)
-			_file = ""
-			held = false
-	return held
+			problems.append([code, problem])
+	for p in problems:
+		_file = scene if scene != "" else _scene_file()
+		_error(0, 0, p[0], p[1])
+		_file = ""
+	return problems.is_empty()
 
 
 # A HeightMapShape3D: a static body of its own, as Box3D's height field has no offset and starts at its body's origin
@@ -4630,7 +4797,7 @@ func _resolve_filters(s: String) -> String:
 			s = s.replace(CHARACTER_FILTER_2D, ray_mark(shared))
 			s = s.replace(", @@meets:%d@@" % shared, "")
 	# A ray or a character's own casts meet the bodies whose layers its mask includes.
-	var re := RegEx.create_from_string(", @@(ray|meets):(-?\\d+)@@")
+	var re := RegEx.create_from_string(", @@(ray|meets|wheel):(-?\\d+)@@")
 	for m in re.search_all(s):
 		var ray := int(m.get_string(2))
 		var bits := 0
@@ -4646,6 +4813,8 @@ func _resolve_filters(s: String) -> String:
 			text = ", %s.QueryFilter { category = 0x%x, mask = %s }" % [box(), 1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
 			if m.get_string(1) == "meets":
 				text = ", meets = 0x%x" % bits
+			elif m.get_string(1) == "wheel":   # Box3D.Wheel's own, which are a QueryFilter's
+				text = ", category = 0x%x, mask = %s" % [1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
 		s = s.replace(m.get_string(0), text)
 	return s
 
@@ -4752,9 +4921,13 @@ func _scenes_code() -> void:
 			var info: Dictionary = _scene_info[i]
 			if info.get("class", "") != cls:
 				continue
+			_placing = scenes[i].path
+			PurrLowerVehicle.link(self, [info] + info.get("nested", []), scenes[i].path)
+			_on_a_body(info, scenes[i].path)
 			_check_unresolved_links(info, scenes[i].path)
 			for under in info.get("nested", []):
 				_keeps_nested(under, scenes[i].path, true)
+				_on_a_body(under, scenes[i].path)
 				_check_unresolved_links(under, scenes[i].path)
 			var at := _float2(info.get("position", Vector2.ZERO)) if flat else _float3(info.get("position", Vector3.ZERO))
 			var turn := _float(info.get("angle", 0.0)) if flat else _quat(info.get("rotation", Quaternion.IDENTITY))
@@ -4810,6 +4983,7 @@ func _scenes_code() -> void:
 				theirs.append("            Nest%d(body, value, position, rotation, owned, owner);" % i)
 			spawns.append("        if (scene == %d)\n        {\n            if (owned)\n            {\n                var ownedBody = Spawn(%s);\n%s\n                return ownedBody;\n            }\n            var body = Spawn(%s);\n%s\n            return body;\n        }" % [
 				i, ", ".join(owned), "\n".join(mine), ", ".join(parts), "\n".join(theirs)])
+		_placing = ""
 		if spawns.is_empty():
 			var site: Dictionary = _spawned[cls]
 			_file = site.file
@@ -4846,6 +5020,10 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 			joined[n.joint.b] = true
 		elif n.get("parent", "") != "":
 			above[n.parent] = true
+	var linked := {}
+	for n in [info] + nested:
+		for l in _linked(n):
+			linked[l] = true
 	var bodies := {}   # path: {name, node}, in the root's frame
 	var flat: bool = info.get("flat", false)
 	if not info.get("body", {}).is_empty():
@@ -4858,6 +5036,16 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 	var index := {}
 	for k in nested.size():
 		var n: Dictionary = nested[k]
+		if n.has("wheel"):
+			if names.has(n.wheel.car):
+				var its := PurrLowerVehicle.parts(self, n, names[n.wheel.car])
+				its.append_array(_component_values(n, scene_comps, {"part_node": shown.size()}))
+				its.append("GodotPart { root = root, node = %d }" % shown.size())
+				shown.append({"path": n.path, "class": "", "parent": -1})
+				names[n.path] = "part_%d" % k
+				_parted = true
+				out.append("%s%sSpawn(%s); // %s" % [pad, "var part_%d = " % k if linked.has(n.path) else "", ", ".join(its), n.path])
+			continue
 		if n.has("joint") or not _shapes_held(n, path):
 			continue
 		var cls: String = n.get("class", "")
@@ -4876,11 +5064,7 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 		var up: String = n.get("parent", "")
 		var part_idx := shown.size()
 		var n_comps: Array = n.get("components", [])
-		for comp in n_comps:
-			var ccls: String = comp.get("class", "")
-			if _classes.has(ccls):
-				parts.append_array(_chain_values(ccls, comp.get("fields", {})))
-				scene_comps.append({"path": comp.path, "class": ccls, "part_node": part_idx})
+		parts.append_array(_component_values(n, scene_comps, {"part_node": part_idx}))
 		if cls != "" or not n_comps.is_empty() or n.body.type != "Static":
 			parts.append("GodotPart { root = root, node = %d }" % shown.size())
 			index[n.path] = shown.size()
@@ -5798,15 +5982,16 @@ func _godot_helpers() -> void:
 		_emit("    float3 Above(World world, Entity e, float3 v) // Turned and scaled by its parents\n    {\n        var above = world.ParentToWorld(e);\n        return above.c0.xyz * v.x + above.c1.xyz * v.y + above.c2.xyz * v.z;\n    }", "", 0)
 	if _helpers_used.has("Within"):
 		_emit("    float3 Within(World world, Entity e, Transform t, float3 p) // Node3D.to_local: p by the node's own axes\n    {\n        var above = world.ParentToWorld(e);\n        float3 x = t.localRotation * float3(t.localScale.x, 0.0, 0.0);\n        float3 y = t.localRotation * float3(0.0, t.localScale.y, 0.0);\n        float3 z = t.localRotation * float3(0.0, 0.0, t.localScale.z);\n        float3 a = above.c0.xyz * x.x + above.c1.xyz * x.y + above.c2.xyz * x.z;\n        float3 b = above.c0.xyz * y.x + above.c1.xyz * y.y + above.c2.xyz * y.z;\n        float3 c = above.c0.xyz * z.x + above.c1.xyz * z.y + above.c2.xyz * z.z;\n        float3 o = t.localPosition;\n        float3 d = p - (above.c3.xyz + above.c0.xyz * o.x + above.c1.xyz * o.y + above.c2.xyz * o.z);\n        float3 bc = Math.Cross(b, c);\n        return float3(Math.Dot(d, bc), Math.Dot(d, Math.Cross(c, a)), Math.Dot(d, Math.Cross(a, b))) / Math.Dot(a, bc);\n    }", "", 0)
+	var wheels := func(helper: String) -> String: return PurrLowerVehicle.placed(helper) if uses_vehicles else ""
 	if _helpers_used.has("WithinOf"):
-		_emit("    float3 WithinOf(World world, Entity e, float3 p)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return Godot.Within(world, e, t, p);\n        return default;\n    }" % ("        if (world.TryGet<Box3D.Body>(e, out var b)) return Math.Inverse(b.rotation) * (p - b.position);\n" if physics else ""), "", 0)
+		_emit("    float3 WithinOf(World world, Entity e, float3 p)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return Godot.Within(world, e, t, p);\n        return default;\n    }" % (("        if (world.TryGet<Box3D.Body>(e, out var b)) return Math.Inverse(b.rotation) * (p - b.position);\n" if physics else "") + wheels.call("WithinOf")), "", 0)
 	var of_body := "        if (world.TryGet<Box3D.Body>(e, out var b)) return b.rotation * v;\n" if physics else ""
 	if _helpers_used.has("BasisOf"):
-		_emit("    float3 BasisOf(World world, Entity e, float3 v)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return t.localRotation * (t.localScale * v);\n        return default;\n    }" % of_body, "", 0)
+		_emit("    float3 BasisOf(World world, Entity e, float3 v)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return t.localRotation * (t.localScale * v);\n        return default;\n    }" % (of_body + wheels.call("BasisOf")), "", 0)
 	if _helpers_used.has("GlobalBasisOf"):
-		_emit("    float3 GlobalBasisOf(World world, Entity e, float3 v)\n    {\n%s        if (!world.Has<Transform>(e)) return default;\n        var at = world.LocalToWorld(e);\n        return at.c0.xyz * v.x + at.c1.xyz * v.y + at.c2.xyz * v.z;\n    }" % of_body, "", 0)
+		_emit("    float3 GlobalBasisOf(World world, Entity e, float3 v)\n    {\n%s        if (!world.Has<Transform>(e)) return default;\n        var at = world.LocalToWorld(e);\n        return at.c0.xyz * v.x + at.c1.xyz * v.y + at.c2.xyz * v.z;\n    }" % (of_body + wheels.call("GlobalBasisOf")), "", 0)
 	if _helpers_used.has("GlobalRotationOf"):
-		_emit("    quaternion GlobalRotationOf(World world, Entity e)\n    {\n%s        if (!world.Has<Transform>(e)) return quaternion.identity;\n        var at = world.LocalToWorld(e);\n        return quaternion.LookRotation(at.c2.xyz, at.c1.xyz);\n    }" % of_body.replace("b.rotation * v", "b.rotation"), "", 0)
+		_emit("    quaternion GlobalRotationOf(World world, Entity e)\n    {\n%s        if (!world.Has<Transform>(e)) return quaternion.identity;\n        var at = world.LocalToWorld(e);\n        return quaternion.LookRotation(at.c2.xyz, at.c1.xyz);\n    }" % (of_body.replace("b.rotation * v", "b.rotation") + wheels.call("GlobalRotationOf")), "", 0)
 	# Another 2D node's place and angle: a body's is its body's (in the world, under nothing), any other's its
 	# Transform's, the world's through LocalToWorld (zero once it's gone)
 	var body_2d := "        if (world.TryGet<Box2D.Body>(e, out var b)) return b.%s;\n" if flat else ""
@@ -5836,7 +6021,7 @@ func _godot_helpers() -> void:
 	for name in places:
 		if _helpers_used.has(name):
 			var p: Array = places[name]
-			var body := ("        if (world.TryGet<Box3D.Body>(e, out var b)) return b.%s;\n" % p[1]) if physics else ""
+			var body: String = (("        if (world.TryGet<Box3D.Body>(e, out var b)) return b.%s;\n" % p[1]) if physics else "") + wheels.call(name)
 			_emit("    %s %s(World world, Entity e)\n    {\n%s        %s\n        return %s;\n    }" % [
 				p[0], name, body, p[2], "quaternion.identity" if p[0] == "quaternion" else "default"], "", 0)
 	# Another node's place set: its body's (a body is in the world, under nothing), or its Transform's
@@ -6529,10 +6714,19 @@ func _system_params(ctx: RefCounted, filter_cls := "", rows = null) -> Array:
 		var is_body: bool = ctx.sys_body_base != "" and BASES.get(ctx.sys_body_base, "") != ""
 		var xf := "%s.Body body" % box() if is_body else "Transform transform"
 		parts.append(("mut " if n.xf == 2 else "") + xf)
+		for sp: Dictionary in ctx.sys_params.values():
+			if sp.cls != "":
+				note_place(sp.cls, ctx.firsts.get("xf", {}), ctx.info.get("file", _classes[sp.cls].file))
+				_place_asked[sp.cls] = true
 	if n.character > 0:
 		parts.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
 	if n.character3d > 0:
 		parts.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
+	if n.vehicle > 0:
+		parts.append(("mut " if n.vehicle == 2 else "") + "Vehicles.Vehicle vehicle")
+	elif ctx.sys_param_order.any(func(pid: String) -> bool: return ctx.sys_params[pid].kind == "body" and ctx.sys_params[pid].base == PurrLowerVehicle.BASE):
+		parts.append("with Vehicles.Vehicle")   # `car: SimulatedVehicleBody3D` takes the cars alone
+		uses_vehicles = true
 	if n.time:
 		out.append("Time time")
 	if n.match_time > 0:

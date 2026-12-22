@@ -2,8 +2,12 @@
 
 # Where a match is played
 
-This page is about **Player Hosted** games and dedicated servers. In a [Consensus room](consensus.md) every player is a
-client, and the match goes on when whoever opened it leaves.
+This page is about **Player Hosted** games and dedicated servers. By default a room is a
+[Consensus room](consensus.md) instead: every player is a client, and the match goes on when whoever opened it leaves.
+Pick Player Hosted for a game that needs a host: one that [checks who joins](who-joins.md),
+[hides state](visibility.md) or has [endless worlds](chunks.md).
+
+Set it in **Project Settings > Cheetah > Hosting Mode**.
 
 Pressing Play starts a match on this machine, with this machine as its host. `Session` opens that match to others,
 joins theirs and leaves. These are plain calls, made from a menu's buttons:
@@ -90,7 +94,8 @@ Call `Session.open()` with the default transport to open a room on PurrNet's rel
 
 A player anywhere can join with the room code. Nobody needs to forward a port.
 
-Until you link your PurrNet project, rooms are on PurrNet's shared test relay, which is not for a released game.
+Until you link your PurrNet project, Player Hosted rooms are on PurrNet's shared test relay, which is not for a released
+game.
 
 **Sign In & Link Free Project**, at the top of the Cheetah panel, makes a project and links it.
 

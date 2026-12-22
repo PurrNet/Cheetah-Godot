@@ -69,7 +69,11 @@ Moving a parent node alone leaves the baked physics body at its world position.
 |---|---|
 | `RigidBody3D`, `AnimatableBody3D`, `StaticBody3D` (a simulated script or none) | A dynamic, kinematic or static body. One that moves is shown by its node |
 | A `CharacterBody3D` that extends `SimulatedCharacterBody3D` | A character, moved by its own code (A character, below) |
-| The body's mass, Gravity Scale, Linear and Angular Damp, locked axes | The same |
+| The body's **Mass**, **Center of Mass** (Custom), **Linear** and **Angular Velocity**, **Gravity Scale**, locked axes | The same |
+| **Linear** and **Angular Damp**, Combine or Replace | The project's default (0.1) plus the body's, or the body's |
+| **Continuous CD**, **Can Sleep** off, **Sleeping** | Swept against every body, never sleeps, starts asleep |
+| A frozen `RigidBody3D` | A static or kinematic body by its **Freeze Mode** |
+| The project's **Default Gravity** and **Default Gravity Vector** | The match's gravity |
 | `CollisionShape3D` children: `BoxShape3D`, `SphereShape3D`, `CapsuleShape3D` | A box, a sphere, a capsule |
 | `ConvexPolygonShape3D`; `CylinderShape3D` | A convex hull; a cylinder as a hull of its two rims, 16 points each |
 | `ConcavePolygonShape3D`, `HeightMapShape3D` on a `StaticBody3D` | A triangle mesh; a height field |
@@ -85,7 +89,8 @@ no rigid body velocity or impulse members. For a character, set its velocity and
 
 **Refused, each with what to do:** a shape of another class, `WorldBoundaryShape3D` or `SeparationRayShape3D`
 (PGD0087: a wide flat box does a floor's work); a `ConcavePolygonShape3D` or `HeightMapShape3D` on a body that moves,
-or a height map in a scene code instantiates (PGD0088: use a convex shape on what moves); more than 62 different
+or a height map in a scene code instantiates (PGD0088: use a convex shape on what moves); a rigid body's own **Inertia**,
+**Constant Force** or **Constant Torque** (PGD0092: push it from its script's tick); more than 62 different
 collision layers and masks among the game's bodies, an `Area3D`'s counted apart (PGD0084). A game has 2D physics or 3D,
 not both (PGD0091 in GDScript, PGC0002 in C#).
 

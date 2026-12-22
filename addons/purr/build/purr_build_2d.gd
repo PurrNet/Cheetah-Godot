@@ -80,18 +80,13 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 	var b := {}
 	if node is RigidBody2D:
 		var r := node as RigidBody2D
-		var linear: float = r.linear_damp
-		var angular: float = r.angular_damp
-		# Godot's damping: the project's default and the body's together (Combine, the first), or the body's (Replace)
-		if r.linear_damp_mode == RigidBody2D.DAMP_MODE_COMBINE:
-			linear += float(ProjectSettings.get_setting("physics/2d/default_linear_damp", 0.1))
-		if r.angular_damp_mode == RigidBody2D.DAMP_MODE_COMBINE:
-			angular += float(ProjectSettings.get_setting("physics/2d/default_angular_damp", 1.0))
-		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": linear,
-			"angular_damp": angular, "lock_rotation": r.lock_rotation, "can_sleep": r.can_sleep, "sleeping": r.sleeping,
+		var damp := PurrBuild.dampings(r, "2d", 1.0)
+		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": damp[0],
+			"angular_damp": damp[1], "lock_rotation": r.lock_rotation, "can_sleep": r.can_sleep, "sleeping": r.sleeping,
 			"velocity": r.linear_velocity, "spin": r.angular_velocity,
 			"continuous": r.continuous_cd != RigidBody2D.CCD_MODE_DISABLED, "inertia": r.inertia,
-			"custom_center": r.center_of_mass_mode == RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM}
+			"custom_center": r.center_of_mass_mode == RigidBody2D.CENTER_OF_MASS_MODE_CUSTOM,
+			"pushed": r.constant_force != Vector2.ZERO or r.constant_torque != 0.0}
 		if r.freeze:
 			b.type = "Static" if r.freeze_mode == RigidBody2D.FREEZE_MODE_STATIC else "Kinematic"
 	elif node is CharacterBody2D:

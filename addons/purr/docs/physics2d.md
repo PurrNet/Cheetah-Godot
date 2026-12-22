@@ -78,7 +78,7 @@ and carry them by friction. A crate can slip as the platform accelerates or reve
 instead of adding the platform's displacement to it each tick. The platform has no rigid body velocity or impulse members.
 
 **Refused, each with what to do:** a `WorldBoundaryShape2D` (PGD0087: a floor as wide as the level does it), a
-`SeparationRayShape2D`; a body's own center of mass (Custom) or inertia (PGD0092); a force or impulse on another class,
+`SeparationRayShape2D`; a body's own center of mass (Custom) or inertia, a **Constant Force** or **Torque** (PGD0092); a force or impulse on another class,
 or with arguments that aren't Godot's (PGD0094); `rotation_degrees`, `transform` or `scale` of a body, and a
 character's `linear_velocity` (PGD0015); a joint of another class, a spring of no stiffness or between bodies none of
 which moves (PGD0075); a joint whose Node A or B isn't a body (PGD0076); a 3D query or shape in a 2D game (PGD0077,

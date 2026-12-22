@@ -44,11 +44,15 @@ func _process(delta: float) -> void:                     # Godot's, every frame,
 | `SimulatedRigidBody3D`, `SimulatedRigidBody2D` | `RigidBody3D`, `RigidBody2D` | A body that falls and collides |
 | `SimulatedCharacterBody3D`, `SimulatedCharacterBody2D` | `CharacterBody3D`, `CharacterBody2D` | A character moved by its velocity and the slide (see [Physics](physics.md)) |
 | `SimulatedAnimatableBody3D`, `SimulatedAnimatableBody2D` | `AnimatableBody3D`, `AnimatableBody2D` | A moving platform or door |
+| `SimulatedVehicleBody3D` | `VehicleBody3D` | A car on wheels (see [Cars](cars.md)) |
 | `SimulatedArea3D`, `SimulatedArea2D` | `Area3D`, `Area2D` | A zone that notices who enters and leaves |
 | `SimulatedComponent` | `Node` | A child that adds data to the simulated node above it |
 
 Walls and floors need no script: plain `StaticBody3D`, `StaticBody2D` and `TileMapLayer` nodes of your main scene are
 in the match by themselves. A game is 3D or 2D: its simulated bodies are all of one kind.
+
+Extend the class of the node the script is on. `SimulatedIdentity` on a `RigidBody3D` has no place of its own to move,
+because the body has it: the build says so, and which class to extend.
 
 Two more have no node of their own: `SimulatedSystem` (in place of `RefCounted`), code over many nodes (below), and `SimulatedEvents`, an autoload of signals the whole match hears
 (see [Events](events.md)).
@@ -69,7 +73,7 @@ Two more have no node of their own: `SimulatedSystem` (in place of `RefCounted`)
 - **A leading underscore says which is which**: `var _flash`, `static var _cache` and `@onready var _visual` are this
   machine's; every other field, typed, is the match's.
 - **A node dragged into a field in the Inspector** (`@export var goal: Goal`, `@export var doors: Array[Door]`) is the
-  match's too. It has to be one the match has: a simulated script's node, or a physics body. For any other (a camera,
+  match's too. It has to be one the match has: a simulated script's node, a physics body, or a [car](cars.md)'s wheel. For any other (a camera,
   a label), start the field's name with `_`. Simulated code that names a field starting with `_` is refused (PGD0074).
 - **Simulated functions** are the ones you connect with `Simulated.on` or `Simulated.command`, and the helpers they
   call. A helper's name doesn't start with `_`.
@@ -99,13 +103,13 @@ second `alive`, say):
 |---|---|
 | `owner_id` | The player who owns the node, or 0 for nobody ([Owners](spawning.md#owners)) |
 | `is_owner` | Whether this machine's player owns it. For plain code and views |
-| `alive` | For plain code and views. A destroyed node is hidden first because a correction can bring it back. In simulated code, use `is_instance_valid(target)` to check for a nonempty reference |
+| `alive` | For plain code and views. A destroyed node is hidden first because a correction can bring it back. In simulated code, `is_instance_valid(target)`, `target != null` and `if target:` say whether the node is still in the match |
 | `entity` | Which of the match's entities the node shows. Empty until the match makes it |
 | `give_ownership(player)`, `remove_ownership()` | Change the owner, in simulated code |
 | `tick` | The signal of every tick: `Simulated.on(tick, _move)` |
 | `early_spawned`, `spawned`, `destroyed` | Signals: the node is made (before its first tick), is in the match, is gone |
 | `shown`, `hidden` | Signals: this machine starts or stops showing it ([Hiding state from players](visibility.md)) |
-| `joint_broke` | A signal of `SimulatedRigidBody3D` and `SimulatedAnimatableBody3D`: a joint on it broke ([Physics](physics.md#joints)) |
+| `joint_broke` | A signal of `SimulatedRigidBody3D`, `SimulatedAnimatableBody3D` and `SimulatedVehicleBody3D`: a joint on it broke ([Physics](physics.md#joints)) |
 
 A `SimulatedComponent` has `owner_id`, `is_owner`, `alive` and `entity` too.
 

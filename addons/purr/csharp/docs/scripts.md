@@ -41,11 +41,15 @@ public partial class Enemy : SimulatedIdentity           // in place of Node3D
 | `SimulatedRigidBody3D`, `SimulatedRigidBody2D` | `RigidBody3D`, `RigidBody2D` | A body that falls and collides |
 | `SimulatedCharacterBody3D`, `SimulatedCharacterBody2D` | `CharacterBody3D`, `CharacterBody2D` | A character moved by its velocity and the slide (see [Physics](physics.md)) |
 | `SimulatedAnimatableBody3D`, `SimulatedAnimatableBody2D` | `AnimatableBody3D`, `AnimatableBody2D` | A moving platform or door |
+| `SimulatedVehicleBody3D` | `VehicleBody3D` | A car on wheels (see [Cars](cars.md)) |
 | `SimulatedArea3D`, `SimulatedArea2D` | `Area3D`, `Area2D` | A zone that notices who enters and leaves |
 | `SimulatedComponent` | `Node` | A child that adds data to the simulated node above it |
 
 Walls and floors need no script: plain `StaticBody3D`, `StaticBody2D` and `TileMapLayer` nodes of your main scene are
 in the match by themselves. A game is 3D or 2D: its simulated bodies are all of one kind.
+
+Extend the class of the node the script is on. `SimulatedIdentity` on a `RigidBody3D` has no place of its own to move,
+because the body has it: the build says so, and which class to extend.
 
 ## The match's and this machine's
 
@@ -61,8 +65,9 @@ in the match by themselves. A game is 3D or 2D: its simulated bodies are all of 
   field (whole seconds left), which isn't blended.
 
 - **A field of one of Godot's nodes** that isn't simulated (an `AnimationPlayer`, a `Label3D`, a `Control`) is this
-  machine's: the match never holds it. A field of a simulated script's type (`[Export] public Door Other;`, `Door[]`)
-  is the match's: it names that node.
+  machine's: the match never holds it. A field of a simulated script's type (`[Export] public Door Other;`, `Door[]`),
+  of a physics body's (`RigidBody3D`) or of a [car](cars.md)'s wheel's (`VehicleWheel3D[]`) is the match's: it names that
+  node.
 - `IsOwner` is this machine's answer, refused in the match's code (PCS0587): compare `OwnerId` with a player there.
 
 ### Wiring a node in a text scene

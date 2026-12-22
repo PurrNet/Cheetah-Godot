@@ -6,6 +6,9 @@ Out of the box anyone who has your game can join a match. To let in only people 
 password), write one class with two halves. The **joining machine** makes a proof, and the **machine that hosts** checks
 it and returns the player's account, or why they can't join.
 
+That takes a machine that hosts, and rooms have none by default. Set **Project Settings > Cheetah > Hosting Mode** to
+**Player Hosted**, or run a [dedicated server](network.md#dedicated-servers).
+
 ```gdscript
 class_name SteamAuth
 extends MatchAuthenticator

@@ -323,6 +323,7 @@ func bake(full: bool, release := false, server := "", system := "") -> Dictionar
 		if not cs_build.bake(RELEASE_OUT if release else OUT, SOURCE):
 			diagnostics.append_array(cs_build.diagnostics)
 			return {"ok": false}
+		diagnostics.append_array(cs_build.diagnostics.filter(func(d: Dictionary) -> bool: return d.severity == "warning"))
 	else:
 		lower = lower_project()
 		if lower == null:
@@ -426,7 +427,7 @@ func lower_project() -> PurrLower:
 	lower.main_scene = ProjectSettings.get_setting("application/run/main_scene", "")
 	lower.level_reader = func(path: String): return _scene_nodes(path, simulated)
 	lower.levels_finder = func() -> Array: return _level_scenes(simulated)
-	lower.gravity = ProjectSettings.get_setting("physics/3d/default_gravity", 9.8)
+	lower.gravity = gravity_3d()
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
@@ -447,6 +448,9 @@ func lower_project() -> PurrLower:
 			continue
 		diagnostics.append({"file": e.file, "line": e.line, "col": e.col, "severity": "error", "code": e.code,
 			"message": e.message, "notes": []})
+	for w in lower.warnings:
+		diagnostics.append({"file": w.file, "line": w.line, "col": w.col, "severity": "warning", "code": w.code,
+			"message": w.message, "notes": []})
 	if not lower.errors.is_empty() or _errors() > errors_before:   # or a scene's node in the wrong place
 		return null
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SOURCE))
@@ -466,6 +470,8 @@ func lower_project() -> PurrLower:
 	var pkg_lines := PackedStringArray()
 	if lower.physics:
 		pkg_lines.append("box2d" if lower.flat else "box3d")
+	if lower.uses_vehicles:
+		pkg_lines.append("vehicles")
 	if lower.uses_geometry:
 		pkg_lines.append("geometry")
 	if lower.uses_navigation:
@@ -530,28 +536,7 @@ func _errors() -> int:
 	return n
 
 
-## Whether the project has simulated code of its own: a GDScript or C# class, or a `.purr` file
-static func simulates(folder := "res://") -> bool:
-	var script := RegEx.create_from_string(SIMULATED_SCRIPT)
-	var csharp := RegEx.create_from_string(PurrBuildCSharp.CS_SIMULATED)
-	for name in DirAccess.get_files_at(folder):
-		var path := folder.path_join(name)
-		match name.get_extension():
-			"purr":
-				return true
-			"gd":
-				if script.search(FileAccess.get_file_as_string(path)):
-					return true
-			"cs":
-				if csharp.search(FileAccess.get_file_as_string(path)):
-					return true
-	for name in DirAccess.get_directories_at(folder):
-		if not name.begins_with(".") and folder.path_join(name) != "res://addons" and simulates(folder.path_join(name)):
-			return true
-	return false
-
-
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedInput|SimulatedRigidBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
+const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedInput|SimulatedRigidBody3D|SimulatedVehicleBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
 
 
 const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
@@ -902,8 +887,37 @@ static func unresolved_links(packed: PackedScene, slots: Dictionary) -> Array:
 
 
 ## What the match has of a node: {path, class ("" for scenery), fields, position, rotation, scale (in the world), body
-## ({} for none: {type, mass, ..., locks, shapes})}; {} for a node the match hasn't
+## ({} for none: {type, mass, ..., locks, shapes})}; {} for a node the match hasn't. `lost`: what's wrong with a
+## simulated script on a node that can't have one (lost_script)
 static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
+	var d := _describe(root, node, simulated)
+	var script := node.get_script() as Script
+	if script == null or not no_script(node):
+		return d
+	var kind = simulated.get(script.resource_path)
+	if typeof(kind) != TYPE_BOOL or not kind:
+		return d
+	if d.is_empty():   # A wheel under no car, a joint of nothing: Godot's own, but its script was to be the match's
+		d = {"path": str(root.get_path_to(node)), "class": "", "fields": {}, "links": {}, "parent": "", "body": {}}
+	var cls := script.get_global_name()
+	d["lost"] = lost_script(node, d.path, cls if cls != "" else PurrGDParser._pascal(script.resource_path.get_file().get_basename()))
+	return d
+
+
+## Whether the match has a node as part of its bodies, a joint or a car's wheel, with no entity for a script of its own
+static func no_script(node: Node) -> bool:
+	return node is Joint3D or node is Joint2D or node is VehicleWheel3D
+
+
+## What the build says of a simulated script on such a node, in GDScript's games and in C#'s
+static func lost_script(node: Node, path: String, cls: String) -> String:
+	var wheel := node is VehicleWheel3D
+	return "%s has the simulated script %s, and %s has none of its own in the match. %s" % ["The root" if path == "." else path, cls,
+		"a car's wheel" if wheel else "a joint", "Put the code in its car's script, which reaches the wheel by a field of the type VehicleWheel3D, or in a SimulatedComponent under the wheel." \
+			if wheel else "Put the code in the script of a body it joins."]
+
+
+static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
 	var own_script := node.get_script() as Script
 	if own_script:
 		var kind = simulated.get(own_script.resource_path)
@@ -923,6 +937,8 @@ static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionar
 		return {}
 	if node is Joint3D:
 		return _joint(root, node as Joint3D)
+	if node is VehicleWheel3D:
+		return _wheel(root, node as VehicleWheel3D, simulated)
 	var script := own_script
 	var cls := ""
 	var fields := {}
@@ -1088,6 +1104,28 @@ static func _joint(root: Node, j: Joint3D) -> Dictionary:
 	return {"path": str(root.get_path_to(j)), "class": "", "joint": d}
 
 
+## A VehicleWheel3D as the match has it: {path, wheel: {car (its VehicleBody3D's path), unique (`%Name` finds it), at and
+## turn (where it hangs from and how, on the car), across (the car's scale), mask (what the car's Collision Mask is), and
+## its settings by Godot's names}}. {} for one that isn't right under a VehicleBody3D, which Godot says of it itself
+static func _wheel(root: Node, wheel: VehicleWheel3D, simulated: Dictionary) -> Dictionary:
+	var car := wheel.get_parent() as VehicleBody3D if wheel != root else null
+	if car == null:
+		return {}
+	var t := _world_of(root, wheel)
+	var across := _world_of(root, car).basis.get_scale()
+	var w := {"car": str(root.get_path_to(car)), "unique": wheel.unique_name_in_owner, "at": wheel.position * across,
+		"turn": PurrRunner.wheel_frame(wheel.transform.basis).get_rotation_quaternion(), "across": across, "mask": car.collision_mask}
+	for names: Dictionary in [PurrLowerVehicle.SETTINGS, PurrLowerVehicle.TAKES, PurrLowerVehicle.SAID]:
+		for name: String in names:
+			w[name] = wheel.get(name)
+	var d := {"path": str(root.get_path_to(wheel)), "class": "", "fields": {}, "links": {}, "parent": "", "body": {}, "wheel": w,
+		"position": t.origin, "rotation": t.basis.get_rotation_quaternion(), "scale": Vector3.ONE}
+	var comps := _child_components(root, wheel, simulated)
+	if not comps.is_empty():
+		d["components"] = comps
+	return d
+
+
 static func _joint_end(root: Node, j: Joint3D, path: NodePath) -> String:
 	if path.is_empty():
 		return ""
@@ -1104,13 +1142,41 @@ static func _world_of(root: Node, node: Node3D) -> Transform3D:
 	return t
 
 
+## Godot's 3D gravity, in meters a second squared, its way (Project Settings > Physics > 3D)
+static func gravity_3d() -> Vector3:
+	return (ProjectSettings.get_setting("physics/3d/default_gravity_vector", Vector3.DOWN) as Vector3) * \
+		float(ProjectSettings.get_setting("physics/3d/default_gravity", 9.8))
+
+
+## A RigidBody2D's or RigidBody3D's damping, linear and angular, as Godot's: the project's default and the body's
+## together (Combine, the first mode), or the body's alone (Replace). `kind` is "2d" or "3d"; `angular` is Godot's own
+## first angular default for it.
+static func dampings(body: Node, kind: String, angular: float) -> Array[float]:
+	var out: Array[float] = [body.linear_damp, body.angular_damp]
+	if body.linear_damp_mode == RigidBody3D.DAMP_MODE_COMBINE:
+		out[0] += float(ProjectSettings.get_setting("physics/%s/default_linear_damp" % kind, 0.1))
+	if body.angular_damp_mode == RigidBody3D.DAMP_MODE_COMBINE:
+		out[1] += float(ProjectSettings.get_setting("physics/%s/default_angular_damp" % kind, angular))
+	return out
+
+
 # A physics node as Box3D's body: its kind, its settings, its CollisionShape3D children's shapes
 static func _body(node: Node) -> Dictionary:
 	var b := {}
 	if node is RigidBody3D:
 		var r := node as RigidBody3D
-		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": r.linear_damp,
-			"angular_damp": r.angular_damp, "velocity": r.linear_velocity, "spin": r.angular_velocity}
+		var damp := dampings(r, "3d", 0.1)
+		b = {"type": "Dynamic", "mass": r.mass, "gravity_scale": r.gravity_scale, "linear_damp": damp[0],
+			"angular_damp": damp[1], "velocity": r.linear_velocity, "spin": r.angular_velocity, "can_sleep": r.can_sleep,
+			"sleeping": r.sleeping, "continuous": r.continuous_cd, "inertia": r.inertia.length(),
+			"pushed": r.constant_force != Vector3.ZERO or r.constant_torque != Vector3.ZERO}
+		if r.center_of_mass_mode == RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM:
+			b["center"] = r.center_of_mass
+		if r.freeze:
+			b.type = "Static" if r.freeze_mode == RigidBody3D.FREEZE_MODE_STATIC else "Kinematic"
+		if r is VehicleBody3D:
+			var car := r as VehicleBody3D
+			b["vehicle"] = {"engine_force": car.engine_force, "steering": car.steering, "brake": car.brake}
 		var locks := []
 		if r.lock_rotation or r.axis_lock_angular_x:
 			locks.append("lockRotationX")

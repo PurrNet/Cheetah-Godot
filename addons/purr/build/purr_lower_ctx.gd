@@ -29,6 +29,8 @@ class _Needs:
 	var layers := 0      # its collision layer and mask (GodotLayers): 1 read, 2 set (and its CollisionFilter with them)
 	var character := 0   # a 2D character's GodotCharacter2D (velocity, move_and_slide's state): 1 read, 2 written
 	var character3d := 0 # a 3D character's GodotCharacter3D (velocity, move_and_slide's state): 1 read, 2 written
+	var vehicle := 0     # a car's Vehicles.Vehicle (engine_force, steering, brake): 1 read, 2 written
+	var wheels := false  # a field that holds a wheel is used: no parameter, and what `early_spawned` hasn't yet
 	var chunks_streaming := 0 # Chunks.Streaming singleton: 1 read, 2 written
 	var behavior_agent := 0   # BehaviorTrees.Agent component: 2 written
 	var behavior_trees := {}  # "<Class>.<field>": true (tree holder singletons read)
@@ -60,6 +62,8 @@ class _Needs:
 		layers = maxi(layers, o.layers)
 		character = maxi(character, o.character)
 		character3d = maxi(character3d, o.character3d)
+		vehicle = maxi(vehicle, o.vehicle)
+		wheels = wheels or o.wheels
 		chunks_streaming = maxi(chunks_streaming, o.chunks_streaming)
 		behavior_agent = maxi(behavior_agent, o.behavior_agent)
 		animator = maxi(animator, o.animator)
@@ -71,7 +75,7 @@ class _Needs:
 		return key() != before
 
 	func key() -> String:
-		return "%s%s%d%s%s%d%s%d%s%s%d%s%s%s%s%d%d%d%d%d%d%s%s%s%s" % [input, body_write, comp, parents, statics, xf, time, match_time, devices, screen, world, physics, view_time, queries, me, layers, character, character3d, chunks_streaming, behavior_agent, animator, behavior_trees, random, waits, spawns]
+		return "%s%s%d%s%s%d%s%d%s%s%d%s%s%s%s%d%d%d%d%d%d%s%s%s%s%d%s" % [input, body_write, comp, parents, statics, xf, time, match_time, devices, screen, world, physics, view_time, queries, me, layers, character, character3d, chunks_streaming, behavior_agent, animator, behavior_trees, random, waits, spawns, vehicle, wheels]
 
 
 const TYPES := PurrLower.TYPES
@@ -336,7 +340,7 @@ func block(stmts: Array, depth: int) -> Array:
 				if s.target.k == "name" and command_params.has(s.target.id):
 					err(s.target, "PGD0055", "Command parameter `%s` is read-only. Make a local copy with `var next_%s = %s` and change the copy." % [s.target.id, s.target.id, s.target.id])
 					continue
-				if _query_assign(s) or _shape_assign(s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out):
+				if _query_assign(s) or _shape_assign(s, pad, out) or PurrLowerVehicle.assign(self, s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out):
 					continue
 				var spawned := _spawn_assign(s, pad, out)
 				if spawned or _pixel_kept(s):
@@ -568,7 +572,7 @@ func block(stmts: Array, depth: int) -> Array:
 # The statement that first needed each part of the node's state (`firsts`), so a refusal names the line that asks
 # for it: an inner block's statement is met before the one holding it, and kept
 func _needs_now() -> Array:
-	return [needs.xf, needs.character + needs.character3d, needs.comp, needs.world, needs.layers, needs.animator,
+	return [needs.xf, needs.character + needs.character3d + needs.vehicle, needs.comp, needs.world, needs.layers, needs.animator,
 		needs.behavior_agent, needs.parents.size()]
 
 
@@ -579,6 +583,8 @@ func _note_firsts(s: Dictionary, had: Array) -> void:
 		var grew: bool = now[i] >= 2 and had[i] < 2 if key == "write" else now[i] > had[i]
 		if grew and not firsts.has(key):
 			firsts[key] = {"line": s.get("line", 0), "col": s.get("col", 1)}
+			if key == "xf" and lower._classes.has(info.get("name", "")):
+				lower.note_place(info.name, firsts[key], info.file)
 
 
 const FIRSTS := ["xf", "character", "write", "world", "layers", "animator", "agent", "parents"]
@@ -1159,6 +1165,8 @@ func _match(s: Dictionary, pad: String, depth: int, out: Array) -> void:
 				tests.append("%s == %s" % [value, _as_player_id(r)])
 			elif subject[1] == "int" and r[1] == "PlayerID":
 				tests.append("%s == %s" % [_as_player_id([value, "int"]), r[0]])
+			elif subject[1].begins_with("Entity") and r[1] == "Null":
+				tests.append("!" + _exists(value))
 			else:
 				tests.append("%s == %s" % [value, r[0]])
 		var cond := ""
@@ -1461,7 +1469,7 @@ func _worker_reach(next: Dictionary) -> void:
 		reached = "reads Input"
 	elif n.time or n.match_time > 0 or n.view_time:
 		reached = "reads the match's clock"
-	elif n.xf > 0 or n.character > 0 or n.character3d > 0 or n.layers > 0 or n.animator > 0 or n.behavior_agent > 0 or not n.behavior_trees.is_empty() or n.me:
+	elif n.xf > 0 or n.character > 0 or n.character3d > 0 or n.vehicle > 0 or n.layers > 0 or n.animator > 0 or n.behavior_agent > 0 or not n.behavior_trees.is_empty() or n.me:
 		reached = "reaches its node"
 	elif n.world > 0 or n.physics or not n.queries.is_empty() or n.chunks_streaming > 0:
 		reached = "reaches the match"
@@ -2109,6 +2117,8 @@ func _binary(e: Dictionary) -> Array:
 			l = ["-1", "PackedScene"]
 	if op in ["==", "!="] and l[0].ends_with(".there") and r[1] == "Null":
 		return [("!" if op == "==" else "") + l[0], "bool"]
+	if op in ["==", "!="] and [l[1], r[1]].has("Null") and (l[1].begins_with("Entity") or r[1].begins_with("Entity")):
+		return [("!" if op == "==" else "") + _exists(l[0] if r[1] == "Null" else r[0]), "bool"]
 	if op == "**":
 		if "PlayerID" in [l[1], r[1]]:
 			_player_arith_err(e, "**")
@@ -2249,6 +2259,8 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 			return true
 	var of_body := _other_body(o[1], t.name)
 	if not of_body.is_empty() and o[0] != me():
+		if of_body[2] == "Transform":
+			lower.note_place(o[1].substr(7), s, info.get("file", ""), true)
 		var given := expr(s.value)
 		if given[0] != "":
 			needs.world = 2
@@ -2319,7 +2331,7 @@ func _other_body(type: String, name: String) -> Array:
 		return []
 	var base: String = lower._classes[type.substr(7)].base
 	match base:
-		"SimulatedRigidBody3D":
+		"SimulatedRigidBody3D", "SimulatedVehicleBody3D":
 			return {"linear_velocity": ["velocity", "Vector3", "Box3D.Body"], "angular_velocity": ["angularVelocity", "Vector3", "Box3D.Body"], "mass": ["mass", "float", "Box3D.Body"]}.get(name, [])
 		"SimulatedRigidBody2D":
 			return {"linear_velocity": ["velocity", "Vector2", "Box2D.Body"], "angular_velocity": ["spin", "float", "Box2D.Body"]}.get(name, [])
@@ -2346,7 +2358,7 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		if l[1] == "Instance" or l[1].begins_with("Instance:"):
 			return [l[0], "Instance:" + cls]
 		if l[1].begins_with("Entity"):
-			return [l[0], "Entity:" + cls if lower._classes.has(cls) else "Entity"]
+			return [l[0], "Entity:" + cls if lower._classes.has(cls) or cls in ["VehicleBody3D", "VehicleWheel3D"] else "Entity"]
 		return l
 	if not l[1].begins_with("Entity"):
 		if l[1] != "":
@@ -2357,8 +2369,11 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		return ["world.Has<%s>(%s)" % [cls, l[0]], "bool"]
 	if cls in PurrLower.NODE_TYPES and cls.ends_with("D") and cls.ends_with("2D") != lower.flat:
 		return ["false", "bool"]
+	if cls == "VehicleWheel3D":
+		lower.uses_vehicles = true
+		return ["world.Has<Vehicles.VehicleWheel>(%s)" % l[0], "bool"]
 	var kind := cls.left(-2)
-	if kind.trim_prefix("Simulated") in ["Area", "RigidBody", "StaticBody", "AnimatableBody", "CharacterBody"] and cls in PurrLower.NODE_TYPES:
+	if kind.trim_prefix("Simulated") in ["Area", "RigidBody", "VehicleBody", "StaticBody", "AnimatableBody", "CharacterBody"] and cls in PurrLower.NODE_TYPES:
 		lower._body_tags[kind] = cls.trim_prefix("Simulated")
 		return ["world.Has<Godot.%s>(%s)" % [kind, l[0]], "bool"]
 	if kind in ["PhysicsBody", "CollisionObject"] and cls in PurrLower.NODE_TYPES:
@@ -2370,7 +2385,7 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		lower._helpers_used["IsPhysicsBody"] = true
 		return ["Godot.IsPhysicsBody(world, %s)" % l[0], "bool"]
 	if cls in PurrLower.NODE_TYPES:
-		return ["%s != default" % l[0], "bool"]
+		return [_exists(l[0]), "bool"]
 	var dimension := "2D" if lower.flat else "3D"
 	err(r, "PGD0067", "`is %s` isn't supported. Simulation can't check plain script classes. Use a body check like `body is StaticBody%s` or check for a simulated class." % [cls, dimension])
 	return ["", ""]
@@ -2430,12 +2445,16 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return ["anim", "PurrAnimator"]
 	if not info.is_empty() and info.fields.has(id):
 		needs.comp = 2 if target else maxi(needs.comp, 1)
+		if info.fields[id].type in PurrLowerVehicle.WHEEL_TYPES:
+			_wheels_at(e)
 		var t := lower.field_ctx_type(info.fields[id], info.name)
 		return ["%s.%s" % [comp, id], t]
 	# An ancestor's field (`extends Enemy`): its component, which this entity has too
 	var owner := lower.declaring(info.get("name", ""), "fields", id)
 	if owner != "":
 		needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
+		if lower._classes[owner].fields[id].type in PurrLowerVehicle.WHEEL_TYPES:
+			_wheels_at(e)
 		return ["%s.%s" % [PurrLower._comp_name(owner), id], lower.field_ctx_type(lower._classes[owner].fields[id], owner)]
 	# Simulated `static var` on this class or an ancestor (`<Class>Statics` singleton)
 	if not info.is_empty() and lower._behavior_trees.has("%s.%s" % [info.name, id]):
@@ -2501,9 +2520,20 @@ func _name(e: Dictionary, target: bool) -> Array:
 	return ["", ""]
 
 
+# A field that holds a wheel is used here first
+func _wheels_at(e: Dictionary) -> void:
+	needs.wheels = true
+	if not firsts.has("wheels"):
+		firsts["wheels"] = {"line": e.get("line", 0), "col": e.get("col", 1)}
+
+
 # The node's own place: its Transform, or its body's for a physics body
 func _transform(id: String, e: Dictionary, target: bool) -> Array:
 	var map := {}
+	if info.get("base", "") == PurrLowerVehicle.BASE:
+		var told := PurrLowerVehicle.own_value(self, id)
+		if not told.is_empty():
+			return told
 	if info.get("base", "") in PurrLower.FLAT_BASES:
 		return _transform_2d(id, e, target)
 	if info.get("base", "") == "SimulatedCharacterBody3D":
@@ -2520,7 +2550,7 @@ func _transform(id: String, e: Dictionary, target: bool) -> Array:
 		map = {"position": ["body.position", "Vector3"], "global_position": ["body.position", "Vector3"],
 			"quaternion": ["body.rotation", "Quaternion"], "linear_velocity": ["body.velocity", "Vector3"],
 			"angular_velocity": ["body.angularVelocity", "Vector3"], "rewind": ["body.rewind", "bool"]}
-		if info.get("base", "") == "SimulatedRigidBody3D":
+		if info.get("base", "") in PurrLower.RIGID_3D:
 			map["mass"] = ["body.mass", "float"]
 	else:
 		map = {"position": ["transform.localPosition", "Vector3"], "global_position": ["transform.position", "Vector3"],
@@ -3220,6 +3250,9 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		if name == "is_owner" or name == "mine":
 			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
 			return ["", ""]
+		var of_car := PurrLowerVehicle.read(self, e, o, name, target)
+		if not of_car.is_empty():
+			return of_car
 		if lower._signals.get(name, {}).has("world"):
 			err(e, "PGD0083", "`%s` is a signal of %s. Emit it with `%s.%s.emit(...)`." % [name, lower._signals[name].world, lower._signals[name].world, name])
 			return ["", ""]
@@ -3230,6 +3263,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return place
 		var of_body := _other_body(o[1], name)
 		if not of_body.is_empty() and not target:
+			if of_body[2] == "Transform":
+				lower.note_place(o[1].substr(7), e, info.get("file", ""), true)
 			needs.world = maxi(needs.world, 1)
 			return ["world.Get<%s>(%s).%s%s" % [of_body[2], o[0], of_body[0], ".xy" if of_body.size() > 3 else ""], of_body[1]]
 		# Another node of a simulated class: its field as the match has it (its class's default when it's gone)
@@ -3616,7 +3651,12 @@ func _call(e: Dictionary) -> Array:
 					return ["", ""]
 				return ["float(%s)" % joined, "float"]
 			"is_instance_valid":
-				return ["(%s != default)" % joined, "bool"]
+				if args.size() != 1:
+					return _bad_arity(e, "is_instance_valid", 1)
+				if not args[0][1].begins_with("Entity"):
+					err(e, "PGD0021", "`is_instance_valid` asks about a node of the match. This is a %s." % args[0][1])
+					return ["", ""]
+				return [_exists(args[0][0]), "bool"]
 		var cast_ek := lower.resolve_enum(name, _ctx_cls())
 		if cast_ek != "" and args.size() == 1:
 			return ["%s(%s)" % [lower._enums[cast_ek].purr, joined], "Enum:" + cast_ek]
@@ -3752,6 +3792,9 @@ func _call(e: Dictionary) -> Array:
 		if not row.is_empty():
 			return row
 	if o[1].begins_with("Entity"):
+		var of_wheel := PurrLowerVehicle.call_on(self, e, o, name)
+		if not of_wheel.is_empty():
+			return of_wheel
 		if name in ["to_global", "to_local"]:
 			return _frame_call(e, name, callee.obj, o[0])
 		if (MOVES_2D if lower.flat else MOVES_3D).has(name) and not lower._classes.get(o[1].substr(7), {}).get("chain", []).any(func(c): return lower._classes[c].funcs.any(func(f): return f.name == name)):
@@ -4088,10 +4131,19 @@ static func _there(r: Array) -> Array:
 	return [r[0] + ".there", "bool"] if r[1] == "Collision" else r
 
 
+# Whether a node is still in the match. A freed one is null in Godot (`target == null`, `if target:`,
+# `is_instance_valid(target)`), so the World is asked and not whether the reference was ever set.
+func _exists(entity: String) -> String:
+	needs.world = maxi(needs.world, 1)
+	return "world.Exists(%s)" % entity
+
+
 # What GDScript takes as a condition: a number or a vector is true where it isn't zero, a node where it's there, a
 # String where it has text. `inside`: as a part of a longer one
-static func _truth(r: Array, inside := false) -> Array:
-	if r[0] != "" and (r[1] in ["int", "float", "String"] or r[1].begins_with("Vector") or r[1].begins_with("Entity")):
+func _truth(r: Array, inside := false) -> Array:
+	if r[0] != "" and r[1].begins_with("Entity"):
+		return [_exists(r[0]), "bool"]
+	if r[0] != "" and (r[1] in ["int", "float", "String"] or r[1].begins_with("Vector")):
 		var text := "%s != %s" % [r[0], {"int": "0", "float": "0.0", "String": "\"\""}.get(r[1], "default")]
 		return ["(%s)" % text if inside else text, "bool"]
 	return _there(r)
@@ -4149,7 +4201,7 @@ func _own_call(e: Dictionary, name: String) -> Array:
 		"apply_central_impulse", "apply_impulse", "apply_central_force", "apply_force", "apply_torque_impulse", "apply_torque":
 			if not body_class:
 				return []
-			if info.base != "SimulatedRigidBody3D":
+			if info.base not in PurrLower.RIGID_3D:
 				err(e, "PGD0094", "`%s` is only for a RigidBody3D. %s extends %s." % [name, info.name, info.base])
 				return ["", ""]
 			needs.xf = 2
@@ -4192,6 +4244,7 @@ func _own_call(e: Dictionary, name: String) -> Array:
 
 
 const PHYSICS_BODY_TYPES := [
+	"SimulatedVehicleBody3D", "VehicleBody3D", "VehicleWheel3D",
 	"SimulatedRigidBody3D", "SimulatedAnimatableBody3D", "SimulatedCharacterBody3D", "SimulatedArea3D",
 	"RigidBody3D", "AnimatableBody3D", "CharacterBody3D", "StaticBody3D", "Area3D", "PhysicsBody3D", "CollisionObject3D",
 	"SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
@@ -4534,10 +4587,13 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 				if not variants.any(func(v): return v[0] == d):
 					variants.append([d, own])
 				break
-	# As Unity's for `other.Steer()`: the camera a node's code asks is its owner's
+	# As Unity's for `other.Steer()`: the camera a node's code asks is its owner's, and so is what they see
 	for v in variants:
-		if lower._needs.get("%s.%s" % [v[0], v[1].name], _Needs.new()).screen:
-			err(e, "PGD0111", "`%s` asks the camera, which is the player's who owns the node it runs for, so it can't be called for `%s` here. Ask it in this function and hand `%s` the value." % [name, _gd_text(e.callee.obj) if e.callee.k == "attr" else "another node", name])
+		var asks: _Needs = lower._needs.get("%s.%s" % [v[0], v[1].name], _Needs.new())
+		if asks.screen or asks.view_time:
+			err(e, "PGD0111", "`%s` asks %s, which is the player's who owns the node it runs for, so it can't be called for `%s` here. Ask it in this function and hand `%s` the value." % [
+				name, "the camera" if asks.screen else "for the world as it was seen (`Simulated.rewind_%s`)" % ("2d()" if lower.flat else "3d()"),
+				_gd_text(e.callee.obj) if e.callee.k == "attr" else "another node", name])
 			return ["", ""]
 	var adj_texts := texts.duplicate()
 	for ai in call_args.size():
@@ -4553,48 +4609,87 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 							lower.note_player("param:%s.%s.%d" % [v[0], v[1].name, ai], vc_t, call_args[ai][1])
 			elif p_ctx == "PlayerID" and call_args[ai][1] == "int":
 				adj_texts[ai] = _as_player_id(call_args[ai])
-	if variants.size() > 1 or n.comp == 2 or n.xf == 2 or n.character == 2 or n.world == 2 or n.layers == 2 or n.parents.values().has(2):
+	var handed := _handed(n, cls)
+	if variants.size() > 1 or n.world == 2 or handed.any(func(a): return a is Array and a[1] == 2):
 		return _call_on(o, other, name, cls, found, variants, adj_texts)
 	# What it reads of the world and the match is this code's to hand it
+	var mine := _match_needs(n)
+	mine.world = 1
+	needs.merge(mine)
+	var args := Array(adj_texts)
+	for a in handed:
+		if a is String:
+			args.append(o if a == "me" else a)
+		else:
+			args.append("world.Get<%s>(%s)" % [a[0], o])
+	var ret := lower.ret_ctx_type(cls, found.name, found.ret)
+	return ["%s_%s(%s)" % [cls, found.name, ", ".join(args)], ret]
+
+
+# What a helper of `cls` is handed beside its own arguments, in its parameters' order (PurrLower._params): a component of
+# the node it runs for, [its type, 1 where it reads it, 2 where it changes it], or the name the caller has a part of the
+# match by; "me" is the node
+func _handed(n: _Needs, cls: String) -> Array:
+	var out := []
+	if n.comp > 0:
+		out.append([cls, n.comp])
+	for p in n.parents:
+		out.append([p, n.parents[p]])
+	for st in n.statics:
+		out.append(PurrLower._comp_name(st) + "Statics")
+	if n.xf > 0:
+		out.append([lower.box() + ".Body" if PurrLower.BASES[lower._classes[cls].base] != "" else "Transform", n.xf])
+	if n.character > 0:
+		out.append(["GodotCharacter2D", n.character])
+	if n.character3d > 0:
+		out.append(["GodotCharacter3D", n.character3d])
+	if n.vehicle > 0:
+		out.append(["Vehicles.Vehicle", n.vehicle])
+	if n.time:
+		out.append("time")
+	if n.match_time > 0:
+		out.append("matchTime")
+	if n.devices:
+		out.append("devices")
+	if n.world > 0:
+		out.append("world")
+	if n.physics:
+		out.append("physics")
+	if n.layers > 0:
+		out.append(["GodotLayers", n.layers])
+	if n.layers == 2:
+		out.append([lower.box() + ".CollisionFilter", 2])
+	if n.chunks_streaming > 0:
+		out.append("chunksStreaming")
+	if n.behavior_agent > 0:
+		out.append(["BehaviorTrees.Agent", 2])
+	if n.animator > 0:
+		out.append(["Animator.Animated", n.animator])
+	for bt_key in n.behavior_trees:
+		if lower._behavior_trees.has(bt_key):
+			out.append(lower._behavior_trees[bt_key].param)
+	for q in n.queries:
+		out.append("every" + q)
+	if n.me:
+		out.append("me")
+	return out
+
+
+# What a helper reads or changes of the match, which is its caller's to have: not what it does of its own node
+func _match_needs(n: _Needs) -> _Needs:
 	var mine := _Needs.new()
+	mine.statics = n.statics.duplicate()
 	mine.time = n.time
 	mine.match_time = n.match_time
-	mine.statics = n.statics.duplicate()
 	mine.devices = n.devices
 	mine.body_write = n.body_write
 	mine.spawns = n.spawns
 	mine.physics = n.physics
+	mine.chunks_streaming = n.chunks_streaming
+	mine.behavior_trees = n.behavior_trees.duplicate()
 	mine.queries = n.queries.duplicate()
-	mine.world = 1
-	needs.merge(mine)
-	var args := Array(adj_texts)
-	var ci: Dictionary = lower._classes[cls]
-	if n.comp > 0:
-		args.append("world.Get<%s>(%s)" % [cls, o])
-	for p in n.parents:
-		args.append("world.Get<%s>(%s)" % [p, o])
-	for st in n.statics:
-		args.append(PurrLower._comp_name(st) + "Statics")
-	if n.xf > 0:
-		args.append("world.Get<%s>(%s)" % [lower.box() + ".Body" if PurrLower.BASES[ci.base] != "" else "Transform", o])
-	if n.character > 0:
-		args.append("world.Get<GodotCharacter2D>(%s)" % o)
-	if n.time:
-		args.append("time")
-	if n.match_time > 0:
-		args.append("matchTime")
-	if n.devices:
-		args.append("devices")
-	if n.world > 0:
-		args.append("world")
-	if n.physics:
-		args.append("physics")
-	for q in n.queries:
-		args.append("every" + q)
-	if n.me:
-		args.append(o)
-	var ret := lower.ret_ctx_type(cls, found.name, found.ret)
-	return ["%s_%s(%s)" % [cls, found.name, ", ".join(args)], ret]
+	mine.random = n.random
+	return mine
 
 
 func _call_on(o: String, other: String, name: String, base_cls: String, base: Dictionary, variants: Array, texts: PackedStringArray) -> Array:
@@ -4616,63 +4711,18 @@ func _call_on(o: String, other: String, name: String, base_cls: String, base: Di
 	for v in variants:
 		var d: String = v[0]
 		var n: _Needs = lower._needs.get("%s.%s" % [d, v[1].name], _Needs.new())
-		mine.time = mine.time or n.time
-		mine.match_time = maxi(mine.match_time, n.match_time)
-		for st in n.statics:
-			mine.statics[st] = maxi(mine.statics.get(st, 0), n.statics[st])
-		mine.devices = mine.devices or n.devices
-		mine.body_write = mine.body_write or n.body_write or n.layers == 2 or (n.xf == 2 and PurrLower.BASES[lower._classes[d].base] != "")
-		mine.spawns = mine.spawns or n.spawns
-		mine.physics = mine.physics or n.physics
-		for q in n.queries:
-			mine.queries[q] = mine.queries.get(q, false) or n.queries[q]
+		mine.merge(_match_needs(n))
+		mine.body_write = mine.body_write or n.layers == 2 or (n.xf == 2 and PurrLower.BASES[lower._classes[d].base] != "")
 		var edits := PackedStringArray()
 		var args := Array(given)
-		var each := []   # [component, read (1) or edited (2)], in the helper's parameters' order (PurrLower._params)
-		if n.comp > 0:
-			each.append([d, n.comp])
-		for p in n.parents:
-			each.append([p, n.parents[p]])
-		for c in each:
-			if c[1] == 2:
-				edits.append("world.Edit<%s>(e, c%d)" % [c[0], edits.size()])
-				args.append("c%d" % (edits.size() - 1))
+		for a in _handed(n, d):
+			if a is String:
+				args.append("e" if a == "me" else a)
+			elif a[1] == 2:
+				args.append("c%d" % edits.size())
+				edits.append("world.Edit<%s>(e, c%d)" % [a[0], edits.size()])
 			else:
-				args.append("world.Get<%s>(e)" % c[0])
-		for st in n.statics:
-			args.append(PurrLower._comp_name(st) + "Statics")
-		var post_each := []
-		if n.xf > 0:
-			post_each.append([lower.box() + ".Body" if PurrLower.BASES[lower._classes[d].base] != "" else "Transform", n.xf])
-		if n.character > 0:
-			post_each.append(["GodotCharacter2D", n.character])
-		for c in post_each:
-			if c[1] == 2:
-				edits.append("world.Edit<%s>(e, c%d)" % [c[0], edits.size()])
-				args.append("c%d" % (edits.size() - 1))
-			else:
-				args.append("world.Get<%s>(e)" % c[0])
-		if n.time:
-			args.append("time")
-		if n.match_time > 0:
-			args.append("matchTime")
-		if n.devices:
-			args.append("devices")
-		if n.world > 0:
-			args.append("world")
-		if n.physics:
-			args.append("physics")
-		if n.layers == 2:
-			edits.append("world.Edit<GodotLayers>(e, c%d)" % edits.size())
-			args.append("c%d" % (edits.size() - 1))
-			edits.append("world.Edit<%s.CollisionFilter>(e, c%d)" % [lower.box(), edits.size()])
-			args.append("c%d" % (edits.size() - 1))
-		elif n.layers == 1:
-			args.append("world.Get<GodotLayers>(e)")
-		for q in n.queries:
-			args.append("every" + q)
-		if n.me:
-			args.append("e")
+				args.append("world.Get<%s>(e)" % a[0])
 		var call := "%s_%s(%s)" % [d, v[1].name, ", ".join(args)]
 		if ret != "void":
 			call = "r = " + call
@@ -4695,6 +4745,11 @@ func _call_on(o: String, other: String, name: String, base_cls: String, base: Di
 		more.append("Devices devices")
 	if mine.physics:
 		more.append("%s.Physics physics" % lower.box())
+	if mine.chunks_streaming > 0:
+		more.append("%sChunks.Streaming chunksStreaming" % ("mut " if mine.chunks_streaming == 2 else ""))
+	for bt_key in mine.behavior_trees:
+		if lower._behavior_trees.has(bt_key):
+			more.append("%s %s" % [lower._behavior_trees[bt_key].holder, lower._behavior_trees[bt_key].param])
 	for q in mine.queries:
 		more.append("query (%s) every%s" % [("%s %s" % [q, PurrLower._comp_name(q)]) if mine.queries[q] else "with " + q, q])
 	var fn := "Call_%s_%s" % [other, name]
@@ -4727,6 +4782,11 @@ func _call_on(o: String, other: String, name: String, base_cls: String, base: Di
 		call_args.append("devices")
 	if mine.physics:
 		call_args.append("physics")
+	if mine.chunks_streaming > 0:
+		call_args.append("chunksStreaming")
+	for bt_key in mine.behavior_trees:
+		if lower._behavior_trees.has(bt_key):
+			call_args.append(lower._behavior_trees[bt_key].param)
 	for q in mine.queries:
 		call_args.append("every" + q)
 	return ["Godot.%s(%s)" % [fn, ", ".join(call_args)], lower.ret_ctx_type(base_cls, base.name, base.ret) if ret != "void" else "void"]
@@ -5773,10 +5833,12 @@ func _sys_transform(base: String, id: String, e: Dictionary, target: bool, expli
 		return []
 	if is_body:
 		var bvar: String = explicit_body if explicit_body != "" else (sys_body_param if sys_body_param != "" else "body")
+		if base == PurrLowerVehicle.BASE and PurrLowerVehicle.SAID.has(id):
+			return PurrLowerVehicle.own_value(self, id)
 		var map := {"position": [bvar + ".position", "Vector3"], "global_position": [bvar + ".position", "Vector3"],
 			"quaternion": [bvar + ".rotation", "Quaternion"], "linear_velocity": [bvar + ".velocity", "Vector3"],
 			"angular_velocity": [bvar + ".angularVelocity", "Vector3"], "rewind": [bvar + ".rewind", "bool"]}
-		if base in ["SimulatedRigidBody3D", "RigidBody3D"]:
+		if base in PurrLower.RIGID_3D:
 			map["mass"] = [bvar + ".mass", "float"]
 		if map.has(id):
 			_mark_sys_body(bvar, base, target)
@@ -5840,6 +5902,9 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 	var bvar: String = pid if sp.kind in ["body", "character"] else (sys_body_param if sys_body_param != "" else "body")
 	if is_body and not is_flat:
 		if FORCES.has(name):
+			if sp.base not in PurrLower.RIGID_3D:
+				err(e, "PGD0094", "`%s` is only for a RigidBody3D. `%s` is %s." % [name, pid, sp.base])
+				return ["", ""]
 			_mark_sys_body(bvar, sp.base, true)
 			return _force_3d(e, name, bvar + ".")
 	if is_flat:

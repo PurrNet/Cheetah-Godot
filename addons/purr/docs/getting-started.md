@@ -152,9 +152,8 @@ It isn't simulated code, so it isn't part of the match: it runs on this machine 
 The same works between two computers anywhere: the room is on PurrNet's relay, so nobody opens a port. Both machines
 need the same build of the game. A Join from another is refused with a sentence that says so.
 
-Until you link a PurrNet project (at the top of the Cheetah panel), rooms are on a shared test relay, which isn't for a
-released game. [Where a match is played](network.md) has the local network, dedicated servers and what happens when
-the host leaves.
+**Before you export the game**, link a free PurrNet project at the top of the Cheetah panel. Rooms without one work only
+while you play from the editor. [Where a match is played](network.md) has the local network and dedicated servers.
 
 ## Before you write more
 

@@ -395,15 +395,17 @@ const _VALUE_TYPES := {"bool": TYPE_BOOL, "int": TYPE_INT, "float": TYPE_FLOAT, 
 	"Vector4": TYPE_VECTOR4, "Quaternion": TYPE_QUATERNION, "Color": TYPE_COLOR}
 
 
-# What a worker returned, as the type its function says it returns: the game hands a list back as an Array and a map
-# as a Dictionary, which a typed variable (`PackedFloat32Array`, `Array[int]`, `Dictionary[int, float]`) doesn't take
+# What a worker returned, as the type its function says it returns: the game hands a list back as the packed array Godot
+# has of its elements, or an Array, and a map as a Dictionary, which a typed variable (`Array[int]`,
+# `Dictionary[int, float]`) doesn't take
 static func _made(value: Variant, returns: Dictionary) -> Variant:
 	var type: int = returns.get("type", TYPE_NIL)
 	if type == TYPE_NIL:
 		return value
 	var hint: int = returns.get("hint", PROPERTY_HINT_NONE)
 	var of: String = returns.get("hint_string", "")
-	if type == TYPE_ARRAY and value is Array:
+	if type == TYPE_ARRAY and (value is Array or typeof(value) >= TYPE_PACKED_BYTE_ARRAY):
+		value = Array(value)
 		if hint == PROPERTY_HINT_ARRAY_TYPE and _VALUE_TYPES.has(of):
 			return Array(value, _VALUE_TYPES[of], &"", null)
 		return value

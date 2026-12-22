@@ -16,6 +16,7 @@ var _local_commands := {} # Typed signatures, arbitrary local bodies
 var _bound_local := {}   # function names bound with Simulated.local / Simulated.verified
 var _view_calls := {}    # function names registered with Simulated.view_call / Simulated.view_call_verified
 var _misplaced: Array = []
+var _car := false        # The script is a car's (SimulatedVehicleBody3D): what `$` is told there is about its wheels
 
 
 ## {file, name, extends, extends_path, extends_line, line, fields, statics, funcs, signals, consts, bindings, commands,
@@ -68,6 +69,7 @@ func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
 			c.extends = e.text if e.k == "ident" else e.text.get_file().get_basename()
 			c.extends_path = e.text if e.k == "str" else ""   # `extends "res://enemy.gd"`: found by its file
 			c.extends_line = t.line
+			_car = c.extends == "SimulatedVehicleBody3D"
 		elif _is(t, "var"):
 			var f := _var_decl(true)
 			f["export"] = exported
@@ -783,12 +785,16 @@ func _var_decl(class_level := false) -> Dictionary:
 			v.type = _toks[_i + 1].text
 		_skip_func(false)
 		return v
+	if class_level and _is(_peek(), ":=") and _wheels_of(v, 1):
+		return v
 	if _accept(":="):
 		v.value = _expr()
 		v["inferred"] = true
 	else:
 		if _accept(":"):
 			v.type = _type()
+		if class_level and v.type in WHEEL_TYPES and _is(_peek(), "=") and _wheels_of(v, 1):
+			return v
 		# A class-level PurrAnimator field (`@onready var anim: PurrAnimator = $PurrAnimator`) binds this entity's
 		# Animator.Animated component; skip its scene-tree node initializer so `$PurrAnimator` isn't parsed as match code.
 		if class_level and v.type == "PurrAnimator":
@@ -802,6 +808,66 @@ func _var_decl(class_level := false) -> Dictionary:
 	if v.type == "" and v.get("inferred", false) and v.value != null:
 		v.type = _literal_type(v.value)
 	return v
+
+
+const WHEEL_TYPES := ["VehicleWheel3D", "Array[VehicleWheel3D]"]
+
+
+# A field that holds a car's wheel, or several, by where their nodes are: `@onready var front_left: VehicleWheel3D =
+# $FrontLeft`, `[$FrontLeft, $FrontRight]`, `%FrontLeft`, `get_node("FrontLeft")`, each with `as VehicleWheel3D` or not.
+# The paths go in the field's `wheels`, for the build to find in each scene (PurrLowerVehicle.links), and the line is
+# read whole; false, with nothing read, for any other value. The value starts `ahead` tokens on
+func _wheels_of(v: Dictionary, ahead: int) -> bool:
+	var from := _i
+	_i += ahead
+	var paths := []
+	var many := _is(_peek(), "[")
+	var typed: bool = v.type != ""
+	if many:
+		_i += 1
+	while not _is(_peek(), "]"):
+		var path := _node_path()
+		if path == "":
+			_i = from
+			return false
+		paths.append(path)
+		if _accept("as"):
+			typed = typed or (_peek().k == "ident" and _peek().text == "VehicleWheel3D")
+			_i += 1
+		if not many or not _accept(","):
+			break
+	if (many and not _accept("]")) or not typed or _peek().k != "newline":
+		_i = from
+		return false
+	if v.type == "":
+		v.type = "Array[VehicleWheel3D]" if many else "VehicleWheel3D"
+	v["wheels"] = paths
+	_end_line()
+	return true
+
+
+# A node by its path as GDScript writes one here: `$Front/Left`, `$"Front Left"`, `%FrontLeft`, `get_node("FrontLeft")`;
+# "" for anything else
+func _node_path() -> String:
+	var t: Dictionary = _next()
+	if _is(t, "$") or _is(t, "%"):
+		var unique := "%" if _is(t, "%") else ""
+		if _peek().k == "str":
+			return unique + _next().text
+		var written := RegEx.create_from_string("(?:\\.\\.?/|%?\\w+/?)+").search(_source, t.end)
+		if written == null or written.get_start() != t.end:
+			return ""
+		var end := written.get_end()
+		while _peek().k != "eof" and _peek().pos < end:
+			_i += 1
+		return unique + written.get_string()
+	if t.k == "kw" and t.text == "self" and _accept("."):
+		t = _next()
+	if t.k == "ident" and t.text in ["get_node", "get_node_or_null"] and _accept("("):
+		_accept("^")
+		var path: String = _next().text if _peek().k == "str" else ""
+		return path if _accept(")") else ""
+	return ""
 
 
 static func _literal_type(e: Dictionary) -> String:
@@ -1210,7 +1276,7 @@ func _primary() -> Dictionary:
 				return {"k": "await", "e": _postfix(), "line": t.line, "col": t.col}
 		"op":
 			if t.text == "$":
-				_error(t, "PGD0035", "`$` isn't supported here. For a simulated node, assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
+				_error(t, "PGD0035", ("`$` isn't supported here. Name a wheel with a field of the script and its type: `@onready var front_left: VehicleWheel3D = $FrontLeft`. For another simulated node" if _car else "`$` isn't supported here. For a simulated node") + ", assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
 				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "(":
 				var e := _expr()

@@ -79,7 +79,7 @@ finds. A list's own `Find`, `FindLast`, `FindAll`, `FindIndex`, `Exists` and `Tr
 | `a.Union(b)`, `a.Except(b)`, `a.Intersect(b)` | `Concat`'s two loops with a set of what has been met; a set of `b` made before the loop, and each of `a` once where it is not in it (where it is) |
 | `units.OfType<Unit>()`, `Cast<Unit>()` of a `List<Unit>` | the list as it is: `OfType` passes over a missing one, as .NET's does |
 | `a.SequenceEqual(b)` | one loop that compares by place, and the counts |
-| `items.GroupBy(i => i.kind)` | the loop puts each row in its key's list, the keys in the order they first come; then a loop over the groups, where `g.Key`, `g.Count()` and `g.Sum(...)` read that group's list, and a chain over `g` is a loop over it |
+| `items.GroupBy(i => i.kind)` | the loop puts each row in its key's list, the keys in the order they first come; then a loop over the groups, where `g.Key`, `g.Count()` and `g.Sum(...)` read that group's list, and a chain over `g` is a loop over it. Where the groups are read only for their key, `Count`, `Sum`, `Min` and `Max` of the row's own fields, each keeps those numbers and no list |
 | `orders.Join(units, o => o.unit, u => u.id, (o, u) => ...)` | a dictionary of `units`' rows by key made before the loop over `orders`, and for each order a loop over the units with its key |
 
 ## Where it differs from .NET

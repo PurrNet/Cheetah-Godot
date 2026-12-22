@@ -106,7 +106,7 @@ const PROJECT_KEY_SETTING := "purrnet/project/public_key"
 const PROJECT_ID_SETTING := "purrnet/project/id"
 const PROJECT_NAME_SETTING := "purrnet/project/name"
 ## Project Settings > Cheetah > Hosting Mode and Region, which an exported game carries. The mode is a number of
-## Player Hosted and Consensus; a project from before it has none, and stays Player Hosted.
+## Player Hosted and Consensus; Consensus where nothing is saved.
 const HOSTING_SETTING := "cheetah/hosting_mode"
 const REGION_SETTING := "cheetah/region"
 ## Project Settings > Cheetah > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
@@ -124,7 +124,7 @@ static func project_key() -> String:
 static func opens_consensus(own: HostingMode) -> bool:
 	if own != HostingMode.PROJECT_SETTING:
 		return own == HostingMode.CONSENSUS
-	return int(ProjectSettings.get_setting(HOSTING_SETTING, 0)) == 1
+	return int(ProjectSettings.get_setting(HOSTING_SETTING, 1)) != 0
 
 
 # The game's command line, its hosting mode before what `arguments` says
@@ -209,6 +209,8 @@ func _open_match() -> void:
 	# ...and it registers the build a Consensus room waits for (purr_consensus.gd)
 	if OS.has_feature("editor") and EngineDebugger.is_active() and not EngineDebugger.has_capture(PurrConsensus.NAME):
 		PurrConsensus.new().follow(self)
+	elif OS.has_feature("editor") and project_key() == "":
+		simulation.consensus_registers(true)   # With no project there's nothing to register, and any run with the editor's program has rooms
 	# The host's edits in every editor of its match (notes/shared-play.md): the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
@@ -453,7 +455,7 @@ var _level_key := ""
 ## said once
 var _hand_changed := {}
 
-const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body",
+const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body", "GodotWheel",
 	"PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden",
 	"Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 
@@ -1294,6 +1296,8 @@ func _apply_step(step: Array) -> void:
 			_slot_is_3d[s] = is3d
 			_slot_is_2d[s] = is2d
 			_slot_scale3[s] = Basis.from_scale(node.get_meta(&"purr_scale")) if is3d != 0 and node.has_meta(&"purr_scale") else null
+			if node is VehicleWheel3D:
+				_slot_scale3[s] = _wheel_own(node)
 			_slot_scale2[s] = node.get_meta(&"purr_scale") if is2d != 0 and node.has_meta(&"purr_scale") else null
 			var has_ent := 1 if ("entity" in node or node.has_method(&"_PurrSetEntity")) else 0
 			_slot_has_entity[s] = has_ent
@@ -1447,6 +1451,19 @@ func _apply_step(step: Array) -> void:
 					else:
 						n2.set_global_transform(local2)
 			j += 10
+
+	# A VehicleWheel3D on its body, whose node is placed above: hung, steered and rolled (GodotWheel, notes/godot/vehicles.md)
+	var wheel_slots = step[25] if step.size() > 26 else null
+	if wheel_slots != null:
+		var slots: PackedInt32Array = wheel_slots
+		var vals: PackedFloat32Array = step[26]
+		var j := 0
+		for s in slots:
+			var raw = _slot_node[s] if s < _slot_node.size() else null
+			if raw != null and is_instance_valid(raw) and raw is VehicleWheel3D:
+				(raw as VehicleWheel3D).transform = Transform3D(Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
+					* (_slot_scale3[s] as Basis), Vector3(vals[j], vals[j + 1], vals[j + 2]))
+			j += 7
 
 	# Those under another, each after what it's under (the scene's order): moving that one moved its node
 	if any_moved:
@@ -1968,6 +1985,23 @@ static func _keep_scale(node: Node, entry: Dictionary) -> void:
 		node.set_meta(&"purr_scale", Vector2(s[0], s[1]))
 
 
+# What a VehicleWheel3D's own basis has beside the turn the match gives it: its scale, and a side that's mirrored. The
+# match turns a wheel about its x and hangs it along its y (PurrBuild._wheel). Kept, as the match moves the node after
+static func _wheel_own(wheel: Node3D) -> Basis:
+	if not wheel.has_meta(&"purr_wheel"):
+		var b := wheel.transform.basis
+		wheel.set_meta(&"purr_wheel", wheel_frame(b).transposed() * b)
+	return wheel.get_meta(&"purr_wheel")
+
+
+## The turn a VehicleWheel3D's basis stands for, as Godot reads one: it hangs along its y and turns about its x, whatever
+## its scale is and whichever side is mirrored
+static func wheel_frame(b: Basis) -> Basis:
+	var up := b.y.normalized()
+	var axle := (b.x - up * b.x.dot(up)).normalized()
+	return Basis(axle, up, axle.cross(up))
+
+
 ## The match's events that Godot's signals stand for: a script's own signal (Godot.Signals.<name>), and a body's
 const SIGNALS := "Godot.Signals."
 const VIEWS := "Godot.Views."
@@ -2314,6 +2348,9 @@ func _write_field(node: Node, fname: StringName, v) -> void:
 		if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
 			node.set(fname, _by_entity.get("%d:%d" % [v.birth, v.lineage]))
 		return
+	if typeof(v) >= TYPE_PACKED_BYTE_ARRAY:
+		_write_packed(node, fname, v)
+		return
 	if v is Array:
 		var cur = node.get(fname)
 		if cur is Array:
@@ -2327,7 +2364,20 @@ func _write_field(node: Node, fname: StringName, v) -> void:
 	node.set(fname, v)
 
 
+# A list of numbers, vectors or colors, which comes as the packed array of its elements: set whole where the field is
+# one, and as the Array any other field has
+func _write_packed(on: Object, fname: StringName, v) -> void:
+	var cur = on.get(fname)
+	if cur is Array:
+		cur.assign(v)
+	else:
+		on.set(fname, v if typeof(cur) == typeof(v) else Array(v))
+
+
 func _write_script_static(script: Script, fname: StringName, v) -> void:
+	if typeof(v) >= TYPE_PACKED_BYTE_ARRAY:
+		_write_packed(script, fname, v)
+		return
 	if v is Array:
 		var cur = script.get(fname)
 		if cur is Array:
