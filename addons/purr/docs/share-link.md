@@ -20,6 +20,9 @@ It prints the link to send, `https://<your game>.purrgames.dev/`. Publishing the
 link. The script leaves a `.purrnet-web-game-...json` file beside the folder, which is what lets you update the game:
 keep it, and don't commit it.
 
+One network can have five temporary games. Past that, a new one is refused: publish from the folder of a game you have
+to update it, or give one a project ([below](#temporary-or-your-projects)), and it no longer counts.
+
 An AI assistant can run these steps for you. One connected to PurrNet's MCP server, `https://purrnet.dev/api/mcp`, also
 has a tool for it, `publish_web_game`.
 
@@ -27,6 +30,9 @@ has a tool for it, `publish_web_game`.
 
 Add `?join=` and the room's code to the link: `https://<your game>.purrgames.dev/?join=K7QF2M`. Whoever opens it is in
 that room as the game starts, with nothing to type and no code to write for it.
+
+The plain link starts a match of the visitor's own. To have chat play with you, open a room first and send the link with
+its code. A test room ends after an hour of play: open another and send its link.
 
 The [getting started](getting-started.md) menu's **Copy Invite** button copies this link in a web build.
 

@@ -129,6 +129,9 @@ objects or `null`.
 A list you pick from another like `top` holds the same objects, as in C#. Finish with it before you remove from or sort
 the one it came from.
 
+A method of yours may keep what it's handed (`void Take(Item item) { items.Add(item); }`, `bag.Take(new Item())`), where the
+caller made it or takes it out of the list it was in.
+
 The object is kept in the list, not shared: one stored in two places, or a field that is `null` until it's given one,
 is refused, with what to write.
 
