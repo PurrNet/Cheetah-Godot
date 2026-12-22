@@ -249,9 +249,10 @@ grid, skipping the whole tick when the grid is missing also skips the thief's pu
 Run those independently. Let the grid decide whether to raise the alarm and expose only the intended result.
 Every public change that depends on a secret can cost a correction on a machine without it.
 
-In a match with hidden state, a guest can predict an async handler, but the server never sends
-its pending waits. A correction replaces the guest's prediction, including those waits. To keep a
-countdown visible through corrections and late joins, store its deadline in a field the guest can see.
+In a match with hidden state, a guest runs the async handlers it can predict, and their waits go on through
+corrections. The server never sends its own pending waits. A guest that joined later, or that sees an object only
+since it came into view, doesn't have them. To show a countdown there too, store its deadline in a field the guest
+can see.
 
 In the network status, **repairs** counts corrections applied to a player's projection. One repair can cover
 several ticks. **Ticks run again** (`againTicks` or `again_ticks`) counts prediction work repeated after
@@ -259,11 +260,28 @@ corrections or wrong guesses. Both can grow with zero **world resends** (replace
 **resyncs** (recovery from a full-world hash mismatch). If one role repeats far more ticks, look for public
 work behind a check for a component that role lacks.
 
-Two corrections close together can start a one-second stream of updates. At 30 Hz a guest can count
-about 30 repairs during that second, even while standing still. Each update counts, including those
-requested before trying to predict the next confirmed tick. The host shares the server's world and
-receives no such stream. In a projected match, `resyncs` stays zero even if a repair fails and the
-server sends a replacement world. Check world resends and whether the verified tick keeps advancing.
+A correction holds only what came out otherwise on that guest's machine, so a few repairs a second are usually small.
+A lot coming into view at once can start a one-second stream of updates. At 30 Hz a guest can then count about 30
+repairs during that second, even while standing still. The host shares the server's world and receives neither. In a
+projected match, `resyncs` stays zero even if a repair fails and the server sends a replacement world. Check world
+resends and whether the verified tick keeps advancing.
+
+## What hiding costs on the network
+
+Each machine runs the match itself, so what every player can see costs next to nothing to keep in sync, however many
+objects move. What a guest's machine couldn't work out has to be sent:
+
+| What | What a guest receives |
+|---|---|
+| An object that everyone sees moves, fights, dies | Nothing for the object itself |
+| An object comes into view | The object, once |
+| Something hidden changes something the guest sees | The changed object |
+| A [command](commands.md) runs | What it changed, for every guest that sees it |
+| An event sent to the whole match by an object the guest can't see | That tick's events |
+
+Send an event to the object it is about rather than to the whole match. Only the players who see that object then
+receive it. Keep the whole match for what everyone should hear, such as the end of a round. See
+[events](events.md).
 
 ## Comparing hashes
 

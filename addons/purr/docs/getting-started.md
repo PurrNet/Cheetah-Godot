@@ -118,6 +118,8 @@ var _code: LineEdit
 
 func _ready() -> void:
 	_line = Label.new()
+	_line.custom_minimum_size.x = 400
+	_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_code = LineEdit.new()
 	var box := VBoxContainer.new()
 	add_child(box)
@@ -126,6 +128,8 @@ func _ready() -> void:
 	box.add_child(_code)
 	_button(box, "Host", func() -> void: Session.open())
 	_button(box, "Join", func() -> void: Session.join(_code.text.strip_edges()))
+	if OS.has_feature("web"):
+		_button(box, "Copy Invite", _copy_invite)
 	Session.disconnected.connect(func(_reason: Session.Reason, message: String) -> void: _line.text = message)
 
 
@@ -135,6 +139,12 @@ func _button(box: Control, text: String, pressed: Callable) -> void:
 	button.focus_mode = Control.FOCUS_NONE   # The arrow keys stay the cube's
 	button.pressed.connect(pressed)
 	box.add_child(button)
+
+
+func _copy_invite() -> void:
+	if Session.room != "":
+		var page: String = JavaScriptBridge.eval("location.origin + location.pathname")
+		DisplayServer.clipboard_set(page + "?join=" + Session.room)
 
 
 func _process(_delta: float) -> void:
@@ -154,6 +164,8 @@ need the same build of the game. A Join from another is refused with a sentence 
 
 **To play with friends now, share a link.** Publish a web build with one command, no account needed:
 [A link anyone can play](share-link.md). Adding `?join=` and a room's code to the link puts whoever opens it in that room.
+
+The menu's **Copy Invite**, which only a web build shows, copies that link.
 
 **Before you export the game**, link a free PurrNet project at the top of the Cheetah panel. Rooms without one work only
 while you play from the editor. [Where a match is played](network.md) has the local network and dedicated servers.

@@ -123,6 +123,9 @@ public partial class Threats : SimulatedIdentity
 A dictionary's values work the same way: `foreach (var pair in stocks) pair.Value.count--;`, a loop over `stocks.Values`,
 and `if (stocks.TryGetValue(id, out var stock)) stock.count--;` change the one in the dictionary.
 
+So do `All.Find(...)?.Anger ?? 0`, `if (All.Find(...) is { } threat)`, and a method of yours that returns one of a list's
+objects or `null`.
+
 A list you pick from another like `top` holds the same objects, as in C#. Finish with it before you remove from or sort
 the one it came from.
 

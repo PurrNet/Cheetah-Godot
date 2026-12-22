@@ -171,7 +171,7 @@ public partial class Menu : CanvasLayer
 
     public override void _Ready()
     {
-        line = new Label();
+        line = new Label { CustomMinimumSize = new Vector2(400, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart };
         code = new LineEdit { PlaceholderText = "Room code" };
         var box = new VBoxContainer();
         AddChild(box);

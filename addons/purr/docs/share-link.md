@@ -8,7 +8,8 @@ their browser. Rooms work there too, so it is the quickest way to play with frie
 ## Publish it
 
 1. In **Project > Export**, add the **Web** preset and export into a folder of its own, such as `builds/web`, as
-   `index.html`.
+   `index.html`. Godot asks for its export templates the first time: **Editor > Manage Export Templates**. The preset
+   needs no changes. Godot warns that `purr.gdextension` has no `wasm32` library: a web build doesn't use one.
 2. Save [publish-game.mjs](https://purrnet.dev/publish-game.mjs) beside your project. It needs
    [Node.js](https://nodejs.org) 18 or newer and nothing else.
 3. Publish the folder that has `index.html` in it:
@@ -26,6 +27,8 @@ has a tool for it, `publish_web_game`.
 
 Add `?join=` and the room's code to the link: `https://<your game>.purrgames.dev/?join=K7QF2M`. Whoever opens it is in
 that room as the game starts, with nothing to type and no code to write for it.
+
+The [getting started](getting-started.md) menu's **Copy Invite** button copies this link in a web build.
 
 If your game asks for something first, such as a name, use another word in the link (`?invite=K7QF2M`), read it with
 `JavaScriptBridge.eval("location.search")`, and call `Session.join(code)` once the player is ready.

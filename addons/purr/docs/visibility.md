@@ -345,11 +345,28 @@ corrections or wrong guesses. Both can grow with zero **world resends** (replace
 **resyncs** (recovery from a full-world hash mismatch). If one role repeats far more ticks, look for public
 work behind a check for a component that role lacks.
 
-Two corrections close together can start a one-second stream of updates. At 30 Hz a guest can count
-about 30 repairs during that second, even while standing still. Each update counts, including those
-requested before trying to predict the next confirmed tick. The host shares the server's world and
-receives no such stream. In a projected match, `resyncs` stays zero even if a repair fails and the
-server sends a replacement world. Check world resends and whether the verified tick keeps advancing.
+A correction holds only what came out otherwise on that guest's machine, so a few repairs a second are usually small.
+A lot coming into view at once can start a one-second stream of updates. At 30 Hz a guest can then count about 30
+repairs during that second, even while standing still. The host shares the server's world and receives neither. In a
+projected match, `resyncs` stays zero even if a repair fails and the server sends a replacement world. Check world
+resends and whether the verified tick keeps advancing.
+
+## What hiding costs on the network
+
+Each machine runs the match itself, so what every player can see costs next to nothing to keep in sync, however many
+objects move. What a guest's machine couldn't work out has to be sent:
+
+| What | What a guest receives |
+|---|---|
+| An object that everyone sees moves, fights, dies | Nothing for the object itself |
+| An object comes into view | The object, once |
+| Something hidden changes something the guest sees | The changed object |
+| A [command](commands.md) runs | What it changed, for every guest that sees it |
+| An event sent to the whole match by an object the guest can't see | That tick's events |
+
+Send an event to the object it is about rather than to the whole match. Only the players who see that object then
+receive it. Keep the whole match for what everyone should hear, such as the end of a round. See
+[events](events.md).
 
 ## Comparing hashes
 
