@@ -49,6 +49,8 @@ them, each chain one loop.
 | `HashSet<T>` | `Add`, `Remove`, `RemoveWhere`, `Contains`, `TryGetValue`, `Clear`, `Count`, `UnionWith`, `ExceptWith`, `IntersectWith`, `SymmetricExceptWith`, `Overlaps`, `SetEquals`, `IsSubsetOf`, `IsSupersetOf` and the proper ones, LINQ |
 | `Queue<T>` | `Enqueue`, `Dequeue`, `TryDequeue`, `Peek`, `TryPeek`, `Contains`, `Clear`, `Count`, `ToArray`, `foreach`, LINQ |
 | `Stack<T>` | `Push`, `Pop`, `TryPop`, `Peek`, `TryPeek`, `Contains`, `Clear`, `Count`, `ToArray`, `foreach`, LINQ |
+| `T[]` | `Length`, the indexer, `foreach`, `Clone`, `Array.IndexOf`, `Resize`, `Clear`, `Fill`, `Reverse`, `Copy`, `Sort`, `Empty`, LINQ |
+| `T[,]` and `T[,,]` | `Length`, `GetLength`, `GetUpperBound`, `Rank`, the indexer, `foreach`, `Clone`, `Array.Clear` |
 
 A collection is made from another as in C#: `new List<int>(set)`, `new List<int>(map.Keys)`, `new HashSet<int>(list)`,
 `new Queue<int>(list)`. Setting a capacity, `EnsureCapacity` and `TrimExcess` as statements do nothing: the
@@ -75,6 +77,49 @@ if (Inventory.Slots.Count > 0) First = Inventory.Slots[0];
 It works for a `List`, a `Dictionary` (`IReadOnlyDictionary<K, V>`), a `HashSet` and an array, with an `=>` or a `get`
 that only returns the field. A property whose code does more (`=> full ? slots : spare`) is refused where it's used,
 with that said.
+
+**A list of your own class** works as you'd write it: an element you loop over, index, sort out or look for is the one
+in the list, and changing it changes the list's.
+
+```csharp
+using System.Collections.Generic;
+using System.Linq;
+
+public class Threat
+{
+    public int Id;
+    public float Anger;
+}
+
+public partial class Threats : SimulatedIdentity
+{
+    public List<Threat> All = new List<Threat>();
+    public int Target;
+
+    [Simulate]
+    void Choose()
+    {
+        foreach (var threat in All.Where(t => t.Anger > 0)) threat.Anger -= 1f;
+
+        Threat worst = null;
+        foreach (var threat in All)
+            if (worst == null || threat.Anger > worst.Anger) worst = threat;
+        Target = worst != null ? worst.Id : 0;
+
+        var calm = All.Find(t => t.Anger <= 0);
+        if (calm != null) All.Remove(calm);
+
+        var top = All.OrderByDescending(t => t.Anger).Take(2).ToList();
+        foreach (var threat in top) threat.Anger *= 0.5f;
+    }
+}
+```
+
+A list you pick from another like `top` holds the same objects, as in C#. Finish with it before you remove from or sort
+the one it came from.
+
+The object is kept in the list, not shared: one stored in two places, or a field that is `null` until it's given one,
+is refused, with what to write.
 
 ## Where it differs
 

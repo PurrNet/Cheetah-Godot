@@ -50,6 +50,20 @@ Thousands are always parted by `,`. Passing `CultureInfo.InvariantCulture` is al
 written `true` and `false`, where C#'s text of one is `True` and `False`: text compared with `"True"` is never equal.
 `AppendLine` adds `"\n"` on every machine.
 
+## What text can do
+
+| You write | What it does |
+|---|---|
+| `Contains`, `StartsWith`, `EndsWith`, `IndexOf`, `LastIndexOf`, `Replace`, `Substring`, `Trim` | as in C#, by each character's number (ordinal) |
+| `PadLeft`, `PadRight`, `Insert`, `Remove`, `TrimStart`, `TrimEnd`, `Split`, `ToCharArray` | as in C#; a `Split` takes no count |
+| `string.Join(", ", names)`, `string.Concat(...)` | of an array, a list, a LINQ chain, or values |
+| `text[0]`, `text[1..4]`, `text[..^1]`, `new string('-', 5)` | as in C#; past an end it gives what is there, where C# throws |
+| `Equals`, `string.Compare`, and a `StringComparison` | use `Ordinal` or `OrdinalIgnoreCase` |
+| `char.IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsUpper`, `IsLower`, `IsWhiteSpace` | as .NET 8 answers, for every character |
+| `ToUpper`, `ToLower`, of text or a character | letters A to Z only: `"é".ToUpper()` stays `"é"`, where C# gives `"É"` |
+| `int.TryParse`, `float.TryParse` | read a number, with spaces around it or a `+` before it as in C#; `int.Parse` is refused, as nothing is thrown in a match |
+| `Enum.TryParse`, `IsDefined`, `GetName`, `GetNames`, `GetValues` | as in C#, of an enum you name; `GetName` of a number with no name is `""`, where C# gives null; `Enum.Parse` is refused, as it throws |
+
 **Rounding is the match's own**: a double's first 15 digits (a float's 7), then a half rounds away from zero.
 `0.125f.ToString("F2")` is `0.13` in the match, where .NET 8 writes `0.12`. .NET writes a number in the machine's
 language where none is given (`0,13` on a machine set to German); the match writes `0.13` everywhere.

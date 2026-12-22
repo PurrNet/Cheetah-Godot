@@ -91,8 +91,10 @@ func _join(player: int) -> void:
 	add_sibling(body)
 ```
 
-When a player leaves, they let go of everything: an object they still own reads no key held and every field of an input at
-its default, from that tick on, so it doesn't walk on by itself. To take the object out of the match, see
+When a player leaves, they let go of everything they held, on that tick: for an object they still own a held key or
+button goes up, as if they had released it, and an input's fields are back at their defaults. A field marked
+absolute (where they aim, the weapon they chose) keeps its last value, unless it is a button.
+To take the object out of the match, see
 [Removing it when they leave](spawning.md#removing-it-when-they-leave).
 
 A `_process` reads **this machine's** input, this frame's: it only shows.

@@ -50,6 +50,8 @@ This page says what is taken, where it behaves differently from .NET, and what i
 A `foreach` over a chain is that chain's loop, with your body in it, and `list.AddRange(chain)` adds what the loop
 finds. A list's own `Find`, `FindLast`, `FindAll`, `FindIndex`, `Exists` and `TrueForAll` are the same loops.
 
+A method by its name does for a lambda: `log.Count(char.IsDigit)` is `log.Count(c => char.IsDigit(c))`.
+
 ## What each one is
 
 | You write | It is |
@@ -155,7 +157,7 @@ agree.
 | `reaches.Distinct()`, a `ToHashSet()` or `ToDictionary(...)` keyed by a float, a bool or a struct | sets and dictionaries are keyed by whole numbers, chars, enums, text, entities, `PlayerID`s and whole-number vectors | `.Select(x => (int)(x * 100))`, or key by a field |
 | `set.Reverse()`, `FindAll<T>().Reverse()` | they come in no order to turn round | `.ToList()`, and loop from its end |
 | `a.Where(...).Concat(b)`, `a.Concat(b.Where(...))` | `Concat` is written first, over two sources the loop is written for | make that part a list in a local, and join the local |
-| a lambda that changes something, a block `{ ... }` lambda, a method by its name | the chain is one loop written before its line | write the loop; an expression; `x => Method(x)` |
+| a lambda that changes something, a block `{ ... }` lambda, a function kept in a field | the chain is one loop written before its line | write the loop; an expression; the method by its name |
 | a comparer (`Distinct(comparer)`, `ToHashSet(comparer)`, `GroupBy`, `Join`, `Except`, `SequenceEqual`) | a comparer is .NET's own | take it off: values are compared as they are. For text, `StringComparer.Ordinal` and `StringComparer.OrdinalIgnoreCase` are taken |
 | `OrderBy(u => u, new ByHealth())`, `OrderBy(u => u.hp, Comparer<int>.Create(...))` | a sort step orders its keys by their own order | sort a copy in that order: `var sorted = units.ToList(); sorted.Sort(new ByHealth());` (or `sorted.Sort((a, b) => ...)`) |
 | `OrderBy(u => Random.Range(0f, 1f))` | a shuffle: the simulation's sort works a key out at each comparison, so it would roll again each time | shuffle in a loop: `var shuffled = units.ToList(); for (int i = shuffled.Count - 1; i > 0; i--) { int j = Random.Range(0, i + 1); (shuffled[i], shuffled[j]) = (shuffled[j], shuffled[i]); }` |
