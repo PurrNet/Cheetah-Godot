@@ -37,3 +37,16 @@ everyone's counts, include your own directly and skip your row, or do the sum ne
 `Wait.NextTick()` waits one tick. Godot's own waits are the match's too in simulated code:
 `await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout)` waits in the match's time, and
 `await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame)` waits a tick.
+
+## Who runs code that waits
+
+Every player's machine runs it, with the rest of the match. A player who joins in the middle goes on from where it is:
+a countdown they walk into ends for them on the same tick as for everyone.
+
+If you [hide something](visibility.md), code that waits follows the rule of
+[commands](commands.md#who-runs-a-command): it runs on each machine whose player can see its object and the parts of
+it that the code uses. A player who sees the object only later goes on with it from then.
+
+A value kept in a local variable over a wait goes only to players who may have it. Where it was read from something a
+player can't see, their machine doesn't run the rest, and receives what that changes on the objects they can see. To
+keep something of another object over a wait, keep the object and read its field after the wait.

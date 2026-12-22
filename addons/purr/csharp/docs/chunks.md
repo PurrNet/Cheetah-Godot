@@ -160,8 +160,9 @@ radius of 1 to keep layer 0 in range while crossing between layers −1 and 0.
   `dimension` moves it between dimensions.
 - `Spawn(..., inChunk: chunk)` puts a new entity in a chunk; `Chunks.Attach(entity, chunk)` puts one that already
   exists there.
-- Commands run on the server alone in a match that hides the world from players, and the local and verified events
-  and `View(...)` lambdas they cause reach each player who may see them.
+- A command about something in a chunk runs for the players near it, and for the server
+  ([who runs a command](commands.md#who-runs-a-command)). The local and verified events and `View(...)` lambdas it
+  causes reach each player who may see them.
 
 ## Rooms, areas and levels
 

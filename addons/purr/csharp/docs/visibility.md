@@ -250,10 +250,8 @@ grid, skipping the whole tick when the grid is missing also skips the thief's pu
 Run those independently. Let the grid decide whether to raise the alarm and expose only the intended result.
 Every public change that depends on a secret can cost a correction on a machine without it.
 
-In a match with hidden state, a guest runs the async handlers it can predict, and their waits go on through
-corrections. The server never sends its own pending waits. A guest that joined later, or that sees an object only
-since it came into view, doesn't have them. To show a countdown there too, store its deadline in a field the guest
-can see.
+Code that waits runs on the machines of the players who can see its object, also for a guest who joins or sees the
+object while it waits ([who runs code that waits](coroutines.md#who-runs-code-that-waits)).
 
 In the network status, **repairs** counts corrections applied to a player's projection. One repair can cover
 several ticks. **Ticks run again** (`againTicks` or `again_ticks`) counts prediction work repeated after
@@ -279,6 +277,7 @@ objects move. What a guest's machine couldn't work out has to be sent:
 | Something hidden changes something the guest sees | The changed object |
 | A [command](commands.md#who-runs-a-command) a guest runs too | The command, as it was called |
 | A command a guest doesn't run | What it changed, where the guest sees that |
+| Code that waits, on an object the guest sees | Nothing if the guest saw it start, or what it goes on with, once |
 | An event sent to the whole match by an object the guest can't see | That tick's events |
 
 Send an event to the object it is about rather than to the whole match. Only the players who see that object then
