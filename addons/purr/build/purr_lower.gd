@@ -1371,6 +1371,7 @@ func _validate_bindings(c: Dictionary) -> void:
 		var local_command := false
 		var dev := false
 		var with_ownership := false
+		var secret := false
 		var bad := false
 		for ch in cmd.chain:
 			if ch.name == "with_sender" and ch.args.is_empty():
@@ -1384,8 +1385,10 @@ func _validate_bindings(c: Dictionary) -> void:
 				dev = true
 			elif ch.name == "with_ownership" and ch.args.is_empty():
 				with_ownership = true
+			elif ch.name == "secret" and ch.args.is_empty() and not secret:
+				secret = true
 			else:
-				_error(ch.line, ch.col, "PGD0097", "Use `.with_sender()` or `.with_ownership()` on `Simulated.command(%s)` and optionally `.dev()` once. Remove `.%s(...)`." % [fn_name, ch.name])
+				_error(ch.line, ch.col, "PGD0097", "Use `.with_sender()` or `.with_ownership()` on `Simulated.command(%s)`, and optionally `.secret()` and `.dev()` once each. Remove `.%s(...)`." % [fn_name, ch.name])
 				bad = true
 		if bad:
 			continue
@@ -1393,8 +1396,8 @@ func _validate_bindings(c: Dictionary) -> void:
 			for param in found.params:
 				if param.type not in ["int", "float", "bool", "String", "Vector2", "Vector3", "Vector4", "Vector2i", "Vector3i", "Vector4i"]:
 					_error(found.line, 1, "PGD0097", "Give each argument of %s a number, bool, String or vector type." % fn_name)
-			if with_sender or with_ownership or info.bound_sim.has(fn_name):
-				_error(cmd.line, cmd.col, "PGD0097", "Use .dev().local() on a local function without a sender, ownership or match binding.")
+			if with_sender or with_ownership or secret or info.bound_sim.has(fn_name):
+				_error(cmd.line, cmd.col, "PGD0097", "Use .dev().local() on a local function without a sender, ownership, .secret() or match binding.")
 			info.bound_local[fn_name] = true
 			continue
 		if not with_sender and not with_ownership:
@@ -1405,7 +1408,7 @@ func _validate_bindings(c: Dictionary) -> void:
 			continue
 		info.cmd_names[fn_name] = true
 		info.bound_sim[fn_name] = true
-		info.commands.append({"fn": fn_name, "dev": dev, "with_sender": with_sender, "with_ownership": with_ownership, "line": cmd.line, "col": cmd.col})
+		info.commands.append({"fn": fn_name, "dev": dev, "secret": secret, "with_sender": with_sender, "with_ownership": with_ownership, "line": cmd.line, "col": cmd.col})
 	for vc in c.get("view_calls", []):
 		_bind_view_call(c, info, vc, false)
 	# Refuse unbound legacy callback names (`_tick`, `_spawned`, `_player_joined`, `_player_left`, `_on_<signal>`)
@@ -3121,7 +3124,7 @@ func _command(info: Dictionary, f: Dictionary, cmd: Dictionary) -> void:
 	if cmd.with_ownership:
 		hparams.append("with ownership")
 	hparams.append_array(_withouts(info, f.name))
-	_emit_body(ctx, f, info.file, "\n%scommand(%s) %s_%s(%s)" % ["dev " if cmd.get("dev", false) else "", ", ".join(values), info.name, f.name, ", ".join(hparams)], [])
+	_emit_body(ctx, f, info.file, "\n%s%scommand(%s) %s_%s(%s)" % ["[Secret]\n" if cmd.get("secret", false) else "", "dev " if cmd.get("dev", false) else "", ", ".join(values), info.name, f.name, ", ".join(hparams)], [])
 
 
 # A helper (a function whose name doesn't start with `_` and isn't bound as a tick/handler/command/local).

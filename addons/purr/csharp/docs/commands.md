@@ -3,9 +3,8 @@
 # Commands and ownership
 
 A button, a menu, a chat box or a test is this machine's code: it can't change the match by itself. It sends a
-**command**. The server chooses the tick and supplies the player who sent it. In a full-world match the clients
-run the same command on that tick. With [visibility](visibility.md), only the server runs it. Each client receives
-the results it may see.
+**command**. The server chooses the tick and supplies the player who sent it. Every player's machine then runs the
+same command on that tick, if it can see [what the command uses](#who-runs-a-command).
 
 Every command says who may send it:
 
@@ -102,6 +101,40 @@ the addition takes effect at the end of that tick. A second command can run in o
 find no note with `TryGetComponent`. For an immediate purchase, calculate the remaining balance
 before adding the note. For a separate purchase, wait until the note exists and check it again
 in the purchase handler.
+
+## Who runs a command
+
+The server runs every command. A player's machine runs it too when it can see what the command works on: the object
+it is called on, the objects you pass to it, and the parts of them that its code uses. If you don't
+[hide anything](visibility.md), that is every player.
+
+A player who can't see one of those doesn't receive the command, or the values it was called with. They receive what
+it changed, on the objects they can see. So a card kept in a part only its owner sees needs nothing more: the command
+that picks it uses that part, and stays between the owner and the server
+([the card table](visibility.md#audiences-of-several-players)).
+
+This one uses nothing hidden, but what it is called with is private. `[Secret]` keeps it on the server, whatever
+its code uses:
+
+```csharp
+public partial class Referee : SimulatedIdentity
+{
+    public int Reports;    // everyone sees how many there were
+
+    // No other player learns who was reported
+    [Command, Secret]
+    public void Report(PlayerID player, [Sender] PlayerID sender = default)
+    {
+        if (player != sender) Reports++;
+    }
+}
+```
+
+- The mark is for a game that hides state. In one that hides nothing, every machine runs the whole match and needs
+  every command, so the mark is allowed there and changes nothing.
+- A command that changes who sees what stays on the server without the mark.
+- What a command changes on a machine that didn't run it is sent to that machine. For one called many times a second,
+  prefer to let the players who see its results run it.
 
 ## Acting on a predicted turn
 

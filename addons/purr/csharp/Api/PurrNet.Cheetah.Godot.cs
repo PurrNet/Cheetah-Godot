@@ -71,6 +71,11 @@ namespace PurrNet.Cheetah
     [AttributeUsage(AttributeTargets.Field)] public sealed class SnapAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class RotationAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Method)] public sealed class UnorderedAttribute : Attribute { }
+    /// <summary>
+    /// Keeps a [Command] on the server. No other player gets what it was called with, even one who sees its target.
+    /// They get its results, of what they can see. In a game that hides nothing it changes nothing.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method)] public sealed class SecretAttribute : Attribute { }
 
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class OnAttribute<T> : Attribute where T : struct, IEvent { }

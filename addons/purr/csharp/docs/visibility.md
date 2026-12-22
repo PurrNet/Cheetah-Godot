@@ -129,8 +129,9 @@ Each player secretly chooses one card from their own deck, then reveals it. Only
 the table's cards. Spawn each seat with its player as owner. Call the choice command from the player's
 UI, then the reveal command when they're ready. The server rejects a second choice.
 
-With visibility enabled, only the server runs the [command](commands.md). Other guests receive no card
-value until reveal. The host can always read it. Keep the choice out of shared inputs and predicted
+The choice stays between the server and the player who makes it, because the
+[command](commands.md#who-runs-a-command) that makes it uses a part the other guests can't see. They receive no
+card value until reveal. The host can always read it. Keep the choice out of shared inputs and predicted
 ticks, including spawn handlers. A guest can repeat a deal made from shared [random numbers](random.md).
 
 ```csharp
@@ -196,16 +197,16 @@ public partial class Table : SimulatedIdentity
 
 A kept audience does the same a player at a time: made from the list once, a player who stands up is taken out of it
 with `Remove` and one who sits down put in with `Add`, and the audience is handed back to the group after each change.
-A command that changes who sees what runs on the host alone, as every command does in a match that hides state
-(below), so its sender can't learn more than the audience lets them.
+A command that changes who sees what [runs on the server alone](commands.md#who-runs-a-command), so nobody learns more
+from it than the audience lets them.
 
 ## Predicting without a secret
 
 A guest can run a join handler before receiving the server's correction. If that handler deals both
 players' cards from shared inputs, the guest can create both hands locally, even when the server sends
-only one. Filtering the HUD cannot make that deal private. Keep private decisions on the server. In a
-match with visibility, a [command](commands.md) runs only there. Another option is to place the dealer
-in a group with no audience **before** guests join and deal only where the dealer is present. For
+only one. Filtering the HUD cannot make that deal private. Keep private decisions on the server: deal in a
+[command](commands.md#who-runs-a-command) marked `[Secret]`, which runs only there. Another option is to place the
+dealer in a group with no audience **before** guests join and deal only where the dealer is present. For
 unpredictable outcomes, keep the source of the secret off the guest as well. A shared random sequence
 can be reproduced locally.
 
@@ -276,7 +277,8 @@ objects move. What a guest's machine couldn't work out has to be sent:
 | An object that everyone sees moves, fights, dies | Nothing for the object itself |
 | An object comes into view | The object, once |
 | Something hidden changes something the guest sees | The changed object |
-| A [command](commands.md) runs | What it changed, for every guest that sees it |
+| A [command](commands.md#who-runs-a-command) a guest runs too | The command, as it was called |
+| A command a guest doesn't run | What it changed, where the guest sees that |
 | An event sent to the whole match by an object the guest can't see | That tick's events |
 
 Send an event to the object it is about rather than to the whole match. Only the players who see that object then
@@ -314,6 +316,5 @@ before reveal. This also checks that the test reads the field where a leak would
   the host.
 - **No host migration.** No player holds the whole world, so a game that hides state can't hand the match to another
   player when the host leaves ([When the host leaves](network.md#when-the-host-leaves)).
-- **Commands run on the server alone** in a game that hides state. What the match shows a machine (its local events,
-  its `View` lambdas) is sent to it from the server, for the objects it may see: a hidden object's events never reach a
-  player who can't see it.
+- **What a player can't see doesn't reach them any other way.** They don't receive the
+  [commands](commands.md#who-runs-a-command) that use it, or the events and `View` lambdas of a hidden object.

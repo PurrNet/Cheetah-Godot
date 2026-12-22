@@ -47,11 +47,17 @@ class _Command:
 		networked = true
 		return self
 
+	## Keeps the command on the server. No other player gets what it was called with, even one who sees its node.
+	## They get its results, of what they can see. In a game that hides nothing it changes nothing.
+	func secret() -> _Command:
+		networked = true
+		return self
+
 	func local() -> void:
 		if Engine.is_editor_hint() or not OS.is_debug_build():
 			return
 		if not development or networked or not fn.is_valid():
-			push_error("Use Simulated.command(fn).dev().local() without a sender or ownership.")
+			push_error("Use Simulated.command(fn).dev().local() without a sender, ownership or .secret().")
 			return
 		var loop := Engine.get_main_loop()
 		var commands: Array = loop.get_meta(&"_purr_local_commands", [])
