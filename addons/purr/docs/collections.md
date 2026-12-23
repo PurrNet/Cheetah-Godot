@@ -47,8 +47,12 @@ its keys. An untyped `Array` or `Dictionary` is refused (`PGD0005`, `PGD0008`): 
 
 | Collection | What works |
 |---|---|
-| `Array[T]`, `Packed*Array` | `size`, `is_empty`, `append`, `push_back`, `push_front`, `insert`, `remove_at`, `erase`, `clear`, `has`, `find`, `front`, `back`, `pop_back`, `resize`, `reverse`, `sort` (of `int`, `float` and `String`), `duplicate`, `[i]`, `in`, `for` |
-| `Dictionary[K, V]` | `size`, `is_empty`, `has`, `get` (with a default too), `erase`, `clear`, `keys`, `values`, `duplicate`, `[key]`, `in`, `for` |
+| `Array[T]`, `Packed*Array` | `size`, `is_empty`, `append`, `append_array`, `push_back`, `push_front`, `insert`, `assign`, `fill`, `remove_at`, `erase`, `clear`, `has`, `find`, `rfind`, `count`, `front`, `back`, `pop_back`, `pop_front`, `pop_at`, `slice`, `resize`, `reverse`, `sort`, `max`, `min` and `bsearch` (of `int`, `float` and `String`), `sort_custom`, `filter`, `map`, `reduce`, `any`, `all`, `find_custom`, `pick_random`, `shuffle`, `duplicate`, `[i]`, `[-1]`, `in`, `for` |
+| `Dictionary[K, V]` | `size`, `is_empty`, `has`, `has_all`, `get` (with a default too), `get_or_add`, `merge`, `merged`, `assign`, `erase`, `clear`, `keys`, `values`, `duplicate`, `[key]`, `in`, `for` |
+
+The methods that take a function take one `return` written there, `items.filter(func(i: int) -> bool: return i > 3)`, or a
+function of your script by name, `items.filter(is_heavy)`. `pick_random` and `shuffle` give every machine the same.
+`max`, `min`, `pop_front`, `pop_at` and `pick_random` of an empty array give the type's zero (`0`, `""`), never `null`.
 
 A method of an `Array` or a `Dictionary` that isn't in the table is refused (`PGD0022`), with where to move it: a view
 or `_process`, where all of Godot's work.
@@ -70,8 +74,9 @@ Unicode, the same on every machine: every capital comes before every small lette
 | You write | Why | Write instead |
 |---|---|---|
 | `var items := []`, `var bag: Dictionary = {}` | the match holds a collection of one type | `var items: Array[int] = []`, `var bag: Dictionary[int, String] = {}` |
-| `items.filter(...)`, `items.map(...)` and other methods not in the table above | they aren't the match's | a `for` loop, or the call in a view or `_process` |
-| `sort()` of an `Array` that isn't of `int`, `float` or `String` | the match sorts numbers and text | keep what you sort by in an `Array[int]`, `Array[float]` or `Array[String]` |
+| a method not in the table above | it isn't the match's | a `for` loop, or the call in a view or `_process` |
+| a function of several lines inside `items.filter(...)` and the like | the call becomes a loop around one value | a function of your script, by its name: `items.filter(is_heavy)` |
+| `sort()` of an `Array` that isn't of `int`, `float` or `String` | the match orders numbers and text by itself | `items.sort_custom(func(a: Item, b: Item) -> bool: return a.weight < b.weight)` |
 | a command parameter that is an `Array[String]`, a `PackedStringArray`, a `Dictionary` or a nested `Array` (`PGD0055`) | a command carries plain values, `String`, nodes and `Array`s of plain values | send each text in a command of its own, or a number that stands for it |
 
 Every message names the line and says what to write.

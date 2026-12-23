@@ -203,8 +203,9 @@ Keep display work in a view.
 ### Constants and grid cells
 
 A simulation `const` holds one `int`, `float`, `bool`, `String`, `Vector2`, `Vector3`, `Vector4`,
-`Vector2i`, `Vector3i`, `Quaternion` or `Color`. Adding an element type to a constant array still
-gives PGD0031. For a grid, keep the cell size constant and populate a typed field when the board spawns.
+`Vector2i`, `Vector3i`, `Quaternion` or `Color`, or an array of one of those but `String`:
+`const STEPS: Array[int] = [3, 5, 8]`. A constant array of text gives PGD0031. An array that changes during the match is
+a typed field. For a grid, keep the cell size constant and fill the field when the board spawns.
 
 ```gdscript
 class_name Board
@@ -221,7 +222,7 @@ func _fill() -> void:
 	cells.append(Vector2i(1, 0))
 ```
 
-The field is mutable match state. A palette used only for drawing can stay a constant array in a plain script.
+The field is mutable match state.
 
 ## The types a field may have
 

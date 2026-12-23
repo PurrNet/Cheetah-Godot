@@ -1533,5 +1533,15 @@ func _lambda(t: Dictionary) -> Dictionary:
 		body_toks.append(_next())
 	var body_end: int = _peek().get("pos", _source.length())
 	var raw := _source.substr(body_start, maxi(body_end - body_start, 0))
-	return {"k": "lambda", "params": params, "ret": ret, "toks": body_toks, "raw": raw, "body_start": body_start,
+	var made := {"k": "lambda", "params": params, "ret": ret, "toks": body_toks, "raw": raw, "body_start": body_start,
 		"line": t.line, "col": t.col}
+	if not params.is_empty() and not body_toks.is_empty() and _is(body_toks[0], "return") and errors.is_empty():
+		# One `return`, as `tags.filter(func(t): return t > 3)` is given: its value, for the loop it becomes
+		var end := _i
+		_i = end - body_toks.size() + 1
+		var value := _expr()
+		if _i == end and errors.is_empty():
+			made["value"] = value
+		errors.clear()
+		_i = end
+	return made

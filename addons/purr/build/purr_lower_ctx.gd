@@ -150,6 +150,11 @@ func _init(l: PurrLower, class_info: Dictionary, k: String) -> void:
 		view_owner = info.name
 
 
+# A constant array's type as an expression has it: `PackedInt32Array` is an Array[int], `Array[Mode]` one of the enum
+func _const_type(t: String, cls: String) -> String:
+	return lower._ctx_type(t, cls) if t.begins_with("Array[") or PurrLower.PACKED_ARRAYS.has(t) else t
+
+
 # A class's const by name: [its Purr name, its type], or [] where it has none
 func _const(cls: String, name: String) -> Array:
 	var owner_cls := lower.declaring(cls, "consts", name)   # its own, or an ancestor's
@@ -158,13 +163,13 @@ func _const(cls: String, name: String) -> Array:
 		var t: String = k.type
 		if t == "":
 			t = expr(k.value)[1]
-		return ["%s_%s" % [owner_cls, name], t]
+		return ["%s_%s" % [owner_cls, name], _const_type(t, owner_cls)]
 	if lower._systems.has(cls) and lower._systems[cls].consts.has(name):
 		var k: Dictionary = lower._systems[cls].consts[name]
 		var t: String = k.type
 		if t == "":
 			t = expr(k.value)[1]
-		return ["%s_%s" % [cls, name], t]
+		return ["%s_%s" % [cls, name], _const_type(t, cls)]
 	if lower.is_input(cls) and lower._input.consts.has(name):
 		var k: Dictionary = lower._input.consts[name]
 		return ["%s_%s" % [cls, name], k.type if k.type != "" else expr(k.value)[1]]
@@ -2312,8 +2317,17 @@ func expr(e: Dictionary, target := false) -> Array:
 					return ["", ""]
 				if idx[1].begins_with("Enum:"):
 					idx = ["int(%s)" % idx[0], "int"]
+				if e.index.k == "num" and e.index.text.begins_with("-"):   # `tags[-1]`: from the end
+					if "(" in o[0] and not target:
+						o[0] = _kept_ahead(e, o[0], o[1], "list")
+					idx = ["%s.count - %s" % [o[0], e.index.text.substr(1)], "int"]
 				var g := PurrLower.parse_generic(o[1])
 				return ["%s[%s]" % [o[0], idx[0]], g[1]]
+			if o[1].begins_with("Vector"):   # `v[0]`: its x
+				if e.index.k != "num" or e.index.is_float or e.index.text.begins_with("-") or e.index.text.to_int() >= o[1].substr(6, 1).to_int():
+					err(e.index, "PGD0022", "The match reads a part of a %s by its name or by a number written there: `v.x`, `v[0]`." % o[1])
+					return ["", ""]
+				return ["%s.%s" % [o[0], "xyzw"[e.index.text.to_int()]], "int" if o[1].ends_with("i") else "float"]
 			if o[1].begins_with("Dictionary["):
 				var g := PurrLower.parse_generic(o[1])
 				var k_ctx: String = g[1]
@@ -2351,8 +2365,7 @@ func expr(e: Dictionary, target := false) -> Array:
 		"dictionary":
 			if e.pairs.is_empty():
 				return ["[]", "EmptyDictionary"]
-			err(e, "PGD0029", "Put this Dictionary in a typed local (`var d: Dictionary[int, int] = { ... }`) or assign entries with `d[k] = v`.")
-			return ["", ""]
+			return _dictionary(e)
 		"await":
 			if _is_worker_start(e.e):
 				return _worker_start(e.e)
@@ -3404,6 +3417,12 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			{"ZERO": "0, 0", "ONE": "1, 1", "UP": "0, -1", "DOWN": "0, 1", "LEFT": "-1, 0", "RIGHT": "1, 0"}
 		if c.has(name):
 			return ["%s%d(%s)" % ["int" if is_int else "float", 3 if three else 2, c[name]], obj.id]
+	if obj.k == "name" and obj.id == "Color" and not locals.has("Color"):   # `Color.RED`: Godot's own number for it
+		var named := Color.from_string(name, Color(-1, -1, -1, -1))
+		if named.r >= 0.0 and name == name.to_upper():
+			return ["Color(%s, %s, %s, %s)" % [PurrLower._float(named.r), PurrLower._float(named.g), PurrLower._float(named.b), PurrLower._float(named.a)], "Color"]
+		err(e, "PGD0022", "`Color` has no constant `%s`. Write its parts: `Color(1.0, 0.5, 0.0)`." % name)
+		return ["", ""]
 	if obj.k == "name" and obj.id == "Quaternion" and name == "IDENTITY":
 		return ["quaternion.identity", "Quaternion"]
 	# GDScript enum member read: `EnumName.MEMBER` (in this class or ancestor) or `ClassName.EnumName.MEMBER`
@@ -3502,6 +3521,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		return _property_read(e, name, _getter_of(e), target)
 	if o[1].begins_with("Vector") and name in ["x", "y", "z", "w"]:
 		return ["%s.%s" % [o[0], name], "int" if o[1].ends_with("i") else "float"]
+	if o[1] == "Color" and name in ["r", "g", "b", "a"]:
+		return ["%s.%s" % [o[0], name], "float"]
 	if o[1] == "Quaternion" and name in ["x", "y", "z", "w"]:
 		return ["%s.value.%s" % [o[0], name], "float"]
 	if lower.shared_types.has(o[1]) and lower.shared_types[o[1]].fields.has(name):
@@ -3692,8 +3713,22 @@ func _call(e: Dictionary) -> Array:
 	# Input's arguments are a key's constant or an action's name, read as written; print's text is kept as text
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Input" and not locals.has("Input"):
 		return _input(e, callee.name)
-	if callee.k == "name" and callee.id == "print":
-		return _print(e)
+	if callee.k == "name" and PRINTS.has(callee.id):
+		return _print(e, PRINTS[callee.id][0], PRINTS[callee.id][1])
+	if callee.k == "name" and callee.id == "assert":
+		return _assert(e)
+	if callee.k == "attr" and PurrLowerLists.TAKES_FUNCTION.has(callee.name) and not e.args.is_empty() and e.args[0].k in ["lambda", "name", "attr"]:
+		var began := _ahead.size()
+		var said := lower.errors.size()
+		var list := expr(callee.obj, callee.name in PurrLower.MUTATING_METHODS)
+		if list[1].begins_with("Array["):
+			return PurrLowerLists.with_function(self, e, list[0], list[1], callee.name)
+		_ahead.resize(began)   # some other `map` or `filter`: asked again below
+		lower.errors.resize(said)
+	if callee.k == "attr" and callee.name in ["size", "keys", "values", "find_key"]:
+		var of := _enum_of(callee.obj)
+		if of != "":
+			return _enum_call(e, of, callee.name)
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Purr" and callee.name == "set_input" and not locals.has("Purr"):
 		err(e, "PGD0117", "`Purr.set_input` is this machine's: simulated code runs on every machine, and only reads the input. Call it in a plain script's `_process`.")
 		return ["", ""]
@@ -3941,6 +3976,8 @@ func _call(e: Dictionary) -> Array:
 	var joined := ", ".join(texts)
 	if callee.k == "name":
 		match name:
+			"PackedInt32Array", "PackedFloat32Array", "PackedVector2Array", "PackedVector3Array", "PackedColorArray" when args.size() == 1:
+				return [joined, PurrLower.PACKED_ARRAYS[name][1]]
 			"Vector3": return ["float3(%s)" % joined, "Vector3"]
 			"Vector4": return ["float4(%s)" % joined, "Vector4"]
 			"Vector2": return ["float2(%s)" % joined, "Vector2"]
@@ -4179,6 +4216,8 @@ func _call(e: Dictionary) -> Array:
 		var rest := [o[0]]
 		rest.append_array(texts)
 		return ["Math.%s(%s)" % [m[0], ", ".join(rest)], m[1] if m[1] != "" else o[1]]
+	if o[1] == "Color" and name == "lerp":
+		return ["Math.Lerp(%s, %s)" % [o[0], ", ".join(texts)], "Color"] if args.size() == 2 else _bad_arity(e, "Color.lerp", 2)
 	if o[1] == "Quaternion":
 		match name:
 			"normalized":
@@ -5227,6 +5266,31 @@ func _kept_ahead(e: Dictionary, text: String, type: String, name: String) -> Str
 	return kept
 
 
+# `{3: 4}` written where a value goes: a local ahead of the line, of the types its entries have
+func _dictionary(e: Dictionary) -> Array:
+	var types := ["", ""]
+	var entries := []
+	for pair in e.pairs:
+		var entry := [expr(pair[0]), expr(pair[1])]
+		for i in 2:
+			var t: String = entry[i][1]
+			if entry[i][0] == "":
+				return ["", ""]
+			if types[i] == "" or (types[i] == "int" and t == "float"):
+				types[i] = t
+			elif types[i] != t and not (types[i] == "float" and t == "int"):
+				types[i] = "?"
+		entries.append(entry)
+	var type := "Dictionary[%s, %s]" % types
+	if "?" in types or lower.purr_of_ctx(type) == "":
+		err(e, "PGD0029", "Put this Dictionary in a typed local (`var d: Dictionary[int, int] = { ... }`) or assign entries with `d[k] = v`.")
+		return ["", ""]
+	var kept := _kept_ahead(e, "[]", type, "entries")
+	for entry in entries:
+		_ahead.append({"text": "%s[%s] = %s;" % [kept, entry[0][0], entry[1][0]], "line": e.line})
+	return [kept, type]
+
+
 # A call of a helper of `cls`: this class's, or an ancestor's, whose component this one hands it as a parent's
 func _helper_call(e: Dictionary, f: Dictionary, cls: String, fn_name := "") -> Array:
 	if _worker_called(e, f, cls):
@@ -5279,10 +5343,57 @@ func _emit_signal(e: Dictionary, target: String, sig: String, args: Array) -> Ar
 	return ["%s.Send(Godot.Signals.%s { %s })" % [target, sig, ", ".join(fields)], "void"]
 
 
+# The enum `Mode`, or `Ship.Mode`, names: its key, "" for what isn't one
+func _enum_of(obj: Dictionary) -> String:
+	if obj.k == "name" and not locals.has(obj.id):
+		return lower.resolve_enum(obj.id, _ctx_cls())
+	if obj.k == "attr" and obj.obj.k == "name" and not locals.has(obj.obj.id) and lower._enums.has("%s.%s" % [obj.obj.id, obj.name]):
+		return "%s.%s" % [obj.obj.id, obj.name]
+	return ""
+
+
+# `Mode.size()`, `Mode.keys()`, `Mode.values()` and `Mode.find_key(mode)`: its members, in the order they're written
+func _enum_call(e: Dictionary, of: String, name: String) -> Array:
+	var purr: String = lower._enums[of].purr
+	if e.args.size() != (1 if name == "find_key" else 0):
+		return _bad_arity(e, "%s.%s" % [of, name], 1 if name == "find_key" else 0)
+	match name:
+		"size":
+			return ["%s.Count()" % purr, "int"]
+		"values":
+			return ["%s.Values()" % purr, "Array[Enum:%s]" % of]
+		"keys":
+			var names := PackedStringArray()
+			for m in lower._enums[of].members:
+				names.append("\"%s\"" % m)
+			return [_kept_ahead(e, "[%s]" % ", ".join(names), "Array[String]", "names"), "Array[String]"]
+	var v := expr(e.args[0])
+	return ["$\"{%s}\"" % (v[0] if v[1].begins_with("Enum:") else "%s(%s)" % [purr, v[0]]), "String"] if v[0] != "" else v
+
+
+# What goes to the log: what comes before the values, and what goes between them, as Godot prints them
+const PRINTS := {"print": ["", ""], "prints": ["", " "], "printt": ["", "\\t"], "print_debug": ["", ""], "print_rich": ["", ""],
+	"printerr": ["Error: ", ""], "push_error": ["Error: ", ""], "push_warning": ["Warning: ", ""]}
+
+
+# assert(condition, message): Debug.Assert, which says the message, or the condition itself
+func _assert(e: Dictionary) -> Array:
+	if e.args.is_empty() or e.args.size() > 2:
+		return _bad_arity(e, "assert", 2)
+	var c := _truth(expr(e.args[0]))
+	var why := expr(e.args[1]) if e.args.size() > 1 else ["\"%s\"" % PurrLower._escape_str("Assertion failed: " + _gd_text(e.args[0])), "String"]
+	if c[0] == "" or why[0] == "":
+		return ["", ""]
+	return ["Debug.Assert(%s, %s)" % [c[0], why[0]], "void"]
+
+
 # print(a, b, ...): Debug.Log of the values side by side, as Godot prints them; a literal String stays text
-func _print(e: Dictionary) -> Array:
-	var parts := ""
-	for a in e.args:
+func _print(e: Dictionary, before: String, between: String) -> Array:
+	var parts := before
+	for i in e.args.size():
+		var a: Dictionary = e.args[i]
+		if i > 0:
+			parts += between
 		if a.k == "str":
 			parts += str(a.text).replace("\\", "\\\\").replace("\"", "\\\"").replace("{", "{{").replace("}", "}}")
 			continue
@@ -5976,6 +6087,8 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 				_record_slot(recv_node, arr_type, "Array[%s]" % a[1])
 		elif elem_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
+		elif elem_ctx == "int" and a[1].begins_with("Enum:"):
+			return "int(%s)" % texts[idx]
 		return texts[idx]
 	match name:
 		"size":
@@ -6006,8 +6119,8 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 			return ["%s.Clear()" % recv, "void"]
 		"has":
 			return ["%s.Contains(%s)" % [recv, elem_arg.call(0)], "bool"] if args.size() == 1 else _bad_arity(e, "Array.has", 1)
-		"find":
-			return ["%s.IndexOf(%s)" % [recv, elem_arg.call(0)], "int"] if args.size() == 1 else _bad_arity(e, "Array.find", 1)
+		"find" when args.size() == 1:
+			return ["%s.IndexOf(%s)" % [recv, elem_arg.call(0)], "int"]
 		"duplicate":
 			return [recv, arr_type]
 		"front":
@@ -6043,6 +6156,9 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 			var hname := "Reverse_" + _mangle_type(elem_purr)
 			lower._extra_helpers[hname] = "    void %s(mut List<%s> list)\n    {\n        mut int lo = 0;\n        mut int hi = list.count - 1;\n        while (lo < hi)\n        {\n            %s tmp = list[lo];\n            list[lo] = list[hi];\n            list[hi] = tmp;\n            lo += 1;\n            hi -= 1;\n        }\n    }" % [hname, elem_purr, elem_purr]
 			return ["Godot.%s(%s)" % [hname, recv], "void"]
+	var more := PurrLowerLists.method(self, e, recv, arr_type, name, texts, elem_arg)
+	if not more.is_empty():
+		return more
 	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [arr_type, name])
 	return ["", ""]
 
@@ -6063,6 +6179,8 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 				_record_slot(recv_node, dict_type, "Dictionary[%s, ?]" % a[1])
 		elif k_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
+		elif k_ctx == "int" and a[1].begins_with("Enum:"):
+			return "int(%s)" % texts[idx]
 		return texts[idx]
 	var val_arg := func(idx: int) -> String:
 		var a: Array = args[idx]
@@ -6077,6 +6195,8 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 				_record_slot(recv_node, dict_type, "Dictionary[?, %s]" % a[1])
 		elif v_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
+		elif v_ctx == "int" and a[1].begins_with("Enum:"):
+			return "int(%s)" % texts[idx]
 		return texts[idx]
 	match name:
 		"size":
@@ -6112,6 +6232,9 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 			var hname := "MapValues_%s_%s" % [_mangle_type(k_purr), _mangle_type(v_purr)]
 			lower._extra_helpers[hname] = "    List<%s> %s(Map<%s, %s> map)\n    {\n        mut List<%s> out = [];\n        foreach (var entry in map) out.Add(entry.value);\n        return out;\n    }" % [v_purr, hname, k_purr, v_purr, v_purr]
 			return ["Godot.%s(%s)" % [hname, recv], "Array[%s]" % v_ctx]
+	var more := PurrLowerLists.map_method(self, e, recv, dict_type, name, args, texts, key_arg, val_arg)
+	if not more.is_empty():
+		return more
 	err(e, "PGD0022", "Cannot call `%s.%s` in simulation. Move local work to a view or `_process`." % [dict_type, name])
 	return ["", ""]
 

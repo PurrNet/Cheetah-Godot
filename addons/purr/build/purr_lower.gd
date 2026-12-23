@@ -845,6 +845,8 @@ func _declare(c: Dictionary) -> void:
 				f.type = t
 			elif t.begins_with("Enum:"):
 				f.type = t.substr(5)
+			elif f in c.consts and t.begins_with("Array["):   # `const STEPS := [1, 2]`
+				f.type = t.replace("Enum:", "")
 
 
 # The last class of `chain` has its own `name` (written, or copied): each ancestor's that has one runs without it
@@ -2536,17 +2538,29 @@ func _expr_const(e: Dictionary, type: String, cls := "") -> String:
 	return r[0]
 
 
+## The Purr type a constant array of the type `t` holds (`const STEPS: Array[int] = [1, 2]`), "" for one it can't: Purr
+## keeps plain values in a table the match only reads, and text isn't one
+func const_list_of(t: String, cls: String) -> String:
+	var g := parse_generic(_ctx_type(t, cls)) if t.begins_with("Array[") or PACKED_ARRAYS.has(t) else []
+	if g.size() != 2 or g[1] == "String" or not (TYPES.has(g[1]) or g[1].begins_with("Enum:")):
+		return ""
+	return purr_of_ctx(g[1])
+
+
 # A script's `const NAME := value`: a constant of the game, `<Class>_<NAME>`, named in the class's code as NAME and
 # elsewhere as `<Class>.NAME`
 func _consts(c: Dictionary) -> void:
 	for k in c.consts:
 		var t: String = k.type   # inferred in _declare where it wasn't written
+		var held := const_list_of(t, c.name)
+		if held != "" and k.value != null and k.value.k == "array" and not k.value.items.is_empty():
+			var list := _expr_const(k.value, t, c.name)
+			if list != "":
+				_emit("const List<%s> %s_%s = %s;" % [held, c.name, k.name, list], c.file, k.line)
+			continue
 		if not TYPES.has(t):
 			if t == "Array" or t.begins_with("Array[") or (k.value != null and k.value.k == "array"):
-				var hint := "Use a typed field with the array's element type, such as `Array[Color]` for a palette or `Array[Vector2i]` for a grid."
-				if t.begins_with("Array["):
-					hint = "Use a typed field, e.g. `var %s: %s = []`." % [k.name, t]
-				_error(k.line, k.col, "PGD0031", "Arrays can't be simulation constants. %s Keep display-only arrays in a plain script." % hint)
+				_error(k.line, k.col, "PGD0031", "A constant array holds numbers, bools, vectors, colors or an enum's members, all of one type: `const %s: Array[int] = [1, 2, 3]`. Keep anything else in a typed field, or a display-only array in a plain script." % k.name)
 			else:
 				_error(k.line, k.col, "PGD0031", "Give `%s` a supported constant type (%s)." % [k.name, ", ".join(TYPES.keys())])
 			continue
@@ -2728,7 +2742,8 @@ func _new_ctx(info: Dictionary, f: Dictionary, kind: String, declared = null) ->
 
 
 const MUTATING_METHODS := ["append", "push_back", "push_front", "insert", "remove_at", "erase", "pop_back",
-	"clear", "sort", "reverse", "resize", "add", "remove", "build",
+	"clear", "sort", "reverse", "resize", "add", "remove", "build", "append_array", "assign", "pop_front", "pop_at", "fill",
+	"shuffle", "sort_custom", "merge", "get_or_add",
 	"add_box", "add_grid", "add_sphere", "add_cylinder", "weld", "recalculate_normals", "recalculate_tangents",
 	"transform", "flip_winding"]
 
@@ -6895,6 +6910,8 @@ func _declare_system(c: Dictionary) -> void:
 			errors.resize(quiet)
 			if TYPES.has(t):
 				k.type = t
+			elif t.begins_with("Array["):
+				k.type = t.replace("Enum:", "")
 
 
 func _system_class(c: Dictionary) -> void:
