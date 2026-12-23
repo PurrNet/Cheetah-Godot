@@ -454,16 +454,48 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	# unless simulated code changes the scene, which the scenes it changes to are declared for
 	if scene_nodes.is_empty() and not game_text.contains("Godot.Levels."):
 		_remove_if_exists(scene_purr_path)
+		# A menu with nothing of the match in it, and the match's nodes in a scene only plain code opens
+		if RegEx.create_from_string("\\bscene\\s+Main\\b").search(game_text) == null:
+			var outside := PurrBuild.outside_match(_level_scenes(by_path, by_name), main_path, [], CHANGE)
+			if outside != "":
+				diagnostics.append({"file": main_path, "line": 0, "col": 0, "severity": "error", "code": "",
+					"message": "Purr: the main scene has no simulated node, so there is no match to start. " + outside, "notes": []})
 		return godot_json
 
 	# Resolve PackedScenes referenced by manifest["scenes"] in exact index order (GodotScene { scene = idx }).
 	var manifest_scenes: Array = manifest.get("scenes", [])
 	var resolved_scenes := []   # [{path, class, body, scale, fields, is_2d}]
 	var inspected_paths := {}
+	# The scenes a path worked out as the game runs may change to: any level of the project
+	var level_paths := {}
+	var level_scenes_read := {}
+	if RegEx.create_from_string("Godot\\.Levels\\.Named\\((?!\")").search(game_text) != null:
+		for path: String in _level_scenes(by_path, by_name):
+			level_paths[path] = true
 	# Fixed-point pass: resolving Arena.PlayerScene reveals Player.BulletScene inside player.tscn, etc.
 	var progress := true
 	while progress:
 		progress = false
+		# A level's nodes have scenes in their fields too, for a field that no node read before it has one in
+		for m in LEVEL_CALLS.search_all(game_text):
+			var given := m.get_string(2).c_unescape()
+			level_paths[given if m.get_string(1) == "Named" else str(export_scenes.get(given, ""))] = true
+		for path: String in level_paths:
+			if path == "" or path == main_path or level_scenes_read.has(path) or not ResourceLoader.exists(path):
+				continue
+			level_scenes_read[path] = true
+			progress = true
+			var level := load(path) as PackedScene
+			var level_root := level.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED) if level != null else null
+			if level_root != null:
+				var its := {}
+				_collect_exports_from_node(level_root, by_path, by_name, its)
+				_build().free_instance(level_root)
+				for key: String in its:
+					if not key.begins_with("?") and not export_scenes.has(key):
+						export_scenes[key] = its[key]
+						if its.has("?" + key):
+							export_scenes["?" + key] = its["?" + key]
 		for key_raw in manifest_scenes:
 			var key := _normalize_scene_key(str(key_raw))
 			var spath: String = export_scenes.get(key, "")
@@ -494,9 +526,11 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 			# Code instantiates a scene no node gives it: the match would spawn something with nothing to show
 			var field := key.get_slice(".", key.get_slice_count(".") - 1)
 			var empty := _nodes_without(packed, field)
+			var outside := PurrBuild.outside_match(_level_scenes(by_path, by_name), main_path, level_scenes_read.keys(), CHANGE) if empty.is_empty() else ""
 			diagnostics.append({"file": main_path, "line": 0, "col": 0, "severity": "error", "code": "",
-				"message": "Purr: `%s.Instantiate()` has no scene: %s. Drag the .tscn it makes into that field in the Inspector, and build again." % [key,
-					("the %s field is empty on %s" % [field, ", ".join(empty)]) if not empty.is_empty() else ("no node of %s, or of the scenes it makes, has a scene in a %s field" % [main_path, field])],
+				"message": "Purr: `%s.Instantiate()` has no scene: %s. %s" % [key,
+					("the %s field is empty on %s" % [field, ", ".join(empty)]) if not empty.is_empty() else ("no node of %s, or of the scenes it makes, has a scene in a %s field" % [main_path, field]),
+					outside if outside != "" else "Drag the .tscn it makes into that field in the Inspector, and build again."],
 				"notes": []})
 			continue
 		var sdesc := {"path": spath, "class": "", "scale": [1.0, 1.0, 1.0], "body": {}, "is_2d": false,
@@ -659,6 +693,9 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 # _levels_of; "" where the game changes no scene
 var _level_text := ""
 var _src_dir := ""
+const CHANGE := "GetTree().ChangeSceneToFile"
+# A scene change the lowered game's text names a scene in: a path, or a PackedScene field
+static var LEVEL_CALLS := RegEx.create_from_string("Godot\\.Levels\\.(Named|FieldScene)\\(\"((?:[^\"\\\\]|\\\\.)*)\"\\)")
 
 
 # The scenes simulated C# changes to (notes/godot/scene-loads.md): the main scene first, then each scene a constant path
@@ -675,8 +712,7 @@ func _levels_of(game_text: String, main_path: String, export_scenes: Dictionary,
 	var index := {main_path: 0}
 	var ok := true
 	var text := game_text
-	var calls := RegEx.create_from_string("Godot\\.Levels\\.(Named|FieldScene)\\(\"((?:[^\"\\\\]|\\\\.)*)\"\\)")
-	var found := calls.search_all(game_text)
+	var found := LEVEL_CALLS.search_all(game_text)
 	found.reverse()   # rewritten from the end, so each match's place holds
 	var asked := []
 	for m in found:

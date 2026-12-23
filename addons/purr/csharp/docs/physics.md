@@ -357,7 +357,7 @@ public partial class Hero : SimulatedCharacterBody3D
         }
         else
         {
-            vel.Y -= 9.8f * Match.DeltaTime;
+            vel += GetGravity() * Match.DeltaTime;
         }
         Velocity = vel;
         MoveAndSlide();
@@ -381,6 +381,8 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   read what its last move left.
 - What it stands on takes it along (a body code moves or turns, or one with a speed), and it keeps that speed as it
   jumps or walks off; `get_platform_velocity()` is it.
+- `get_gravity()` is the project's **Default Gravity**, whatever an area sets. A direction turned as the character is
+  is `transform.basis * direction` (`Transform.Basis * direction` in C#).
 - `get_slide_collision_count()`, `get_slide_collision(i)` and `get_last_slide_collision()` give what its move met, a
   `KinematicCollision3D` with `get_normal()`, `get_position()`, `get_collider()`, `get_travel()`, `get_remainder()` and
   `get_angle(up)`; `get_real_velocity()` and `get_last_motion()` too.
@@ -447,7 +449,7 @@ public partial class Pusher : SimulatedCharacterBody3D
         var vel = Velocity;
         vel.X = input.X * Speed;
         vel.Z = input.Y * Speed;
-        if (!IsOnFloor()) vel.Y -= 9.8f * Match.DeltaTime;
+        if (!IsOnFloor()) vel += GetGravity() * Match.DeltaTime;
         Velocity = vel;
         MoveAndSlide();
         for (int i = 0; i < GetSlideCollisionCount(); i++)

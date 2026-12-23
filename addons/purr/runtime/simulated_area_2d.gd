@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedArea2D.svg")
 ## An Area2D simulated in the match. Connect `body_entered` and `body_exited` in `_ready` with
 ## `Simulated.on(body_entered, _touched)`.
 ## See addons/purr/docs/getting-started.md.

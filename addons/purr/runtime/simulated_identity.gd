@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedIdentity.svg")
 ## A node simulated in the match. Its typed fields are match state, the same on every machine.
 ## Connect match code at the top of `_ready` with `Simulated.on(tick, _move)`, `Simulated.on(damaged, _hurt)` or
 ## `Simulated.command(fn).with_sender()` / `.with_ownership()`.

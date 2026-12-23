@@ -10,8 +10,8 @@ their browser. Rooms work there too, so it is the quickest way to play with frie
 1. In **Project > Export**, add the **Web** preset and export into a folder of its own, such as `builds/web`, as
    `index.html`. Godot asks for its export templates the first time: **Editor > Manage Export Templates**. The preset
    needs no changes. Godot warns that `purr.gdextension` has no `wasm32` library: a web build doesn't use one.
-2. Save [publish-game.mjs](https://purrnet.dev/publish-game.mjs) beside your project. It needs
-   [Node.js](https://nodejs.org) 18 or newer and nothing else.
+2. Save [publish-game.mjs](https://purrnet.dev/publish-game.mjs) beside your project. The script
+   runs on [Node.js](https://nodejs.org) 18 or newer and needs nothing else.
 3. Publish the folder that has `index.html` in it:
 
    `node publish-game.mjs "<build folder>" --title "My game"`

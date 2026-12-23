@@ -468,8 +468,13 @@ func lower_project() -> PurrLower:
 	for e in lower.errors:
 		if has_other_errors and e.code == "PGD0063":
 			continue
+		var message: String = e.message
+		if e.code == "PGD0063":
+			var outside := outside_match(_level_scenes(simulated), lower.main_scene, lower.levels.map(func(l: Dictionary) -> String: return l.path))
+			if outside != "":
+				message = "The match has no scene with this class at its root. " + outside
 		diagnostics.append({"file": e.file, "line": e.line, "col": e.col, "severity": "error", "code": e.code,
-			"message": e.message, "notes": []})
+			"message": message, "notes": []})
 	for w in lower.warnings:
 		diagnostics.append({"file": w.file, "line": w.line, "col": w.col, "severity": "warning", "code": w.code,
 			"message": w.message, "notes": []})
@@ -795,6 +800,16 @@ static func _collect_unparented(root: Node, node: Node, made: Array[Node], inspe
 	if node != root and node.get_parent() == null and not made.has(node):
 		made.append(node)
 		_made_by_fields(root, node, made, inspection)
+
+
+## What to do about the scenes with simulated nodes (`found`) that the match doesn't have, neither the main scene nor one
+## of its `levels`: a menu is the main scene, and only plain code opens the level. "" where it has them all
+static func outside_match(found: Array, main: String, levels: Array, change := "get_tree().change_scene_to_file") -> String:
+	var outside := found.filter(func(path: String) -> bool: return path != main and path not in levels)
+	if outside.is_empty():
+		return ""
+	return "The match starts with the main scene (%s) and has the scenes simulated code changes to: %s has simulated nodes and isn't one of them. Make it the main scene, with any menu over it, or change to it in simulated code (%s)." % [
+		main, " or ".join(outside), change]
 
 
 # The project's scenes a change to a path worked out as the game runs may load: each one with a node of the match whose

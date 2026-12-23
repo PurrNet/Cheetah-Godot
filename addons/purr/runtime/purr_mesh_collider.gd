@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/PurrMeshCollider.svg")
 ## Sets a 3D triangle mesh collider from simulated code.
 ##   PurrMeshCollider.set_mesh(self, mesh)
 ##   PurrMeshCollider.set_triangles(self, vertices, indices)

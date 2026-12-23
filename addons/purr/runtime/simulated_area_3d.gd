@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedArea3D.svg")
 ## An Area3D simulated in the match. Connect `body_entered` and `body_exited` in `_ready` with
 ## `Simulated.on(body_entered, _touched)`.
 class_name SimulatedArea3D

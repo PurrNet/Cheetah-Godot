@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/PurrJoint3D.svg")
 ## Makes a Godot [Joint3D] breakable, or rigid with [member fixed].
 ## Add a [PurrJoint3D] as a child of the joint, or set the metadata [code]purr_break_force[/code] and
 ## [code]purr_break_torque[/code] on it. When it breaks, both bodies get

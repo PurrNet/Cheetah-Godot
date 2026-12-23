@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedRigidBody2D.svg")
 ## A RigidBody2D simulated in the match, the same on every machine. Godot's own physics never moves it.
 ## In simulated code, use `linear_velocity`, `angular_velocity`, `apply_impulse`, `apply_force` and similar.
 ## Its CollisionShape2D and CollisionPolygon2D children are its shapes. See addons/purr/docs/getting-started.md.

@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedAnimatableBody2D.svg")
 ## An AnimatableBody2D simulated in the match. Simulated code moves it and it pushes dynamic bodies.
 ## Its CollisionShape2D and CollisionPolygon2D children are its shapes.
 ## See addons/purr/docs/getting-started.md.

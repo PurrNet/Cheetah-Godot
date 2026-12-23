@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/PurrRunner.svg")
 ## Runs the game's simulation, as the `Purr` autoload. It loads the built game, runs it every frame and updates each
 ## simulated node. Only one can run at a time.
 class_name PurrRunner
@@ -467,6 +468,8 @@ var _level_key := ""
 ## The match's scenes changed to by this machine's own code (get_tree().change_scene_to_file outside the match), each
 ## said once
 var _hand_changed := {}
+var _scene_seen := 0     # the current scene's instance id, last frame
+var _built_for := ""   # the main scene the game was built for (godot.json's `scene`)
 
 const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body", "GodotWheel",
 	"PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden",
@@ -483,6 +486,7 @@ func _find_nodes(folder: String, changing_level := false) -> void:
 		return
 	var scene := get_tree().current_scene if get_tree().current_scene else get_parent()
 	var built: String = data.get("scene", "")
+	_built_for = built
 	_levels = data.get("levels", [])
 	if _level >= _levels.size():
 		_level = 0
@@ -2024,21 +2028,56 @@ func _discard_spare_copies() -> void:
 
 
 # This machine's code changed Godot's scene (get_tree().change_scene_to_file outside simulated code): a scene of the
-# match changed to so is this machine's copy and shows nothing of it, said once a scene; any other is the game's own
-# (a menu)
+# match changed to so is this machine's copy and shows nothing of it, said once a scene; so is one with simulated nodes
+# that the match doesn't have (a menu's Play button opens the level); any other is the game's own (a menu)
 func _scene_changed_by_hand() -> void:
 	var now := get_tree().current_scene
-	if now == null or now == _scene_root or _scene_root == null:
+	if now == null or now.get_instance_id() == _scene_seen:
+		return
+	# The scene the match's nodes were found in, or the level the match changed to
+	var opened := _scene_seen == 0 or now == _scene_root
+	_scene_seen = now.get_instance_id()
+	if opened or _built_for == "":
 		return
 	var path := now.scene_file_path
-	_scene_root = now
-	var ours := false
+	if _levels.size() > 1:
+		_scene_root = now
+	if _hand_changed.has(path):
+		return
+	var ours := path == _built_for
 	for l in _levels:
 		ours = ours or l.get("path", "") == path
-	if not ours or _hand_changed.has(path):
+	if not ours:
+		var names := PackedStringArray()
+		_simulated_under(now, names)
+		if names.is_empty():
+			return
+		_hand_changed[path] = true
+		push_warning("Purr: %s was changed to by this machine's code, and the match doesn't have it, so its simulated nodes (%s) do nothing. The match has the main scene (%s) and the scenes simulated code changes to. Make %s the main scene and show the menu over it, or change to it in simulated code (get_tree().change_scene_to_file)." % [
+			path, ", ".join(names), _built_for, path])
 		return
 	_hand_changed[path] = true
 	push_warning("Purr: %s was changed to by this machine's code, and it is one of the match's scenes: this copy is this machine's and shows nothing of the match. To change the scene in the match, call get_tree().change_scene_to_file in simulated code, or send a command whose function does." % path)
+
+
+const SIMULATED_BASES := [&"SimulatedIdentity", &"SimulatedIdentity2D", &"SimulatedComponent", &"SimulatedSystem",
+	&"SimulatedRigidBody3D", &"SimulatedRigidBody2D", &"SimulatedAnimatableBody3D", &"SimulatedAnimatableBody2D",
+	&"SimulatedCharacterBody3D", &"SimulatedCharacterBody2D", &"SimulatedArea3D", &"SimulatedArea2D", &"SimulatedVehicleBody3D"]
+
+
+# The names of the nodes with a simulated script at or under one: the first three
+func _simulated_under(node: Node, names: PackedStringArray) -> void:
+	if names.size() == 3:
+		return
+	var simulated := node.has_method(&"_PurrSetField")   # every C# base's
+	var script := node.get_script() as Script
+	while script != null and not simulated:
+		simulated = script.get_global_name() in SIMULATED_BASES
+		script = script.get_base_script()
+	if simulated:
+		names.append(node.name)
+	for child in node.get_children():
+		_simulated_under(child, names)
 
 
 func _restore_authored_nodes() -> void:
@@ -2964,8 +3003,7 @@ func _process(delta: float) -> void:
 	var want_all := (_nodes.is_empty() and _scenes.is_empty()) or frame_shown.get_connections().size() > 0
 	if want_all != _want_all_last:
 		_sync_view_want()
-	if _levels.size() > 1:
-		_scene_changed_by_hand()
+	_scene_changed_by_hand()
 	var viewport := get_viewport()
 	var size := viewport.get_visible_rect().size
 	var mouse := viewport.get_mouse_position()

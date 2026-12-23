@@ -87,7 +87,8 @@ and the first build in separate processes.
 
 Also check for a script passing its own class as a value, such as `Simulated.find_all(Climber)` inside
 `Climber`. For a fixed pair, export the partner node and assign it in the scene. When two nodes need
-each other's fields, one can reference a base class that declares just the fields it reads. If a
+each other's fields, one can reference a base class that declares just the fields it reads, as the
+[shooter's](shooter.md) shot names `Target` and not `Player`. If a
 spawner already uses `Ball`, put `.before(Ball)` on its tick instead of adding `.after(Spawner)`
 to the ball's tick.
 

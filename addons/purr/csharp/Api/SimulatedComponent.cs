@@ -4,6 +4,7 @@ using Godot;
 
 namespace PurrNet.Cheetah
 {
+    [Icon("res://addons/purr/icons/SimulatedComponent.svg")]
     public abstract partial class SimulatedComponent : Node, ISimulatedNode
     {
         public Entity Entity { get; set; }

@@ -6,6 +6,7 @@ using Godot;
 
 namespace PurrNet.Cheetah
 {
+    [Icon("res://addons/purr/icons/PurrMeshCollider.svg")]
     public partial class PurrMeshCollider : Node3D, IComponent
     {
         public void Set(Geometry.Mesh mesh) => throw new InvalidOperationException("PurrMeshCollider.Set only works in simulated code.");

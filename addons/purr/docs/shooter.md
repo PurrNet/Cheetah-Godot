@@ -10,12 +10,10 @@ code it shows. [Testing it](testing.md) plays it in a test.
 
 ```gdscript
 class_name Player
-extends SimulatedRigidBody3D
+extends Target
 
 @export var speed := 6.0
 @export var shot_scene: PackedScene
-var health := 3
-var score := 0
 var facing := Vector3.FORWARD
 var spawn_point := Vector3.ZERO
 
@@ -47,12 +45,6 @@ func _control(_delta: float) -> void:
 		add_sibling(shot)
 
 
-# Called by a shot that hit this player, inside the tick: whether the hit knocked it out
-func take_hit() -> bool:
-	health -= 1
-	return health == 0
-
-
 # Once a tick, for every player: back to the spawn point at 0 health
 func _respawn(_delta: float) -> void:
 	if health > 0:
@@ -67,8 +59,27 @@ func _respawn(_delta: float) -> void:
 - **An object is shown gliding** from where it was to where the match has it, between ticks. A jump (a respawn, a
   teleport) is shown at once with `Simulated.snap(self)`.
 
+What a shot can hit is the player's base class, in a script of its own:
+
+```gdscript
+class_name Target
+extends SimulatedRigidBody3D
+
+var health := 3
+var score := 0
+
+
+# Called by a shot that hit this one, inside the tick: whether the hit knocked it out
+func take_hit() -> bool:
+	health -= 1
+	return health == 0
+```
+
+The player names `Shot`, so the shot names `Target` and not `Player`. On Windows, Godot can crash as it closes when two
+scripts name each other ([Testing](testing.md)).
+
 - **A function like `take_hit`** is called on another simulated node as in GDScript, typed with its class
-  (`(body as Player).take_hit()`): it runs inside the tick and changes that node there.
+  (`(body as Target).take_hit()`): it runs inside the tick and changes that node there.
 - **Input is the keys of the player who owns the node** (`give_ownership`): each machine steers its own player, and
   the server runs everyone's. A node nobody owns reads the server's player.
 - **`Input.is_action_just_pressed`** is one tick's press, however long the key is held. The actions are the project's
@@ -85,7 +96,7 @@ extends SimulatedArea3D
 @export var hit_effect: PackedScene     # a particle scene: only shown, never part of the match
 var age := 0.0
 var direction := Vector3.FORWARD
-var shooter: Player
+var shooter: Target
 
 
 func _ready() -> void:
@@ -103,7 +114,7 @@ func _fly(delta: float) -> void:
 func _touched(body: Node3D) -> void:
 	if body == shooter:
 		return
-	if body is Player and (body as Player).take_hit() and shooter != null:
+	if body is Target and (body as Target).take_hit() and shooter != null:
 		shooter.score += 1
 	var point := position
 	Simulated.view(func(): _burst(point))

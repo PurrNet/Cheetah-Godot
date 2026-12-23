@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedIdentity2D.svg")
 ## A 2D node simulated in the match, without a physics body. Its typed fields are match state, the same on every machine.
 ## Connect match code at the top of `_ready` with `Simulated.on(tick, _move)`, `Simulated.on(damaged, _hurt)` or
 ## `Simulated.command(fn).with_sender()` / `.with_ownership()`.

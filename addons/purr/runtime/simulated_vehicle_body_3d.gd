@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedVehicleBody3D.svg")
 ## A VehicleBody3D simulated in the match, the same on every machine: a car on its VehicleWheel3D children. Godot's own
 ## physics never moves it. In simulated code, set `engine_force`, `steering` and `brake`, here or on one wheel.
 ## Its CollisionShape3D children are its shapes.

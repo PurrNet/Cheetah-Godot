@@ -4,6 +4,7 @@ using Godot;
 
 namespace PurrNet.Cheetah
 {
+    [Icon("res://addons/purr/icons/SimulatedRigidBody3D.svg")]
     public abstract partial class SimulatedRigidBody3D : RigidBody3D, ISimulatedNode
     {
         [Export] public bool Rewind;

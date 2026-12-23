@@ -4518,6 +4518,13 @@ func _own_call(e: Dictionary, name: String) -> Array:
 		return moved
 	if COLLIDES.has(name) and info.get("base", "") in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
 		return _collides_call(e, name, info.base == "SimulatedCharacterBody2D")
+	if name == "get_gravity" and info.get("base", "") in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
+		if not e.args.is_empty():
+			err(e, "PGD0093", "`get_gravity` takes no arguments. It is the project's gravity.")
+			return ["", ""]
+		needs.physics = true
+		lower.physics = true
+		return ["physics.gravity", "Vector2" if info.base == "SimulatedCharacterBody2D" else "Vector3"]
 	if info.get("base", "") in PurrLower.FLAT_BASES:
 		var flat := _own_call_2d(e, name)
 		if not flat.is_empty():

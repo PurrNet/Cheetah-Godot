@@ -18,6 +18,51 @@ simulated objects are the match's, placed as the scene places them, with the val
 - A `SimulatedComponent` child of a simulated node adds its fields to that node's entity, in the main scene and in a
   scene code instantiates.
 
+## A menu before the match
+
+The match starts with the main scene. If that is a plain menu whose button changes to the level itself, the level opens
+on this machine alone: nobody gets a player and nothing moves. The game warns that the match doesn't have that scene.
+Write the menu in one of these two ways.
+
+**A menu over the level.** The level is the main scene, and the menu is a `CanvasLayer` in it with a plain script. The
+match already runs under the menu, alone until this machine hosts or joins:
+
+```gdscript
+extends CanvasLayer
+
+
+func play() -> void:             # a match of this machine's own
+	hide()
+
+
+func host() -> void:
+	Session.open()               # others can join with Session.room's code
+	hide()
+
+
+func join(code: String) -> void:
+	Session.join(code)           # the host's match
+	hide()
+```
+
+**A lobby everyone leaves together.** The lobby is the main scene, and a simulated node in it has a command that changes
+to the level. The level then opens for every player at one tick, and its spawner gives each a body:
+
+```gdscript
+class_name Lobby
+extends SimulatedIdentity
+
+
+func _ready() -> void:
+	Simulated.command(play).with_sender()
+
+
+func play(_sender: int) -> void:
+	get_tree().change_scene_to_file("res://arena.tscn")
+```
+
+A plain button in the lobby sends it: `Simulated.send_command(lobby.play, [])`.
+
 ## Starting over
 
 A restart loads the level again, as the engine does: every object of the scene is made again where the scene has it,

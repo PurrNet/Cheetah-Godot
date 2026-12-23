@@ -181,7 +181,7 @@ func _ready() -> void:
 
 func _move(delta: float) -> void:
 	if not is_on_floor():
-		velocity.y += 980.0 * delta
+		velocity += get_gravity() * delta
 	if Input.is_action_just_pressed("ui_accept") and is_on_floor():
 		velocity.y = -400.0
 	velocity.x = Input.get_axis("ui_left", "ui_right") * 300.0
@@ -191,8 +191,9 @@ func _move(delta: float) -> void:
 It moves as a 3D character does ([A character](physics.md)): its one rectangle, circle or capsule is cast along
 `velocity * delta` and slid along what it met, up to **Max Slides** times; a floor, a wall or a ceiling by **Floor Max
 Angle** against **Up Direction**; put back down within **Floor Snap Length**; carried by what it stands on, and keeping
-that speed as it jumps off (`get_platform_velocity()`). `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()` and their
-`_only` forms, `get_floor_normal()`, `get_wall_normal()`, `get_slide_collision_count()`, `get_slide_collision(i)`,
+that speed as it jumps off (`get_platform_velocity()`). `get_gravity()` is the project's 2D gravity, whatever an area
+sets. `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()` and their `_only` forms, `get_floor_normal()`,
+`get_wall_normal()`, `get_slide_collision_count()`, `get_slide_collision(i)`,
 `get_last_slide_collision()` (a `KinematicCollision2D`), `get_real_velocity()`, `get_last_motion()` and
 `move_and_collide(motion)` work as in Godot, and so does **Floating** motion mode. It pushes the bodies it walks into.
 

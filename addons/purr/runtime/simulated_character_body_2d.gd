@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedCharacterBody2D.svg")
 ## A CharacterBody2D simulated in the match. In simulated code, use `velocity`, `move_and_slide()`, `is_on_floor()`,
 ## `is_on_wall()`, `is_on_ceiling()`, `get_floor_normal()` and `get_wall_normal()` as in Godot. A moving platform takes it along.
 ## It needs exactly one CollisionShape2D or CollisionPolygon2D child. See addons/purr/docs/getting-started.md.

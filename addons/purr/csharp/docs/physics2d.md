@@ -163,7 +163,7 @@ public partial class Walker2D : SimulatedCharacterBody2D
     void Step()
     {
         var vel = Velocity;
-        if (!IsOnFloor()) vel.Y += 980f * Match.DeltaTime;
+        if (!IsOnFloor()) vel += GetGravity() * Match.DeltaTime;
         vel.X = Speed;
         Velocity = vel;
         MoveAndSlide();
@@ -175,8 +175,9 @@ public partial class Walker2D : SimulatedCharacterBody2D
 It moves as a 3D character does ([A character](physics.md)): its one rectangle, circle or capsule is cast along
 `velocity * delta` and slid along what it met, up to **Max Slides** times; a floor, a wall or a ceiling by **Floor Max
 Angle** against **Up Direction**; put back down within **Floor Snap Length**; carried by what it stands on, and keeping
-that speed as it jumps off (`get_platform_velocity()`). `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()` and their
-`_only` forms, `get_floor_normal()`, `get_wall_normal()`, `get_slide_collision_count()`, `get_slide_collision(i)`,
+that speed as it jumps off (`get_platform_velocity()`). `get_gravity()` is the project's 2D gravity, whatever an area
+sets. `is_on_floor()`, `is_on_wall()`, `is_on_ceiling()` and their `_only` forms, `get_floor_normal()`,
+`get_wall_normal()`, `get_slide_collision_count()`, `get_slide_collision(i)`,
 `get_last_slide_collision()` (a `KinematicCollision2D`), `get_real_velocity()`, `get_last_motion()` and
 `move_and_collide(motion)` work as in Godot, and so does **Floating** motion mode. It pushes the bodies it walks into.
 

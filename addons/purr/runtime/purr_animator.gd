@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/PurrAnimator.svg")
 class_name PurrAnimator
 extends Node
 

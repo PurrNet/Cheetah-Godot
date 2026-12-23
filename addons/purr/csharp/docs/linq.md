@@ -41,7 +41,7 @@ This page says what is taken, where it behaves differently from .NET, and what i
 
 | | |
 |---|---|
-| Sources | `List<T>`, arrays, `HashSet<T>`, `Dictionary<K, V>` (its entries, `Keys`, `Values`), `Queue<T>` (first to last), `Stack<T>` (top to bottom), text (its chars), `Enumerable.Range(start, count)`, what `FindAll<T>()` finds and a `Query<Row>` |
+| Sources | `List<T>`, arrays, `HashSet<T>`, `Dictionary<K, V>` (`Keys`, `Values`, and its entries, which can be read but [not kept](#what-is-refused-and-what-to-write)), `Queue<T>` (first to last), `Stack<T>` (top to bottom), text (its chars), `Enumerable.Range(start, count)`, what `FindAll<T>()` finds and a `Query<Row>` |
 | Steps | `Where`, `Select`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Take`, `Skip`, `TakeWhile`, `SkipWhile`, `Distinct`, `Reverse`, `Concat`, `AsEnumerable`, `SelectMany`, `Zip`, `Chunk`, `Append`, `Prepend`, `DefaultIfEmpty`, `Union`, `Except`, `Intersect`, `Cast`, `OfType`, `GroupBy`, `Join` |
 | Ends | `Count`, `LongCount`, `Any`, `All`, `Contains`, `Sum`, `Average`, `Min`, `Max`, `MinBy`, `MaxBy`, `First`, `FirstOrDefault`, `Last`, `LastOrDefault`, `Single`, `SingleOrDefault`, `ElementAt`, `ElementAtOrDefault`, `Aggregate`, `SequenceEqual`, `ToList`, `ToArray`, `ToDictionary`, `ToHashSet` |
 | Queries | `from x in source`, `where`, `orderby` (with more keys, `descending`), `select`, `let`, `select ... into`, a second `from`, `join ... on ... equals`, `group ... by` (and `into`), `from T x in` of the type the source holds |
@@ -150,6 +150,7 @@ agree.
 
 | You write | Why | Write instead |
 |---|---|---|
+| `scores.OrderByDescending(e => e.Value).First()`, `MaxBy(e => e.Value)`, `Take(3)` or `ToList()` of a dictionary's entries | an entry (`KeyValuePair`) is no value the simulation keeps | go through the keys: `scores.Keys.OrderByDescending(id => scores[id])`, then `First()`, `Take(3)` or `ToList()` |
 | `units.OrderBy(u => u.hp).Reverse()` | the sorted order turned round | sort the other way, `OrderByDescending` |
 | `units.OrderBy(u => u.team).MinBy(u => u.hp)` | the first of the least in the sort's order | one sort read for its first, `MinBy`'s key first: `.OrderBy(u => u.hp).ThenBy(u => u.team).First()` |
 | `OrderBy(...)` before `Sum`, `Count`, `ToHashSet`, `ToDictionary` | they don't need the order | take the sort off |

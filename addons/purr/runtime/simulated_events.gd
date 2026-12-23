@@ -1,3 +1,4 @@
+@icon("res://addons/purr/icons/SimulatedEvents.svg")
 ## Signals of the whole match, not of one node. Extend it in a script and add that script as an autoload (Project
 ## Settings > Globals), for example `Events`:
 ##   signal round_over(winner: int)            # in events.gd, `extends SimulatedEvents`

@@ -344,7 +344,7 @@ func _step(delta: float) -> void:
 		if Input.is_action_just_pressed("ui_accept"):
 			velocity.y = jump_speed
 	else:
-		velocity.y -= 9.8 * delta
+		velocity += get_gravity() * delta
 	move_and_slide()
 ```
 
@@ -364,6 +364,8 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   read what its last move left.
 - What it stands on takes it along (a body code moves or turns, or one with a speed), and it keeps that speed as it
   jumps or walks off; `get_platform_velocity()` is it.
+- `get_gravity()` is the project's **Default Gravity**, whatever an area sets. A direction turned as the character is
+  is `transform.basis * direction` (`Transform.Basis * direction` in C#).
 - `get_slide_collision_count()`, `get_slide_collision(i)` and `get_last_slide_collision()` give what its move met, a
   `KinematicCollision3D` with `get_normal()`, `get_position()`, `get_collider()`, `get_travel()`, `get_remainder()` and
   `get_angle(up)`; `get_real_velocity()` and `get_last_motion()` too.
@@ -434,7 +436,7 @@ func _walk(delta: float) -> void:
 	velocity.x = input.x * speed
 	velocity.z = input.y * speed
 	if not is_on_floor():
-		velocity.y -= 9.8 * delta
+		velocity += get_gravity() * delta
 	move_and_slide()
 	for i in range(get_slide_collision_count()):
 		var hit := get_slide_collision(i)

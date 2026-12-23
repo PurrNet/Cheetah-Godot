@@ -209,9 +209,9 @@ public partial class Purse : SimulatedIdentity
 - Numbers (`int`, `float`, ...), `bool`, `string` and enums.
 - Godot's `Vector2`, `Vector3`, `Vector4`, `Vector2I`, `Vector3I`, `Quaternion`, `Basis`, `Color` and `Rect2`, with
   their usual methods, as `Mathf`'s functions.
-  In a simulated method you can read an axis such as `Basis.Z`. To rotate a local offset on a 3D body,
-  use `Quaternion * new Vector3(0f, -0.45f, 0f)`. Multiplying the node's whole `Basis` by that vector
-  gives PCS0510. The quaternion applies rotation only.
+  In a simulated method you can read an axis such as `Basis.Z`, and turn a direction as the node is with
+  `Transform.Basis * direction`. `Quaternion * direction` turns it without the node's scale. A whole `Basis`
+  or `Transform` can't be kept in a variable (PCS0510): keep `Quaternion` and `Position`.
 - `PlayerID` (see [Spawning](spawning.md)), and another simulated node.
 - `List<T>`, arrays, `Dictionary<K, V>` and `HashSet<T>` of those (see [Collections](collections.md)), and LINQ over
   them ([LINQ](linq.md)).

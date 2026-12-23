@@ -40,6 +40,7 @@ namespace PurrNet.Cheetah
     /// In simulated code, take it as a parameter (<c>[Simulate] void Drive(PurrAnimator anim)</c>)
     /// or use <c>GetComponent&lt;PurrAnimator&gt;()</c>.
     /// </summary>
+    [Icon("res://addons/purr/icons/PurrAnimator.svg")]
     public partial class PurrAnimator : Node
     {
         /// <summary>The <see cref="Godot.AnimationTree"/> to use. It needs an <see cref="Godot.AnimationNodeStateMachine"/>. Leave it empty to use a child or sibling <see cref="Godot.AnimationTree"/>.</summary>

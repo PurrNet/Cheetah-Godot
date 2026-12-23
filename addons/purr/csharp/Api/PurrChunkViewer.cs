@@ -4,6 +4,7 @@ using Godot;
 
 namespace PurrNet.Cheetah
 {
+    [Icon("res://addons/purr/icons/PurrChunkViewer.svg")]
     public partial class PurrChunkViewer : Node3D, IComponent
     {
         public PlayerID Player;

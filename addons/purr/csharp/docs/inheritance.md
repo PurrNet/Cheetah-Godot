@@ -86,6 +86,58 @@ public partial class Collector : SimulatedIdentity
 - **This machine's code is inherited too**: the base's views and local handlers run for the classes under it, an
   override in its place.
 
+## Interfaces
+
+What classes with no base in common all do is an interface. Here it's being hurt:
+
+```csharp
+public interface IDamageable
+{
+    void TakeHit(int amount);
+}
+```
+
+A crate has planks to lose:
+
+```csharp
+public partial class Crate : SimulatedRigidBody3D, IDamageable
+{
+    public int Planks = 3;
+
+    public void TakeHit(int amount)
+    {
+        Planks -= amount;
+        if (Planks <= 0) QueueFree();
+    }
+}
+```
+
+And a knight has armor:
+
+```csharp
+public partial class Knight : SimulatedCharacterBody3D, IDamageable
+{
+    public int Hp = 100, Armor = 2;
+
+    public void TakeHit(int amount) => Hp -= Mathf.Max(amount - Armor, 1);
+}
+```
+
+Spikes hurt whatever touches them and has the interface, with no word of crates or knights:
+
+```csharp
+public partial class Spikes : SimulatedArea3D
+{
+    [On<Events.Touched>]
+    void OnTouched(Events.Touched t)
+    {
+        if (t.Other is IDamageable hurt) hurt.TakeHit(10);
+    }
+}
+```
+
+A field, a list and a parameter can be of an interface: it's a reference to the object. One object answers to an interface once.
+
 ## Refused
 
 - **Hiding a member of the base** (`new`, or the same name without `override`), and an override marked as another
