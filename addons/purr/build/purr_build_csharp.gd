@@ -1271,7 +1271,6 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		if phys_mode == "2d":
 			var g2: Vector2 = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 				float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
-			out.append("    Box2D.UseLengthUnits(%s);" % _fmt_float(PurrLower.PIXELS_PER_METER))
 			out.append("    physics.gravity = float2(%s, %s);" % [_fmt_float(g2.x), _fmt_float(g2.y)])
 			out.append("    physics.contactSpeed = %s;" % _fmt_float(3.0 * PurrLower.PIXELS_PER_METER))
 			out.append("    physics.bounceSpeed = %s;" % _fmt_float(PurrLower.PIXELS_PER_METER))

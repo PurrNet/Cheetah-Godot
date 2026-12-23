@@ -24,10 +24,10 @@ namespace PurrNet.Cheetah
 #if GODOT
         static readonly Type CommandMark = typeof(CommandAttribute), LocalMark = typeof(LocalAttribute), DevMark = typeof(DevAttribute);
 #else
-        // The API assembly references the runner.
-        static readonly Type CommandMark = Type.GetType("PurrNet.Cheetah.CommandAttribute, PurrNet.Cheetah.Api");
-        static readonly Type LocalMark = Type.GetType("PurrNet.Cheetah.LocalAttribute, PurrNet.Cheetah.Api");
-        static readonly Type DevMark = Type.GetType("PurrNet.Cheetah.DevAttribute, PurrNet.Cheetah.Api");
+        // The API assembly references the runner. The constructor checks that each was found.
+        static readonly Type CommandMark = Type.GetType("PurrNet.Cheetah.CommandAttribute, PurrNet.Cheetah.Api")!;
+        static readonly Type LocalMark = Type.GetType("PurrNet.Cheetah.LocalAttribute, PurrNet.Cheetah.Api")!;
+        static readonly Type DevMark = Type.GetType("PurrNet.Cheetah.DevAttribute, PurrNet.Cheetah.Api")!;
 #endif
 
         internal LocalCommands()

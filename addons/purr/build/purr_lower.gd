@@ -3689,14 +3689,14 @@ func _scene(scene: Array, level := 0) -> void:
 	if not main:
 		_emit("\nscene GodotLevel%d { } // %s, which simulated code changes to" % [level, levels[level].path], "", 0)
 	if physics and flat and main:
-		# Box2D in Godot's units: a meter is PIXELS_PER_METER of them, told before every step (and here, before the
-		# first), and the world's speeds Box2D's own a meter (Godot's gravity is already in pixels)
+		# Box2D in Godot's units: a meter is PIXELS_PER_METER of them, told before every step (not in FillMain: a start
+		# that calls C is refused a Consensus room), and the world's speeds Box2D's own a meter (Godot's gravity is
+		# already in pixels)
 		_emit("\n// Box2D's world in Godot's 2D units: a meter is %s pixels, told before each step (a machine that joins from a\n// snapshot never had FillMain)\n[Before(Box2D.PhysicsStages.Step)]\nsystem Godot_Pixels()\n{\n    Box2D.UseLengthUnits(%s);\n}" % [_float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
 	_emit("\nevent(EarlySpawned) %s(%s)\n{" % ["FillMain" if main else "FillGodotLevel%d" % level, params], "", 0)
 	if levels_used:
 		_emit("    this.Add(GodotSource { node = %d }); // the runner shows the scene this stands for" % (-2 - level), "", 0)
 	if physics and flat and main:
-		_emit("    Box2D.UseLengthUnits(%s);" % _float(PIXELS_PER_METER), "", 0)
 		_emit("    physics.gravity = %s;" % _float2(gravity_2d), "", 0)
 		_emit("    physics.contactSpeed = %s;\n    physics.bounceSpeed = %s;\n    physics.hitSpeed = %s;" % [
 			_float(3.0 * PIXELS_PER_METER), _float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
