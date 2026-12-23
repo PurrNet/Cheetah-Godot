@@ -67,6 +67,8 @@ namespace PurrNet.Cheetah
     [AttributeUsage(AttributeTargets.Struct)] public sealed class SparseAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class PositionAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class AbsoluteAttribute : Attribute { }
+    [AttributeUsage(AttributeTargets.Field)] public sealed class DontExtrapolateAttribute : Attribute { }
+    [Obsolete("[DontPredict] is now [DontExtrapolate]", true), System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     [AttributeUsage(AttributeTargets.Field)] public sealed class DontPredictAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class SnapAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field)] public sealed class RotationAttribute : Attribute { }
@@ -654,12 +656,12 @@ namespace PurrNet.Cheetah
 
     public readonly struct Found<T> : IEnumerable<T>
     {
-        readonly List<T> items;
+        readonly T[] items; // Kept for every FindAll<T> until the match's nodes change: nothing writes to it
         readonly byte[] bytes;
-        internal Found(List<T> items) { this.items = items; bytes = null; }
+        internal Found(T[] items) { this.items = items; bytes = null; }
         internal Found(byte[] bytes) { items = null; this.bytes = bytes; }
         ReadOnlySpan<T> Rows => bytes == null ? default : PurrGodotBridge.Component<T>.Cast(bytes);
-        public int Count => items?.Count ?? Rows.Length;
+        public int Count => items?.Length ?? Rows.Length;
         public T this[int i] => items != null ? items[i] : Rows[i];
         public Found<T> Indexed() => this;
         public IEnumerable<T> Parallel() => this;
@@ -668,7 +670,7 @@ namespace PurrNet.Cheetah
         {
             if (visit == null) throw new ArgumentNullException(nameof(visit));
             if (items == null) visit(Rows);
-            else visit(items.ToArray());
+            else visit(items);
         }
         public int CopyTo(Span<T> destination)
         {
@@ -683,7 +685,7 @@ namespace PurrNet.Cheetah
         {
             if (select == null) throw new ArgumentNullException(nameof(select));
             var rows = Rows;
-            int n = items?.Count ?? rows.Length;
+            int n = items?.Length ?? rows.Length;
             CheckLength(destination.Length, n);
             if (items == null)
                 for (int i = 0; i < n; i++) destination[i] = select(rows[i]);

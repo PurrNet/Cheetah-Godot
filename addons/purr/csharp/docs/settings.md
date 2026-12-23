@@ -35,7 +35,7 @@ A field you leave out keeps its default.
 
 | Field | What it does | Default |
 |---|---|---|
-| `tickRate` | Ticks per second. `Match.deltaTime` (`Match.DeltaTime` in Godot) is one tick | Unity uses **Project Settings > Time > Fixed Timestep** (0.02 seconds gives 50 Hz). Godot uses 60 Hz |
+| `tickRate` | Godot only: ticks per second. `Match.DeltaTime` is one tick. Unity sets it in the Inspector (below) | `60` |
 | `maxPlayers` | Max players, from 1 to 65536 | `16` |
 | `prediction` | How clients keep up. `Prediction.Rollback` has little or no input delay: a client guesses others' inputs and runs ticks again when a guess was wrong. `Prediction.Delay` never guesses, and delays input until it reaches the host in time | `Prediction.Rollback` |
 | `predictionRange` | With `Prediction.Rollback`, how far from this player's objects a client predicts, in world units; objects farther away show their last confirmed state. Needs a place (a `Transform`, a node's position) | everything is predicted |

@@ -36,10 +36,16 @@ namespace PurrNet.Cheetah
 
         public void ApplyFields(Godot.Collections.Array changes) => presentation.ApplyFields(changes);
 
+        public void Hear(Godot.Collections.Array heard) => presentation.Hear(heard);
+
+        public void Found(int[] slots) => presentation.Found(slots);
+
+        public static void LoseFound() => PurrGodotBridge.LoseFound();
+
         public void DispatchAllViews() => presentation.DispatchAllViews();
     }
 
-    internal static class PurrGodotBridge
+    internal static partial class PurrGodotBridge
     {
         static Node Runner()
         {
@@ -266,7 +272,7 @@ namespace PurrNet.Cheetah
             }
             var state = new TaskState<T>();
             long work = runner.Call("work_start", worker, priority, given,
-                Callable.From<long, Variant>((became, value) => WorkDone(state, method, became, value))).AsInt64();
+                Callable.From<long, Variant>((became, value) => WorkDone(state, method, became, value)), -2).AsInt64();
             if (work == 0)
                 throw new InvalidOperationException($"The compiled worker {method} rejected its inputs. Check the argument types and rebuild the Cheetah game.");
             if (state.Waits)
@@ -397,9 +403,11 @@ namespace PurrNet.Cheetah
                 using var result = runner.Call("_component_bytes", typeof(T).FullName, typeof(T).Name, layout);
                 return new Found<T>(result.AsByteArray());
             }
-            var list = new List<T>();
             var tree = Engine.GetMainLoop() as SceneTree;
             var root = tree?.CurrentScene;
+            var known = root != null ? FoundIn<T>(root) : null;
+            if (known != null) return new Found<T>(known);
+            var list = new List<T>();
             if (root != null)
             {
                 Collect(root, list);
@@ -412,7 +420,7 @@ namespace PurrNet.Cheetah
                         Collect(n, list);
                 }
             }
-            return new Found<T>(list);
+            return new Found<T>(list.ToArray());
         }
 
         static void Collect<T>(Node node, List<T> list)
@@ -603,13 +611,14 @@ namespace PurrNet.Cheetah
             public bool HasPerEntityStatic;
             public readonly List<Func<Node, object>> Views = new List<Func<Node, object>>();
             public bool Waits; // One of Views is `async PurrTask`
-            public readonly Dictionary<string, List<(LocalCall Call, Type EventType, bool Verified, bool TakesEvent)>> LocalHandlers
-                = new Dictionary<string, List<(LocalCall, Type, bool, bool)>>(StringComparer.Ordinal);
-            public readonly Dictionary<string, List<(LocalCall Call, Type FieldType, int ParamCount, bool Verified)>> LocalChangedHandlers
-                = new Dictionary<string, List<(LocalCall, Type, int, bool)>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, List<(LocalMethod Method, Type EventType, bool Verified, bool TakesEvent)>> LocalHandlers
+                = new Dictionary<string, List<(LocalMethod, Type, bool, bool)>>(StringComparer.Ordinal);
+            public readonly Dictionary<string, List<(LocalMethod Method, Type FieldType, int ParamCount, bool Verified)>> LocalChangedHandlers
+                = new Dictionary<string, List<(LocalMethod, Type, int, bool)>>(StringComparer.Ordinal);
             public readonly Dictionary<string, FieldInfo> Fields = new Dictionary<string, FieldInfo>(StringComparer.Ordinal);
             public readonly Dictionary<string, PropertyInfo> Props = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
             public readonly Dictionary<string, Setter> Setters = new Dictionary<string, Setter>(StringComparer.Ordinal);
+            public readonly Dictionary<(string, int), ListSetter> ListSetters = new Dictionary<(string, int), ListSetter>();
         }
 
         static Func<Node, object> BindView(MethodInfo method)
@@ -630,16 +639,39 @@ namespace PurrNet.Cheetah
             return node => method.Invoke(node, null);
         }
 
-        // Calls a node's local handler with up to two values, those its parameters don't take left null
-        delegate void LocalCall(Node node, object first, object second);
-
-        // `given` is what each parameter is handed. One declared as something else is left to reflection to convert.
-        static LocalCall BindLocal(MethodInfo method, Type given)
+        // A node's local handler, handed up to two values that are made already, those its parameters don't take left null
+        sealed class LocalMethod
         {
-            var parameters = method.GetParameters();
-            if (RuntimeFeature.IsDynamicCodeSupported && !method.ContainsGenericParameters && parameters.Length <= 2
-                && Array.TrueForAll(parameters, p => p.ParameterType == given))
+            delegate void Bound(Node node, object first, object second);
+
+            public readonly MethodInfo Method;
+            readonly Type given;   // What each parameter is handed. One declared as something else is left to reflection to convert.
+            readonly int taken;    // How many it has
+            Bound bound;
+            int calls;
+
+            public LocalMethod(MethodInfo method, Type given)
             {
+                Method = method;
+                this.given = given;
+                taken = method.GetParameters().Length;
+            }
+
+            public void Call(Node node, object first, object second)
+            {
+                if (bound == null && RuntimeFeature.IsDynamicCodeSupported && ++calls == CompileAfter) bound = Compile();
+                if (bound != null)
+                {
+                    bound(node, first, second);
+                    return;
+                }
+                Method.Invoke(node, taken == 0 ? null : taken == 1 ? new[] { first } : new[] { first, second });
+            }
+
+            Bound Compile()
+            {
+                var parameters = Method.GetParameters();
+                if (Method.ContainsGenericParameters || parameters.Length > 2 || !Array.TrueForAll(parameters, p => p.ParameterType == given)) return null;
                 try
                 {
                     var node = Expression.Parameter(typeof(Node));
@@ -649,14 +681,11 @@ namespace PurrNet.Cheetah
                         args[i] = given.IsValueType && Nullable.GetUnderlyingType(given) == null
                             ? Expression.Condition(Expression.ReferenceEqual(values[i], Expression.Constant(null)), Expression.Default(given), Expression.Convert(values[i], given))
                             : Expression.Convert(values[i], given);
-                    var call = Expression.Call(Expression.Convert(node, method.DeclaringType), method, args);
-                    return Expression.Lambda<LocalCall>(Expression.Block(typeof(void), call), node, values[0], values[1]).Compile();
+                    var call = Expression.Call(Expression.Convert(node, Method.DeclaringType), Method, args);
+                    return Expression.Lambda<Bound>(Expression.Block(typeof(void), call), node, values[0], values[1]).Compile();
                 }
-                catch (NotSupportedException) { }
+                catch (NotSupportedException) { return null; }
             }
-            return parameters.Length == 0 ? (node, _, _) => method.Invoke(node, null)
-                : parameters.Length == 1 ? (node, first, _) => method.Invoke(node, new[] { first })
-                : (node, first, second) => method.Invoke(node, new[] { first, second });
         }
 
         // Bind only fields actually delivered by the match. Compiling all the engine's inherited
@@ -720,6 +749,7 @@ namespace PurrNet.Cheetah
             public ulong Birth;
             public ulong Lineage;
             public Dictionary<string, (Node Node, NodeDispatchInfo Info)> CompsByName;
+            public Node[] Comps;
             public ViewEntry LastView;
         }
 
@@ -736,8 +766,13 @@ namespace PurrNet.Cheetah
             public ViewEntry Previous;
         }
 
-        internal sealed class Presentation
+        internal sealed partial class Presentation
         {
+            // The running game's, which knows the node of each entity an event names
+            internal static Presentation Shown;
+
+            internal Presentation() => Shown = this;
+
             SlotEntry[] Slots = Array.Empty<SlotEntry>();
             readonly Dictionary<(ulong, ulong), Node> ByEntity = new Dictionary<(ulong, ulong), Node>();
             readonly Dictionary<(ulong, ulong), Node> LeavingByEntity = new Dictionary<(ulong, ulong), Node>();
@@ -830,6 +865,7 @@ namespace PurrNet.Cheetah
                     Birth = ub,
                     Lineage = ul,
                     CompsByName = compsByName,
+                    Comps = cnodes,
                 };
                 if (node != null && (ub != 0UL || ul != 0UL))
                     ByEntity[(ub, ul)] = node;
@@ -884,8 +920,9 @@ namespace PurrNet.Cheetah
                 }
             }
 
-            // Packed records are in the same order as named writes. Values that need the full
-            // Godot conversion (including node references) stay in the array after the records.
+            // Packed records are in the same order as named writes. A list of plain values follows its record: what
+            // its elements are, how many bytes, and the bytes. Values that need the full Godot conversion (including
+            // node references) stay in the array after the records.
             void ApplyPacked(ReadOnlySpan<int> words, Godot.Collections.Array changes)
             {
                 // A setter can make a first FindAll request and change the next packet's selection.
@@ -893,6 +930,8 @@ namespace PurrNet.Cheetah
                 for (int i = 0; i + 3 < words.Length; i += 4)
                 {
                     int slot = words[i], index = words[i + 1], kind = words[i + 2], bits = words[i + 3];
+                    var list = kind == 3 ? words.Slice(i + 4, bits) : default;
+                    i += list.Length;
                     if ((uint)slot >= (uint)Slots.Length || (uint)index >= (uint)bindings.Length) continue;
                     ref var entry = ref Slots[slot];
                     ref var field = ref bindings[index];
@@ -903,6 +942,11 @@ namespace PurrNet.Cheetah
                     if (info == null || !GodotObject.IsInstanceValid(node)) continue;
                     try
                     {
+                        if (kind == 3)
+                        {
+                            SetList(info, node, field.Field, list[0], MemoryMarshal.AsBytes(list.Slice(2)).Slice(0, list[1]), this);
+                            continue;
+                        }
                         using Variant value = kind switch
                         {
                             1 => (Variant)bits,
@@ -1014,6 +1058,7 @@ namespace PurrNet.Cheetah
         // One group per event, even when a node hears both predicted and confirmed deliveries.
         internal static void Listen(Node node, bool alive)
         {
+            LoseFound();
             foreach (var name in InfoFor(node.GetType()).LocalHandlers.Keys)
             {
                 if (!ListenerGroups.TryGetValue(name, out var group))
@@ -1061,8 +1106,8 @@ namespace PurrNet.Cheetah
                         {
                             string shortKey = ownerType.Name + "." + onChanged.Field;
                             if (!info.LocalChangedHandlers.TryGetValue(shortKey, out var clist))
-                                info.LocalChangedHandlers[shortKey] = clist = new List<(LocalCall, Type, int, bool)>();
-                            clist.Add((BindLocal(m, fieldType), fieldType, m.GetParameters().Length, verified));
+                                info.LocalChangedHandlers[shortKey] = clist = new List<(LocalMethod, Type, int, bool)>();
+                            clist.Add((new LocalMethod(m, fieldType), fieldType, m.GetParameters().Length, verified));
                         }
                     }
                     foreach (var attr in m.GetCustomAttributes(false))
@@ -1072,10 +1117,10 @@ namespace PurrNet.Cheetah
                         var et = at.GetGenericArguments()[0];
                         string key = et.Name;
                         if (!info.LocalHandlers.TryGetValue(key, out var list))
-                            info.LocalHandlers[key] = list = new List<(LocalCall, Type, bool, bool)>();
+                            info.LocalHandlers[key] = list = new List<(LocalMethod, Type, bool, bool)>();
                         var parameters = m.GetParameters();
                         bool takesEvent = parameters.Length > 0;
-                        list.Add((BindLocal(m, et), et, verified || takesEvent && parameters[0].IsDefined(typeof(VerifiedAttribute), false), takesEvent));
+                        list.Add((new LocalMethod(m, et), et, verified || takesEvent && parameters[0].IsDefined(typeof(VerifiedAttribute), false), takesEvent));
                     }
                 }
             }
@@ -1189,21 +1234,21 @@ namespace PurrNet.Cheetah
                 {
                     for (int i = 0; i < clist.Count; i++)
                     {
-                        var (call, fieldType, paramCount, wantVerified) = clist[i];
+                        var (method, fieldType, paramCount, wantVerified) = clist[i];
                         if (wantVerified && !verified) continue;
                         if (!wantVerified && !predicted) continue;
                         if (paramCount == 0)
-                            call(node, null, null);
+                            method.Call(node, null, null);
                         else if (paramCount == 1)
                         {
-                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType) : null;
-                            call(node, nv, null);
+                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType, Presentation.Shown) : null;
+                            method.Call(node, nv, null);
                         }
                         else if (paramCount == 2)
                         {
-                            object ov = fields != null && fields.TryGetValue("old", out var o) ? FromVariant(o, fieldType) : null;
-                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType) : null;
-                            call(node, ov, nv);
+                            object ov = fields != null && fields.TryGetValue("old", out var o) ? FromVariant(o, fieldType, Presentation.Shown) : null;
+                            object nv = fields != null && fields.TryGetValue("value", out var v) ? FromVariant(v, fieldType, Presentation.Shown) : null;
+                            method.Call(node, ov, nv);
                         }
                     }
                 }
@@ -1211,20 +1256,23 @@ namespace PurrNet.Cheetah
             }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
-            var heard = new HeardEvent(fields);
-            InvokeLocal(node, info, shortName, ref heard, predicted, verified);
-            InvokeSubscriptions(node, shortName, ref heard, predicted, verified);
+            var made = new MadeEvent(fields);
+            InvokeLocal(node, info, shortName, ref made, predicted, verified);
+            var subscribed = SubscribedTo(node, shortName, predicted, verified);
+            if (subscribed == null) return;
+            foreach (var (group, handler) in subscribed) InvokeHandler(handler, group, ref made);
         }
 
-        // An event as its handlers take it. Each takes a copy of the one made here, and one that holds a collection or a
-        // node is made again for each: what a handler does to a list is not what the next one hears.
-        struct HeardEvent
+        // An event the runner has as a Dictionary (a contact, one sent to no node), as its handlers take it. Each takes a
+        // copy of the one made here, and one that holds a collection or a node is made again for each: what a handler does
+        // to a list is not what the next one hears.
+        struct MadeEvent
         {
             readonly Godot.Collections.Dictionary fields;
             object made;
             Type type;
 
-            public HeardEvent(Godot.Collections.Dictionary fields)
+            public MadeEvent(Godot.Collections.Dictionary fields)
             {
                 this.fields = fields;
                 made = null;
@@ -1244,16 +1292,16 @@ namespace PurrNet.Cheetah
             }
         }
 
-        static void InvokeLocal(Node node, NodeDispatchInfo info, string shortName, ref HeardEvent heard, bool predicted, bool verified)
+        static void InvokeLocal(Node node, NodeDispatchInfo info, string shortName, ref MadeEvent made, bool predicted, bool verified)
         {
             if (info.LocalHandlers.TryGetValue(shortName, out var list))
             {
                 for (int i = 0; i < list.Count; i++)
                 {
-                    var (call, eventType, wantVerified, takesEvent) = list[i];
+                    var (method, eventType, wantVerified, takesEvent) = list[i];
                     if (wantVerified && !verified) continue;
                     if (!wantVerified && !predicted) continue;
-                    call(node, takesEvent ? heard.As(eventType) : null, null);
+                    method.Call(node, takesEvent ? made.As(eventType) : null, null);
                 }
             }
         }
@@ -1270,64 +1318,29 @@ namespace PurrNet.Cheetah
             }
             int dot = eventName.LastIndexOf('.');
             string shortName = dot >= 0 ? eventName.Substring(dot + 1) : eventName;
-            var heard = new HeardEvent(fields);
+            var made = new MadeEvent(fields);
             if (ListenerGroups.TryGetValue(shortName, out var group) && Engine.GetMainLoop() is SceneTree tree)
             {
                 foreach (var node in tree.GetNodesInGroup(group))
                     if (GodotObject.IsInstanceValid(node) && node is ISimulatedNode sim && sim.Alive)
-                        InvokeLocal(node, InfoFor(node.GetType()), shortName, ref heard, predicted, verified);
+                        InvokeLocal(node, InfoFor(node.GetType()), shortName, ref made, predicted, verified);
             }
-            InvokeGlobalSubscriptions(shortName, ref heard, predicted, verified);
+            InvokeGlobalSubscriptions(shortName, ref made, predicted, verified);
         }
 
-        static void InvokeSubscriptions(Node node, string shortName, ref HeardEvent heard, bool predicted, bool verified)
+        static void InvokeGlobalSubscriptions(string shortName, ref MadeEvent made, bool predicted, bool verified)
         {
-            if (!EntitySubs.TryGetValue(node, out var subs)) return;
-            List<(Type EventType, Delegate Handler)> matches = null;
-            foreach (var (eventType, wantVerified, handlers) in subs)
-            {
-                if (!string.Equals(eventType.Name, shortName, StringComparison.Ordinal)) continue;
-                if (wantVerified && !verified) continue;
-                if (!wantVerified && !predicted) continue;
-                if (matches == null) matches = new List<(Type, Delegate)>();
-                foreach (var d in handlers) matches.Add((eventType, d));
-            }
+            var matches = Hearing(MatchSubs, shortName, predicted, verified);
             if (matches == null) return;
-            for (int i = 0; i < matches.Count; i++)
-                InvokeHandler(matches[i].Handler, matches[i].EventType, ref heard);
+            foreach (var (group, handler) in matches) InvokeHandler(handler, group, ref made);
         }
 
-        static void InvokeGlobalSubscriptions(string shortName, ref HeardEvent heard, bool predicted, bool verified)
-        {
-            if (GlobalSubs.Count == 0) return;
-            List<(Type EventType, Delegate Handler)> matches = null;
-            foreach (var kv in GlobalSubs)
-            {
-                var eventType = kv.Key.Item1;
-                if (!string.Equals(eventType.Name, shortName, StringComparison.Ordinal)) continue;
-                bool wantVerified = kv.Key.Item2;
-                if (wantVerified && !verified) continue;
-                if (!wantVerified && !predicted) continue;
-                if (matches == null) matches = new List<(Type, Delegate)>();
-                foreach (var d in kv.Value) matches.Add((eventType, d));
-            }
-            if (matches == null) return;
-            for (int i = 0; i < matches.Count; i++)
-                InvokeHandler(matches[i].Handler, matches[i].EventType, ref heard);
-        }
-
-        // An event type's subscribed handlers are each an Action or an Action<T> of it. What calls the second with the event
-        // as it's kept is made where T is known, as they subscribe: a player compiled ahead can't make it later.
-        static readonly Dictionary<Type, Action<Delegate, object>> HandlerCalls = new Dictionary<Type, Action<Delegate, object>>();
-
-        static void CallHandler<T>(Delegate handler, object value) => ((Action<T>)handler)((T)value);
-
-        static void InvokeHandler(Delegate handler, Type eventType, ref HeardEvent heard)
+        static void InvokeHandler(Delegate handler, Subscribed group, ref MadeEvent made)
         {
             if (handler is Action action)
                 action();
             else
-                HandlerCalls[eventType](handler, heard.As(eventType));
+                group.Give(handler, made.As(group.EventType));
         }
 
         // Whether the node's class has the line and played it: the runner says a line nothing played (purr_runner.gd)
@@ -1401,7 +1414,7 @@ namespace PurrNet.Cheetah
         }
 
         static object HydrateEvent(Type eventType, Godot.Collections.Dictionary fields)
-            => HydrateStruct(eventType, fields);
+            => HydrateStruct(eventType, fields, Presentation.Shown);
 
         sealed class StructInfo
         {
@@ -1660,17 +1673,7 @@ namespace PurrNet.Cheetah
                 return default(LocalEntity);
             }
             if (target.IsEnum) return Enum.ToObject(target, v.AsInt32());
-            if (v.VariantType >= Variant.Type.PackedByteArray && v.VariantType < Variant.Type.Max)
-            {
-                // A field's or a worker's list of numbers, vectors or colors, whole
-                var packed = (Array)v.Obj;
-                if (target == packed.GetType()) return packed;
-                if (target == typeof(List<>).MakeGenericType(packed.GetType().GetElementType())) return Activator.CreateInstance(target, packed);
-                // Any other (`uint[]`, a HashSet<int>, Godot's own Array) takes them one at a time
-                var each = new Godot.Collections.Array();
-                foreach (object element in packed) each.Add(ToVariant(element));
-                return FromVariant(each, target, presentation);
-            }
+            if (v.VariantType >= Variant.Type.PackedByteArray && v.VariantType < Variant.Type.Max) return FromPacked((Array)v.Obj, target, presentation);
             if (target.IsArray && v.Obj is Godot.Collections.Array srcArr)
             {
                 var elemType = target.GetElementType();
@@ -1727,6 +1730,28 @@ namespace PurrNet.Cheetah
             return v.Obj;
         }
 
+        // A field's or a worker's list of numbers, vectors or colors, which comes whole: the array itself, or a List of it.
+        // One of bools comes as bytes, and one of an enum as ints or, for `enum Grip : byte`, bytes
+        static object FromPacked(Array packed, Type target, Presentation presentation)
+        {
+            var element = target.IsArray ? target.GetElementType() : target.IsGenericType ? target.GetGenericArguments()[0] : null;
+            if (element != null && ((packed is byte[] && element == typeof(bool)) || (packed is byte[] or int[] && element.IsEnum)))
+            {
+                var made = Array.CreateInstance(element, packed.Length);
+                if (element == typeof(bool) || Enum.GetUnderlyingType(element) == packed.GetType().GetElementType())
+                    Buffer.BlockCopy(packed, 0, made, 0, Buffer.ByteLength(packed));
+                else
+                    for (int i = 0; i < packed.Length; i++) made.SetValue(Enum.ToObject(element, packed.GetValue(i)), i);
+                packed = made;
+            }
+            if (target == packed.GetType()) return packed;
+            if (target == typeof(List<>).MakeGenericType(packed.GetType().GetElementType())) return Activator.CreateInstance(target, packed);
+            // Any other (`uint[]`, a HashSet<int>, Godot's own Array) takes them one at a time
+            var each = new Godot.Collections.Array();
+            foreach (object value in packed) each.Add(ToVariant(value));
+            return FromVariant(each, target, presentation);
+        }
+
         static Variant ToVariant(object v)
         {
             if (v == null) return default;
@@ -1767,57 +1792,6 @@ namespace PurrNet.Cheetah
             }
             if (v is GodotObject o) return o;
             return CompositeVariant(v);
-        }
-
-        static readonly Dictionary<(Type, bool), List<Delegate>> GlobalSubs = new Dictionary<(Type, bool), List<Delegate>>();
-        // By the node, so an event asks only after its own: each event type and whether confirmed ones are wanted, in the
-        // order they were first subscribed
-        static readonly Dictionary<Node, List<(Type EventType, bool Verified, List<Delegate> Handlers)>> EntitySubs
-            = new Dictionary<Node, List<(Type, bool, List<Delegate>)>>();
-
-        static List<Delegate> SubsOf(Node node, Type eventType, bool verified)
-        {
-            if (EntitySubs.TryGetValue(node, out var subs))
-                foreach (var sub in subs)
-                    if (sub.EventType == eventType && sub.Verified == verified) return sub.Handlers;
-            return null;
-        }
-
-        internal static void SubscribeGlobal<T>(Delegate handler, bool verified) where T : struct, IEvent
-        {
-            if (handler == null) return;
-            HandlerCalls[typeof(T)] = CallHandler<T>;
-            var key = (typeof(T), verified);
-            if (!GlobalSubs.TryGetValue(key, out var list)) GlobalSubs[key] = list = new List<Delegate>();
-            list.Add(handler);
-            Runner()?.Call("want_event", typeof(T).FullName ?? typeof(T).Name);
-        }
-
-        internal static void UnsubscribeGlobal<T>(Delegate handler, bool verified) where T : struct, IEvent
-        {
-            var key = (typeof(T), verified);
-            if (GlobalSubs.TryGetValue(key, out var list)) list.Remove(handler);
-        }
-
-        internal static void SubscribeEntity<T>(Node node, Delegate handler, bool verified) where T : struct, IEvent
-        {
-            if (node == null || handler == null) return;
-            HandlerCalls[typeof(T)] = CallHandler<T>;
-            var list = SubsOf(node, typeof(T), verified);
-            if (list == null)
-            {
-                if (!EntitySubs.TryGetValue(node, out var subs)) EntitySubs[node] = subs = new List<(Type, bool, List<Delegate>)>();
-                subs.Add((typeof(T), verified, list = new List<Delegate>()));
-            }
-            list.Add(handler);
-            Runner()?.Call("want_event", typeof(T).FullName ?? typeof(T).Name);
-        }
-
-        internal static void UnsubscribeEntity<T>(Node node, Delegate handler, bool verified) where T : struct, IEvent
-        {
-            if (node == null || SubsOf(node, typeof(T), verified) is not { } list) return;
-            list.Remove(handler);
-            if (list.Count == 0 && EntitySubs[node].TrueForAll(sub => sub.Handlers.Count == 0)) EntitySubs.Remove(node);
         }
     }
 }

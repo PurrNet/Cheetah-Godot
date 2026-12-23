@@ -241,7 +241,7 @@ public struct PlayerInput : IInput
 {
     [Absolute] public float Yaw;                        // where they face: a guess keeps it
     public Vector2 Move;
-    [DontPredict] public bool Jump;                     // a guess lets go of it at once
+    [DontExtrapolate] public bool Jump;                 // a guess lets go of it at once
 }
 
 public partial class PlayerControls : Node              // plain Godot, every frame
@@ -295,7 +295,7 @@ public partial class Walker : SimulatedIdentity
 - **A guest predicts other players' input** from their last samples so their objects move on without waiting.
   A guess keeps each field for 0.15 seconds and then lets it go back to its default, as if they let go. A field that
   says where or which (where they face, a weapon chosen) is marked absolute, and a guess keeps it however long it goes
-  on. One that a guess should let go of at once (a jump, so it isn't held down for others) is marked not to predict.
+  on. One that a guess should let go of at once (a jump, so it isn't held down for others) is marked not to extrapolate.
 
 - The first local sample uses the values still held when the match starts. A press released in
   the menu before the match starts does not carry over. A tap during connection can reach a

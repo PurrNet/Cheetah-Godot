@@ -101,8 +101,8 @@ static func absolute(_field: Variant) -> void:
 
 ## In the `_init` of the script that extends SimulatedInput: while another player's input is late and guessed, the
 ## guess has this field at its default from the first tick, so a jump isn't held down for others:
-## `Simulated.dont_predict(jump)`. The build reads it.
-static func dont_predict(_field: Variant) -> void:
+## `Simulated.dont_extrapolate(jump)`. The build reads it.
+static func dont_extrapolate(_field: Variant) -> void:
 	pass
 
 
@@ -401,18 +401,25 @@ const _VALUE_TYPES := {"bool": TYPE_BOOL, "int": TYPE_INT, "float": TYPE_FLOAT, 
 	"Vector4": TYPE_VECTOR4, "Quaternion": TYPE_QUATERNION, "Color": TYPE_COLOR}
 
 
-# What a worker returned, as the type its function says it returns: the game hands a list back as the packed array Godot
-# has of its elements, or an Array, and a map as a Dictionary, which a typed variable (`Array[int]`,
-# `Dictionary[int, float]`) doesn't take
+# What the game is to hand a list back as (PurrRunner.work_start), by the type the worker's function says it returns:
+# packed (-1), an Array (0), or an Array of a type
+static func _lists_as(returns: Dictionary) -> int:
+	var type: int = returns.get("type", TYPE_NIL)
+	if type != TYPE_NIL and type != TYPE_ARRAY:
+		return -1
+	return _VALUE_TYPES.get(returns.get("hint_string", ""), 0) if returns.get("hint", PROPERTY_HINT_NONE) == PROPERTY_HINT_ARRAY_TYPE else 0
+
+
+# What a worker returned, as the type its function says it returns: a list of text or structs comes as an Array of any,
+# and a map as a Dictionary of any, which a typed variable (`Array[String]`, `Dictionary[int, float]`) doesn't take
 static func _made(value: Variant, returns: Dictionary) -> Variant:
 	var type: int = returns.get("type", TYPE_NIL)
-	if type == TYPE_NIL:
-		return value
 	var hint: int = returns.get("hint", PROPERTY_HINT_NONE)
 	var of: String = returns.get("hint_string", "")
-	if type == TYPE_ARRAY and (value is Array or typeof(value) >= TYPE_PACKED_BYTE_ARRAY):
-		value = Array(value)
-		if hint == PROPERTY_HINT_ARRAY_TYPE and _VALUE_TYPES.has(of):
+	if type == TYPE_NIL:
+		return value
+	if type == TYPE_ARRAY and value is Array:
+		if hint == PROPERTY_HINT_ARRAY_TYPE and _VALUE_TYPES.has(of) and value.get_typed_builtin() != _VALUE_TYPES[of]:
 			return Array(value, _VALUE_TYPES[of], &"", null)
 		return value
 	if type == TYPE_DICTIONARY and value is Dictionary:
@@ -489,6 +496,11 @@ class _World:
 
 ## Every node of a simulated class in the match.
 static func find_all(type: Script) -> Array:
+	var runner := _runner()
+	if runner != null and type is GDScript and _is_simulated(type):
+		var known = runner._nodes_of(type)
+		if known != null:
+			return known
 	var out := []
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree and tree.current_scene:
@@ -507,6 +519,15 @@ static func _find(node: Node, type: Script, alive: StringName, out: Array) -> vo
 		out.append(node)
 	for child in node.get_children():
 		_find(child, type, alive, out)
+
+
+# Whether a class is one of the match's: it extends one of the addon's bases
+static func _is_simulated(script: Script) -> bool:
+	while script:
+		if script.resource_path.begins_with("res://addons/purr/runtime/simulated_"):
+			return true
+		script = script.get_base_script()
+	return false
 
 
 # Whether a script is `type` or extends it (a Boss is found among the Enemies, as simulated code finds it)

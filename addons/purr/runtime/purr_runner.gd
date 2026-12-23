@@ -170,6 +170,7 @@ func _open_match() -> void:
 			return
 		_reset_clock()
 		simulation = ClassDB.instantiate("PurrSimulation")
+		_shown_here = simulation._show_here(true)
 	var folder := game_folder()
 	if (OS.has_feature("editor") and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER)
 			and not Engine.has_meta(&"purr_build_failed")
@@ -355,6 +356,15 @@ var _gd_view_slots := {}
 var _non_cs_slot := {}
 var _cs_has_leaving := false
 var _csharp_batch := false
+var _csharp_hears := false   # ...and takes a frame's events whole (_PurrHear)
+# What Simulated.find_all found, kept until a node enters, leaves or moves in the tree, or the match gives or takes one:
+# every node that is alive, in the tree's order, and those of each class asked for
+var _found_all := []
+var _found_of := {}
+var _found_in: Node = null   # the scene they were found in, null where nothing is kept
+var _tree_watched := false   # the tree says its next change
+var _csharp_found := false   # C# keeps its own (Match.FindAll)
+var _binding := false        # the match gives and takes nodes now: what is found meanwhile isn't kept
 var _packed_fields := false
 ## Compiled view lambdas from godot.json (`Simulated.view` / `Simulated.view_verified`)
 var _views_meta := {}
@@ -398,6 +408,9 @@ var _slot_strayed := PackedByteArray()
 var _owner_of := {}      # slot: player id
 var _last_me := -1
 var _slot_under := PackedByteArray()   # a body's node is under another node of the match
+## The extension places the nodes and writes the GDScript fields itself, from the packet (_show_here,
+## notes/godot/frame.md). The web's adapter has no extension: it hands every row out, and _apply_step shows them.
+var _shown_here := false
 
 # Call the engine transform methods directly. Property access can cross the C# script
 # boundary even though the property belongs to Node3D or Node2D.
@@ -937,6 +950,81 @@ func find_all(component: String) -> _ComponentRows:
 	return rows
 
 
+# Every node of a simulated class in the match, in the tree's order (Simulated.find_all): what a walk of the whole tree
+# finds, reached from the nodes the match has. Null while it gives and takes them, where only a walk is right.
+func _nodes_of(type: GDScript) -> Variant:
+	var scene := get_tree().current_scene
+	if _binding or scene == null:
+		return null
+	if _found_in != scene:
+		_lose_found()
+		if not _shown_here or not simulation._found(_slot_node, _slot_comp_nodes, _leaving.values(), _found_tops(), _found_all):
+			_found_all.clear()
+			for top: Node in _found_tops():
+				_find_alive(top)
+		_found_in = scene
+		_watch_tree()
+	var found = _found_of.get(type)
+	if found == null:
+		if _shown_here:
+			found = simulation._of_class(_found_all, type)
+		else:
+			found = _found_all.filter(func(node: Node) -> bool: return Simulated._is_a(node.get_script(), type))
+		_found_of[type] = found
+	return found.duplicate()
+
+
+# The same for C#'s Match.FindAll, which has the nodes by slot and is told their order (PurrGodotBridge.Found.cs). False
+# where it has to walk the tree.
+func _find_csharp() -> bool:
+	if _binding or not _shown_here or not _csharp_batch or get_tree().current_scene == null:
+		return false
+	var slots: PackedInt32Array = simulation._found_slots(_slot_node, _slot_comp_nodes, _found_tops())
+	if slots.size() == 1:
+		return false
+	_csharp_globals.call(&"_PurrFound", slots)
+	_csharp_found = true
+	_watch_tree()
+	return true
+
+
+# The current scene, and what stands beside it: a node kept across scene changes (reparent(get_tree().root))
+func _found_tops() -> Array:
+	var scene := get_tree().current_scene
+	var tops := [scene]
+	for top in get_tree().root.get_children():
+		if top != scene and (top.get(&"alive") != null or top.has_method(&"_PurrSetEntity")):
+			tops.append(top)
+	return tops
+
+
+func _find_alive(node: Node) -> void:
+	if node.get(&"alive"):
+		_found_all.append(node)
+	for child in node.get_children():
+		_find_alive(child)
+
+
+func _watch_tree() -> void:
+	if not _tree_watched:
+		_tree_watched = true
+		get_tree().tree_changed.connect(_tree_changed, CONNECT_ONE_SHOT)
+
+
+func _tree_changed() -> void:
+	_tree_watched = false
+	_lose_found()
+
+
+func _lose_found() -> void:
+	_found_in = null
+	_found_all = []
+	_found_of.clear()
+	if _csharp_found:
+		_csharp_found = false
+		_csharp_globals.call(&"_PurrLoseFound")
+
+
 func _component_bytes(qualified: String, simple: String, layout: String) -> PackedByteArray:
 	if schema == null:
 		return PackedByteArray()
@@ -986,7 +1074,25 @@ func _sync_view_want() -> void:
 		watched.append(c)
 	simulation.configure_view(wanted, watched, want_all)
 	_packed_fields = false
+	_sync_own_fields()
 	_sync_field_format()
+
+
+# The fields of GDScript's the extension writes: all but a variable that holds an object, which the match's value isn't
+func _sync_own_fields() -> void:
+	if not _shown_here:
+		return
+	var names: Array = simulation._field_names()   # [class, field, ...]
+	var own := PackedByteArray()
+	own.resize(names.size() / 2)
+	var any := false
+	for i in own.size():
+		var script = _class_scripts.get(names[i * 2])
+		if script is GDScript and not _object_props_of(script).has(names[i * 2 + 1]):
+			own[i] = 1
+			any = true
+	if any:
+		simulation._own_fields(own)
 
 
 # Change formats only at binding boundaries. The native extension always names fields on
@@ -1069,6 +1175,55 @@ func _bind_slot_components(s: int, comp_entries: Array, birth: int, lineage: int
 	return need_sync
 
 
+# How the extension places the slot's node, told as it is bound and as it is moved in the tree: in the world, under the
+# node it is authored beneath, or as the match's child of another slot's node.
+func _bind_place(s: int) -> void:
+	if not _shown_here:
+		return
+	var node = _slot_node[s]
+	if node == null or not is_instance_valid(node):
+		simulation._bind_node(s, 0, 0, 0, 0, 0, Vector3.INF)
+		return
+	var space := 3 if _slot_is_3d[s] != 0 else 2 if _slot_is_2d[s] != 0 else 0
+	var part := _slot_part_node[s]
+	var at := _slot_source_at[s]
+	var up := _parents[at] if at >= 0 and at < _parents.size() else -1
+	var how := 0
+	var parent := 0
+	if _slot_strayed[s] == 0 and (part >= 0 or up >= 0):
+		how = 1
+		var above = _slot_part_parent[s] if part >= 0 else _nodes[up] if up < _nodes.size() else null
+		if above != null and is_instance_valid(above) and (above is Node3D if space == 3 else above is Node2D):
+			parent = above.get_instance_id()
+	elif _slot_sim_parent[s] >= 0:
+		how = 2
+		parent = _slot_sim_parent[s]
+	if _slot_under[s] != 0:
+		how |= 4
+	var scale := Vector3.INF
+	if _slot_scale3[s] != null:
+		var full: Basis = _slot_scale3[s]
+		scale = Vector3(full.x.x, full.y.y, full.z.z)
+	elif _slot_scale2[s] != null:
+		var flat: Vector2 = _slot_scale2[s]
+		scale = Vector3(flat.x, flat.y, 1.0)
+	# Parts precede scene children. Within each group, the bake puts parents first.
+	simulation._bind_node(s, node.get_instance_id(), space, how, parent, part - 0x40000000 if part >= 0 else at, scale)
+
+
+# Whose GDScript the extension writes the slot's fields in: its node's, and each SimulatedComponent child's by class
+func _bind_script(s: int, node: Node) -> void:
+	if not _shown_here:
+		return
+	var components := []
+	if _slot_components[s] != null:
+		for c: StringName in _slot_components[s]:
+			var child: Node = _slot_components[s][c]
+			components.append(String(c))
+			components.append(0 if child.has_method(&"_PurrSetField") else child.get_instance_id())
+	simulation._bind_script(s, 0 if node.has_method(&"_PurrSetField") else node.get_instance_id(), components)
+
+
 # C# gets the slot and its component nodes once, then the complete field batch each frame.
 # Keep the original per-node path for GDScript and for hosts without the C# helper.
 func _register_views(s: int, node: Node, birth: int, lineage: int) -> void:
@@ -1126,6 +1281,9 @@ func _apply_step(step: Array) -> void:
 	var me: int = int(step[6])
 	var has_scene := not (_nodes.is_empty() and _scenes.is_empty())
 	var any_moved := false
+	_binding = step[8] != null or step[9] != null
+	if _binding:
+		_lose_found()
 
 	var gone_slots = step[8]
 	if gone_slots != null:
@@ -1338,6 +1496,8 @@ func _apply_step(step: Array) -> void:
 						if cnode != null:
 							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
 			var need_sync := _bind_slot_components(s, comp_entries, birth, lineage, owner_player, me)
+			_bind_place(s)
+			_bind_script(s, node)
 			_register_views(s, node, birth, lineage)
 			if not _system_views.is_empty():
 				_bind_system_views(s, node, cls)
@@ -1355,11 +1515,168 @@ func _apply_step(step: Array) -> void:
 		_sync_field_format()
 	if previous_level != _level_key:
 		_discard_spare_copies()
+	_binding = false
 
 	var parent_changes = step[22] if step.size() > 22 else null
 	if parent_changes != null:
 		_apply_parents(parent_changes as PackedInt32Array)
 
+	if step.size() > 26 and step[25] != null:
+		_place_wheels(step[25], step[26])
+	if _shown_here:
+		simulation._place(any_moved)
+	else:
+		_place_rows(step, any_moved)
+
+	var own_changes = step[16]
+	if own_changes != null:
+		var oc: PackedInt32Array = own_changes
+		var i := 0
+		var n := oc.size()
+		while i < n:
+			var s := oc[i]
+			var pid := oc[i + 1]
+			i += 2
+			if pid > 0:
+				_owner_of[s] = pid
+			else:
+				_owner_of.erase(s)
+			if s >= 0 and s < _slot_node.size():
+				var is_mine: bool = pid > 0 and pid == me
+				if _slot_has_entity[s] != 0:
+					var raw = _slot_node[s]
+					if raw != null and is_instance_valid(raw):
+						if raw.has_method(&"_PurrSetEntity"):
+							var parts := _slot_key[s].split(":")
+							var b_id := int(parts[0]) if parts.size() == 2 else 0
+							var l_id := int(parts[1]) if parts.size() == 2 else 0
+							raw.call(&"_PurrSetEntity", b_id, l_id, true, pid, is_mine)
+						else:
+							raw.is_owner = is_mine
+							raw.owner_id = pid
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp):
+							if comp.has_method(&"_PurrSetEntity"):
+								_set_csharp_comp(comp, s, pid, is_mine)
+							if "owner_id" in comp:
+								comp.owner_id = pid
+							if "is_owner" in comp:
+								comp.is_owner = is_mine
+
+	if me != _last_me:
+		_last_me = me
+		for s: int in _owner_of:
+			if s < _slot_node.size():
+				var is_mine: bool = _owner_of[s] == me
+				if _slot_has_entity[s] != 0:
+					var raw = _slot_node[s]
+					if raw != null and is_instance_valid(raw):
+						if raw.has_method(&"_PurrSetEntity"):
+							var parts := _slot_key[s].split(":")
+							var b_id := int(parts[0]) if parts.size() == 2 else 0
+							var l_id := int(parts[1]) if parts.size() == 2 else 0
+							raw.call(&"_PurrSetEntity", b_id, l_id, true, int(_owner_of[s]), is_mine)
+						else:
+							raw.is_owner = is_mine
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp):
+							if comp.has_method(&"_PurrSetEntity"):
+								_set_csharp_comp(comp, s, int(_owner_of[s]), is_mine)
+							elif "is_owner" in comp:
+								comp.is_owner = is_mine
+
+	if step[17] != null:
+		_write_changes(step[17])
+	if _shown_here:
+		var rest: Array = simulation._write_fields()
+		if not rest.is_empty():
+			_write_changes(rest)
+
+	var singleton_changes = step[20] if step.size() > 20 else null
+	if singleton_changes != null:
+		var sc_arr: Array = singleton_changes
+		var si := 0
+		var sn := sc_arr.size()
+		var csharp_singletons := {}
+		while si < sn:
+			var tname: String = sc_arr[si]
+			var fname: StringName = sc_arr[si + 1]
+			var val = sc_arr[si + 2]
+			si += 3
+			if tname == "Godot.MatchTime" or tname == "UnityEngine.MatchTime":
+				clock.scaled = true
+				match fname:
+					&"timeScale": clock.time_scale = float(val)
+					&"deltaTime": clock.delta_time = float(val)
+					&"time": clock.time = float(val)
+					&"fixedTime": clock.fixed_time = float(val)
+			elif tname.ends_with("Statics"):
+				if tname == "GodotLevelsStatics" and fname == &"loadedAt":
+					clock.level_at = float(val)
+				var cls_name := tname.substr(0, tname.length() - 7)
+				var sc: Script = _class_scripts.get(cls_name)
+				if sc is GDScript:
+					_write_script_static(sc, fname, val)
+				var sdict: Dictionary = csharp_singletons.get(tname, {})
+				sdict[String(fname)] = _convert_val(val)
+				csharp_singletons[tname] = sdict
+		if not csharp_singletons.is_empty():
+			_sync_csharp_statics(csharp_singletons)
+
+	var events = step[18]
+	if events != null:
+		_raise_step(events as Array)
+	if _shown_here:
+		_raise_held()
+	# Keep exiting nodes bound through the frame's Destroyed and Hidden events.
+	if not _system_signals.is_empty():
+		for slot in _leaving:
+			for sig in _system_signals:
+				_system_signals[sig].erase(_leaving[slot])
+	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
+	if step.size() > 21 and step[21] != null:
+		_apply_animator_poses(step[21])
+
+	if _view_slots.is_empty():
+		return
+	if _gd_view_slots.is_empty():
+		_csharp_globals.call(&"_PurrDispatchAllViews")
+	else:
+		var first_view := true
+		for s: int in _view_slots:
+			var raw = _slot_node[s]
+			if raw != null and is_instance_valid(raw):
+				if raw.has_method(&"_PurrDispatchViews"):
+					raw.call(&"_PurrDispatchViews", first_view)
+					first_view = false
+				# A C# SimulatedComponent child's own [View] methods, its node's or a plain node's whose entity it is on
+				# (PurrGodotBridge.DispatchNodeViews: the static ones run once for the entity)
+				var comps = _slot_comp_nodes[s]
+				if comps != null:
+					for comp in comps:
+						if comp != null and is_instance_valid(comp) and comp.has_method(&"_PurrDispatchViews"):
+							comp.call(&"_PurrDispatchViews", first_view)
+							first_view = false
+
+
+# Each VehicleWheel3D on its body: hung, steered and rolled (GodotWheel, notes/godot/vehicles.md). Before anything is
+# placed in the world, as what is under a wheel is put where the match has it after
+func _place_wheels(slots: PackedInt32Array, vals: PackedFloat32Array) -> void:
+	var j := 0
+	for s in slots:
+		var raw = _slot_node[s] if s < _slot_node.size() else null
+		if raw != null and is_instance_valid(raw) and raw is VehicleWheel3D:
+			(raw as VehicleWheel3D).transform = Transform3D(Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
+				* (_slot_scale3[s] as Basis), Vector3(vals[j], vals[j + 1], vals[j + 2]))
+		j += 7
+
+
+# The rows of a step placed in GDScript, where there is no extension to (the web's adapter)
+func _place_rows(step: Array, any_moved: bool) -> void:
 	var b3_slots = step[10]
 	if b3_slots != null:
 		any_moved = true
@@ -1452,19 +1769,6 @@ func _apply_step(step: Array) -> void:
 						n2.set_global_transform(local2)
 			j += 10
 
-	# A VehicleWheel3D on its body, whose node is placed above: hung, steered and rolled (GodotWheel, notes/godot/vehicles.md)
-	var wheel_slots = step[25] if step.size() > 26 else null
-	if wheel_slots != null:
-		var slots: PackedInt32Array = wheel_slots
-		var vals: PackedFloat32Array = step[26]
-		var j := 0
-		for s in slots:
-			var raw = _slot_node[s] if s < _slot_node.size() else null
-			if raw != null and is_instance_valid(raw) and raw is VehicleWheel3D:
-				(raw as VehicleWheel3D).transform = Transform3D(Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
-					* (_slot_scale3[s] as Basis), Vector3(vals[j], vals[j + 1], vals[j + 2]))
-			j += 7
-
 	# Those under another, each after what it's under (the scene's order): moving that one moved its node
 	if any_moved:
 		if _part_order.size() != _part_local.size():
@@ -1478,155 +1782,29 @@ func _apply_step(step: Array) -> void:
 		for pose: _ChildPose in _nested_order:
 			pose.apply()
 
-	var own_changes = step[16]
-	if own_changes != null:
-		var oc: PackedInt32Array = own_changes
-		var i := 0
-		var n := oc.size()
-		while i < n:
-			var s := oc[i]
-			var pid := oc[i + 1]
-			i += 2
-			if pid > 0:
-				_owner_of[s] = pid
-			else:
-				_owner_of.erase(s)
-			if s >= 0 and s < _slot_node.size():
-				var is_mine: bool = pid > 0 and pid == me
-				if _slot_has_entity[s] != 0:
-					var raw = _slot_node[s]
-					if raw != null and is_instance_valid(raw):
-						if raw.has_method(&"_PurrSetEntity"):
-							var parts := _slot_key[s].split(":")
-							var b_id := int(parts[0]) if parts.size() == 2 else 0
-							var l_id := int(parts[1]) if parts.size() == 2 else 0
-							raw.call(&"_PurrSetEntity", b_id, l_id, true, pid, is_mine)
-						else:
-							raw.is_owner = is_mine
-							raw.owner_id = pid
-				var comps = _slot_comp_nodes[s]
-				if comps != null:
-					for comp in comps:
-						if comp != null and is_instance_valid(comp):
-							if comp.has_method(&"_PurrSetEntity"):
-								_set_csharp_comp(comp, s, pid, is_mine)
-							if "owner_id" in comp:
-								comp.owner_id = pid
-							if "is_owner" in comp:
-								comp.is_owner = is_mine
 
-	if me != _last_me:
-		_last_me = me
-		for s: int in _owner_of:
-			if s < _slot_node.size():
-				var is_mine: bool = _owner_of[s] == me
-				if _slot_has_entity[s] != 0:
-					var raw = _slot_node[s]
-					if raw != null and is_instance_valid(raw):
-						if raw.has_method(&"_PurrSetEntity"):
-							var parts := _slot_key[s].split(":")
-							var b_id := int(parts[0]) if parts.size() == 2 else 0
-							var l_id := int(parts[1]) if parts.size() == 2 else 0
-							raw.call(&"_PurrSetEntity", b_id, l_id, true, int(_owner_of[s]), is_mine)
-						else:
-							raw.is_owner = is_mine
-				var comps = _slot_comp_nodes[s]
-				if comps != null:
-					for comp in comps:
-						if comp != null and is_instance_valid(comp):
-							if comp.has_method(&"_PurrSetEntity"):
-								_set_csharp_comp(comp, s, int(_owner_of[s]), is_mine)
-							elif "is_owner" in comp:
-								comp.is_owner = is_mine
-
-	var field_changes = step[17]
-	if field_changes != null:
-		if _non_cs_slot.is_empty() and _csharp_batch and _csharp_globals != null and not _cs_slots.is_empty():
-			_csharp_globals.call(&"_PurrApplyFields", field_changes)
-		else:
-			var fc: Array = field_changes
-			var i := 0
-			var n := fc.size()
-			while i < n:
-				var s: int = fc[i]
-				var comp_name: StringName = fc[i + 1]
-				var fname: StringName = fc[i + 2]
-				var val = fc[i + 3]
-				i += 4
-				if s >= 0 and s < _slot_node.size():
-					var comp_map = _slot_components[s]
-					if comp_map != null and (comp_map as Dictionary).has(comp_name):
-						var cnode = (comp_map as Dictionary)[comp_name]
-						if cnode != null and is_instance_valid(cnode):
-							_write_field(cnode as Node, fname, val)
-					else:
-						var raw = _slot_node[s]
-						if raw != null and is_instance_valid(raw):
-							_write_field(raw as Node, fname, val)
-
-	var singleton_changes = step[20] if step.size() > 20 else null
-	if singleton_changes != null:
-		var sc_arr: Array = singleton_changes
-		var si := 0
-		var sn := sc_arr.size()
-		var csharp_singletons := {}
-		while si < sn:
-			var tname: String = sc_arr[si]
-			var fname: StringName = sc_arr[si + 1]
-			var val = sc_arr[si + 2]
-			si += 3
-			if tname == "Godot.MatchTime" or tname == "UnityEngine.MatchTime":
-				clock.scaled = true
-				match fname:
-					&"timeScale": clock.time_scale = float(val)
-					&"deltaTime": clock.delta_time = float(val)
-					&"time": clock.time = float(val)
-					&"fixedTime": clock.fixed_time = float(val)
-			elif tname.ends_with("Statics"):
-				if tname == "GodotLevelsStatics" and fname == &"loadedAt":
-					clock.level_at = float(val)
-				var cls_name := tname.substr(0, tname.length() - 7)
-				var sc: Script = _class_scripts.get(cls_name)
-				if sc is GDScript:
-					_write_script_static(sc, fname, val)
-				var sdict: Dictionary = csharp_singletons.get(tname, {})
-				sdict[String(fname)] = _convert_val(val)
-				csharp_singletons[tname] = sdict
-		if not csharp_singletons.is_empty():
-			_sync_csharp_statics(csharp_singletons)
-
-	var events = step[18]
-	if events != null:
-		_raise_step(events as Array)
-	# Keep exiting nodes bound through the frame's Destroyed and Hidden events.
-	if not _system_signals.is_empty():
-		for slot in _leaving:
-			for sig in _system_signals:
-				_system_signals[sig].erase(_leaving[slot])
-	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
-	if step.size() > 21 and step[21] != null:
-		_apply_animator_poses(step[21])
-
-	if _view_slots.is_empty():
+func _write_changes(changes: Array) -> void:
+	if _non_cs_slot.is_empty() and _csharp_batch and _csharp_globals != null and not _cs_slots.is_empty():
+		_csharp_globals.call(&"_PurrApplyFields", changes)
 		return
-	if _gd_view_slots.is_empty():
-		_csharp_globals.call(&"_PurrDispatchAllViews")
-	else:
-		var first_view := true
-		for s: int in _view_slots:
-			var raw = _slot_node[s]
-			if raw != null and is_instance_valid(raw):
-				if raw.has_method(&"_PurrDispatchViews"):
-					raw.call(&"_PurrDispatchViews", first_view)
-					first_view = false
-				# A C# SimulatedComponent child's own [View] methods, its node's or a plain node's whose entity it is on
-				# (PurrGodotBridge.DispatchNodeViews: the static ones run once for the entity)
-				var comps = _slot_comp_nodes[s]
-				if comps != null:
-					for comp in comps:
-						if comp != null and is_instance_valid(comp) and comp.has_method(&"_PurrDispatchViews"):
-							comp.call(&"_PurrDispatchViews", first_view)
-							first_view = false
+	var i := 0
+	var n := changes.size()
+	while i < n:
+		var s: int = changes[i]
+		var comp_name: StringName = changes[i + 1]
+		var fname: StringName = changes[i + 2]
+		var val = changes[i + 3]
+		i += 4
+		if s >= 0 and s < _slot_node.size():
+			var comp_map = _slot_components[s]
+			if comp_map != null and (comp_map as Dictionary).has(comp_name):
+				var cnode = (comp_map as Dictionary)[comp_name]
+				if cnode != null and is_instance_valid(cnode):
+					_write_field(cnode as Node, fname, val)
+			else:
+				var raw = _slot_node[s]
+				if raw != null and is_instance_valid(raw):
+					_write_field(raw as Node, fname, val)
 
 
 # A C# SimulatedComponent child's entity, owner and ownership, which are its node's
@@ -1704,6 +1882,9 @@ func _apply_parents(changes: PackedInt32Array) -> void:
 			else:
 				_slot_strayed[s] = 0
 				_reparent_node(node, home if home != null else _scene_root)
+	for j in range(0, n - 1, 2):
+		if changes[j] >= 0 and changes[j] < _slot_node.size():
+			_bind_place(changes[j])
 
 
 func _under_shown(node: Node) -> bool:
@@ -1814,6 +1995,9 @@ func _show_level(level: int, key: String) -> void:
 	_nested_local.clear()
 	_nested_order.clear()
 	_find_nodes(game_folder(), true)
+	for s in _slot_node.size():
+		if _slot_source_at[s] >= 0:
+			_bind_place(s)
 	_sync_view_want()
 
 
@@ -2013,6 +2197,19 @@ const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_l
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 
 
+# The events the extension holds (_show_here), in order: it emits the signals of a GDScript node's itself, and gives back
+# those before the next of these: C#'s whole, for its nodes to hear, and any other as view_step's
+func _raise_held() -> void:
+	while simulation != null:
+		var heard: Array = simulation._next_events(_system_signals, _csharp_hears)
+		if heard.is_empty():
+			return
+		if heard[0] is PackedInt32Array:
+			_csharp_globals.call(&"_PurrHear", heard)
+		else:
+			_raise_step(heard)
+
+
 func _raise_step(events: Array) -> void:
 	var i := 0
 	var n := events.size()
@@ -2086,7 +2283,7 @@ func _raise_step(events: Array) -> void:
 				var world_sig: String = ename.substr(SIGNALS.length())
 				for bus in get_tree().root.get_children():
 					if bus is SimulatedEvents and bus.has_signal(world_sig):
-						_emit_heard(bus, world_sig, _signal_args_dict(fields), predicted, verified)
+						_emit_heard(bus, world_sig, _signal_args(bus, world_sig, fields), predicted, verified)
 			_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
 		var heard = null
@@ -2124,6 +2321,10 @@ func _raise_step(events: Array) -> void:
 			if cns >= 0:
 				cowner = cowner.substr(cns + 1)
 			_dispatch_gd_changed(node, cfield, fields, predicted, verified, cowner)
+			if comps != null:
+				for comp in comps:   # a component's own field, which its own script asked to hear
+					if comp != null and is_instance_valid(comp):
+						_dispatch_gd_changed(comp, cfield, fields, predicted, verified, cowner)
 			continue
 		var sig := ""
 		var args := []
@@ -2131,7 +2332,12 @@ func _raise_step(events: Array) -> void:
 			sig = ENTITY_SIGNALS[ename]
 		elif ename.begins_with(SIGNALS):
 			sig = ename.substr(SIGNALS.length())
-			args = _signal_args_dict(fields)
+			var of: Object = node
+			if comps != null and not node.has_signal(sig):
+				for comp in comps:
+					if comp != null and is_instance_valid(comp) and comp.has_signal(sig):
+						of = comp
+			args = _signal_args(of, sig, fields)
 		elif body_signal != "":
 			sig = body_signal
 			if ename == "Box3D.JointBroke":
@@ -2196,6 +2402,9 @@ func _csharp() -> Object:
 			if script != null and script.can_instantiate():
 				_csharp_globals = script.new()
 				_csharp_batch = _csharp_globals != null and _csharp_globals.has_method(&"_PurrApplyFields")
+				_csharp_hears = _csharp_batch and _csharp_globals.has_method(&"_PurrHear")
+				if _shown_here and simulation != null:
+					simulation._events_untold()
 	return _csharp_globals
 
 
@@ -2248,11 +2457,71 @@ func _convert_val(v):
 	return v
 
 
-func _signal_args_dict(fields: Dictionary) -> Array:
+# An event's values as the parameters of `on`'s signal. A handler's `Array[int]` takes no plain Array, and an event's list
+# comes with no type, so it is given the one the signal declares.
+func _signal_args(on: Object, sig: String, fields: Dictionary) -> Array:
 	var args := []
+	var types = null
 	for v in fields.values():
-		args.append(_convert_val(v))
+		var value = _convert_val(v)
+		if value is Array or value is Dictionary:
+			if types == null:
+				types = _signal_types(on, sig)
+			var empty = types[args.size()] if args.size() < types.size() else null
+			if typeof(empty) == typeof(value):
+				var typed = empty.duplicate()
+				typed.assign(value)
+				value = typed
+		args.append(value)
 	return args
+
+
+var _typed_signals := {}   # a script: by signal, for each parameter an empty container of its type, or null
+
+
+func _signal_types(on: Object, sig: String) -> Array:
+	var script = on.get_script()
+	if not _typed_signals.has(script):
+		_typed_signals[script] = {}
+	var of: Dictionary = _typed_signals[script]
+	if not of.has(sig):
+		of[sig] = []
+		for s in on.get_signal_list():
+			if s.name == sig:
+				of[sig] = s.args.map(_empty_of)
+	return of[sig]
+
+
+# An empty Array[T] or Dictionary[K, V] of the type a parameter declares, null for any other
+func _empty_of(parameter: Dictionary) -> Variant:
+	var hint: String = parameter.hint_string
+	if parameter.type == TYPE_ARRAY and parameter.hint == PROPERTY_HINT_ARRAY_TYPE:
+		var t := _type_named(hint)
+		return Array([], t[0], t[1], t[2])
+	if parameter.type == TYPE_DICTIONARY and parameter.hint == PROPERTY_HINT_DICTIONARY_TYPE:
+		var k := _type_named(hint.get_slice(";", 0))
+		var v := _type_named(hint.get_slice(";", 1))
+		return Dictionary({}, k[0], k[1], k[2], v[0], v[1], v[2])
+	return null
+
+
+# A type by its name as Godot lists it: [type, class, script]
+func _type_named(called: String) -> Array:
+	for t in range(1, TYPE_MAX):
+		if t != TYPE_OBJECT and type_string(t) == called:
+			return [t, &"", null]
+	if ClassDB.class_exists(called):
+		return [TYPE_OBJECT, StringName(called), null]
+	var script: Script = _class_scripts.get(called)
+	if script == null:
+		for c in ProjectSettings.get_global_class_list():
+			if c["class"] == called:
+				script = load(c.path)
+		if script == null and ResourceLoader.exists(called, "Script"):   # one with no class_name, by its path
+			script = load(called)
+	if script != null:
+		return [TYPE_OBJECT, script.get_instance_base_type(), script]
+	return [TYPE_INT, &"", null]   # an enum, whose values are ints
 
 
 # An event's copies, as heard: the predicted one on `on`'s signal, the verified one on its verified copy, if asked for
@@ -2586,13 +2855,15 @@ class _WorkerQueue extends RefCounted:
 	## (an error says which and why). `done.call(state, value)` is called once, in the frame the work stops being pending, after
 	## that frame's ticks and before its views and handlers: 2 with what the worker returned, 3 for values the game's build
 	## refused, 4 for work the game dropped (it stopped, or another build of it was loaded). The work is ended by then.
-	func work_start(worker: String, priority: int, values: Array, done: Callable) -> int:
+	## `lists` is what a list it returned is given as: packed (-1; -2, C#'s, with a struct's lists of bools as bytes), an
+	## Array (0), or an Array of that type.
+	func work_start(worker: String, priority: int, values: Array, done: Callable, lists := -1) -> int:
 		var place := _worker_place(worker)
 		if place < 0:
 			return 0
 		var work: int = simulation.work(place, priority, values)
 		if work != 0:
-			_work_done[work] = done
+			_work_done[work] = [done, lists]
 			if independent and not Engine.get_main_loop().process_frame.is_connected(_pump):
 				Engine.get_main_loop().process_frame.connect(_pump)
 		else:
@@ -2619,15 +2890,16 @@ class _WorkerQueue extends RefCounted:
 			var work: int = simulation.work_next()
 			if work == 0:
 				return
-			var result: Array = simulation.work_result(work)
+			var waits = _work_done.get(work)
+			var result: Array = simulation.work_result(work, waits[1] if waits != null else -1)
 			simulation.work_end(work)
-			var done = _work_done.get(work)
-			if done == null:
+			if waits == null:
 				continue
 			_work_done.erase(work)
 			var state := int(result[0])
-			if (done as Callable).is_valid():   # what waited may be gone with its node
-				(done as Callable).call(state if state == 2 or state == 3 else 4, result[1] if state == 2 else null)
+			var done: Callable = waits[0]
+			if done.is_valid():   # what waited may be gone with its node
+				done.call(state if state == 2 or state == 3 else 4, result[1] if state == 2 else null)
 
 
 	# The game stopped: what still waits hears that its work was dropped
@@ -2636,7 +2908,7 @@ class _WorkerQueue extends RefCounted:
 		var waiting := _work_done
 		_work_done = {}
 		for work in waiting:
-			var done: Callable = waiting[work]
+			var done: Callable = waiting[work][0]
 			if done.is_valid():
 				done.call(4, null)
 
@@ -2649,9 +2921,9 @@ func has_worker(worker: String) -> bool:
 	return _jobs.has_worker(worker)
 
 
-func work_start(worker: String, priority: int, values: Array, done: Callable) -> int:
+func work_start(worker: String, priority: int, values: Array, done: Callable, lists := -1) -> int:
 	_jobs.simulation = simulation
-	return _jobs.work_start(worker, priority, values, done)
+	return _jobs.work_start(worker, priority, values, done, lists)
 
 
 func work_end(work: int) -> void:

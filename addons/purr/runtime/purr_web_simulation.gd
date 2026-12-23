@@ -361,8 +361,9 @@ var _slot_pres := {}      # slot -> [source_node, scene_id, part_node, part_root
 var _seen_levels := {}    # "birth:lineage" -> source_node (<= -2)
 var _prev_owners := {}    # slot -> int player
 var _slot_parent := {}    # slot -> int parent_slot (-1 when none)
-var _prev_fields := {}    # slot -> { "comp:field": Variant }
-var _prev_singletons := {} # "type:field" -> Variant
+var _prev_wheels := {}    # slot -> the bytes of its wheel's place and turn
+var _prev_fields := {}    # slot -> what _push_changes keeps of its watched components
+var _prev_singletons := {} # ...and of the watched singletons
 
 
 func _init() -> void:
@@ -651,32 +652,81 @@ func _push_view_want() -> void:
 	if not bool(JavaScriptBridge.eval("window.__purrGodot.ready()", true)):
 		return
 	_want_dirty = false
-	if _want_all:
-		view_want(PackedInt64Array())
-		return
+	view_want(PackedInt64Array() if _want_all else _wanted_bits())
+
+
+# A bit for each type the packet is to have, by its place
+func _wanted_bits() -> PackedInt64Array:
 	var type_count := _schema.types.size()
-	if type_count <= 0:
-		return
-	var words := (type_count + 63) >> 6
 	var bits := PackedInt64Array()
-	bits.resize(words * 2)
-	for i in bits.size():
-		bits[i] = 0
-	var names := PackedStringArray()
-	names.append_array(_wanted_names)
-	names.append_array(_watched_names)
-	for tname in names:
-		var idx := _schema.type_named(tname)
-		if idx >= 0:
-			var word := idx >> 6
-			var bit := idx & 63
-			bits[word] = bits[word] | (1 << bit)
-	view_want(bits)
+	bits.resize((type_count + 63) >> 6)
+	bits.fill(0)
+	var names := {}
+	for tname in _wanted_names + _watched_names:
+		names[tname] = true
+	for i in type_count:
+		var t: Dictionary = _schema.types[i]
+		var tname: String = t.get("name", "")
+		# What the runner reads in every game: the classes' statics, the match's clock, and each signal and view sent
+		if names.has(tname) or (t.kind == "singleton" and _is_watched_singleton(tname)) \
+				or (t.kind == "event" and (tname.begins_with("Godot.Signals.") or tname.begins_with("Godot.Views."))):
+			bits[i >> 6] |= 1 << (i & 63)
+			var local := int(t.get("local", -1))
+			if local >= 0:
+				bits[local >> 6] |= 1 << (local & 63)
+	return bits
+
+
+static func _is_watched_singleton(tname: String) -> bool:
+	return tname.ends_with("Statics") or tname == "Godot.MatchTime" or tname == "UnityEngine.MatchTime"
+
+
+# What view_step reads of every entity shown, watched or not
+const _PLACED := {"GodotSource": true, "GodotScene": true, "GodotPart": true, "Owner": true, "Box3D.Body": true,
+	"Box2D.Body": true, "Transform": true, "GodotWheel": true, "Animator.Animated": true}
+
+
+# The fields of the watched value at `at` that aren't what they were, each [lead..., name, value] in `out`. `was` has what
+# tells them (PurrSchema._told_by) by the type's place, and the field's, and is made what it is now.
+func _push_changes(raw: PackedByteArray, at: int, place: int, pkt: PurrPacket, was: Dictionary, lead: Array, out: Array) -> void:
+	var t := _schema.type_at(place)
+	var row := raw.slice(at, at + int(t.size))
+	var told_by := _schema._told_by(t)
+	var had = was.get(place)
+	var stands: bool = had == row
+	if stands and t.whole:
+		return
+	was[place] = row
+	var number := place
+	for told: Array in told_by:
+		number += 1 << 20
+		var f: Dictionary = told[0]
+		var value = null
+		var offset := int(f.offset)
+		match told[2]:
+			PurrSchema.BY_VALUE:
+				var end := offset + int(f.size)
+				if stands or (had != null and had.slice(offset, end) == row.slice(offset, end)):
+					continue
+			PurrSchema.BY_ENTRY:
+				var entry := pkt._entry(row.decode_u32(offset))
+				if was.get(number) == entry:
+					continue
+				was[number] = entry
+			PurrSchema.BY_PARTS:
+				value = _schema._field(row, offset, f, pkt, PurrSchema.WHOLE | PurrSchema.OWN)
+				var parts := var_to_bytes(value)
+				if was.get(number) == parts:
+					continue
+				was[number] = parts
+		out.append_array(lead)
+		out.append(told[1])
+		out.append(value if value != null else _schema._field(row, offset, f, pkt, PurrSchema.WHOLE | PurrSchema.OWN))
 
 
 func view_step() -> Array:
 	var out: Array = []
-	out.resize(25)
+	out.resize(27)
 	if not _running:
 		out[0] = false
 		return out
@@ -698,7 +748,7 @@ func view_step() -> Array:
 		out[6] = me
 		out[7] = want_quit
 		return out
-	var pkt := PurrPacket.read(raw, _schema)
+	var pkt := PurrPacket.read(raw, _schema, _PLACED)
 	if pkt.error != "":
 		_error = pkt.error
 		out[0] = false
@@ -754,6 +804,7 @@ func view_step() -> Array:
 				_slot_pres[slot] = sig
 				_slot_parent.erase(slot)
 				_prev_fields.erase(slot)
+				_prev_wheels.erase(slot)
 				spawned_items.append([ent, key, pres])
 			shown_rows.append([idx, slot, ent])
 
@@ -805,6 +856,8 @@ func view_step() -> Array:
 	var b2_v := PackedFloat32Array()
 	var tr_s := PackedInt32Array()
 	var tr_v := PackedFloat32Array()
+	var wh_s := PackedInt32Array()
+	var wh_v := PackedFloat32Array()
 	var own_changes := PackedInt32Array()
 	var parent_changes := PackedInt32Array()
 	var field_changes: Array = []
@@ -820,10 +873,6 @@ func view_step() -> Array:
 			parent_changes.append(slot)
 			parent_changes.append(p_slot)
 
-	var watched_map := {}
-	for w in _watched_names:
-		watched_map[w] = true
-
 	for row_info in shown_rows:
 		var slot: int = row_info[1]
 		var ent: Dictionary = row_info[2]
@@ -833,12 +882,12 @@ func view_step() -> Array:
 			var pose: PackedByteArray = animated.get("pose", PackedByteArray())
 			var names: PackedByteArray = animated.get("boneNames", PackedByteArray())
 			if pose.size() >= 4 and names.size() >= 4:
-				var tracks := pkt._entry(raw, pose.decode_u32(0))
-				var handles := pkt._entry(raw, names.decode_u32(0))
+				var tracks := pkt._entry(pose.decode_u32(0))
+				var handles := pkt._entry(names.decode_u32(0))
 				if not tracks.is_empty() and tracks.size() % 40 == 0 and handles.size() * 5 == tracks.size():
 					var bones := []
 					for offset in range(0, handles.size(), 8):
-						bones.append(pkt._entry(raw, handles.decode_u32(offset)).get_string_from_utf8())
+						bones.append(pkt._entry(handles.decode_u32(offset)).get_string_from_utf8())
 					poses.append(slot)
 					poses.append(bones)
 					poses.append(tracks.to_float32_array())
@@ -871,36 +920,37 @@ func view_step() -> Array:
 			own_changes.append(slot)
 			own_changes.append(cur_own)
 
-		var slot_prev: Dictionary = _prev_fields.get(slot, {})
-		for cname in comps:
-			if not watched_map.has(cname):
-				continue
-			var cvals: Dictionary = comps[cname]
-			for fname in cvals:
-				var fkey := "%s:%s" % [cname, fname]
-				var val = cvals[fname]
-				if not slot_prev.has(fkey) or slot_prev[fkey] != val:
-					slot_prev[fkey] = val
-					field_changes.append(slot)
-					field_changes.append(StringName(cname))
-					field_changes.append(StringName(fname))
-					field_changes.append(val)
-		if not slot_prev.is_empty():
-			_prev_fields[slot] = slot_prev
+		# Each VehicleWheel3D on its body, as GodotWheel's view left it
+		var wheel: Dictionary = comps.get("GodotWheel", {})
+		if wheel.has("position") and wheel.has("rotation"):
+			var wp: Vector3 = wheel.position
+			var wr: Quaternion = wheel.rotation
+			var stands := PackedFloat32Array([wp.x, wp.y, wp.z, wr.x, wr.y, wr.z, wr.w])
+			if _prev_wheels.get(slot) != stands:
+				_prev_wheels[slot] = stands
+				wh_s.append(slot)
+				wh_v.append_array(stands)
 
 	var singleton_changes: Array = []
-	for sname in pkt.singletons:
-		var sname_str := str(sname)
-		if sname_str == "Godot.MatchTime" or sname_str == "UnityEngine.MatchTime" or sname_str.ends_with("Statics"):
-			var svals: Dictionary = pkt.singletons[sname]
-			for fname in svals:
-				var skey := "%s:%s" % [sname_str, fname]
-				var val = svals[fname]
-				if not _prev_singletons.has(skey) or _prev_singletons[skey] != val:
-					_prev_singletons[skey] = val
-					singleton_changes.append(sname_str)
-					singleton_changes.append(StringName(fname))
-					singleton_changes.append(val)
+	var watched_map := {}
+	for w in _watched_names:
+		watched_map[w] = true
+	for section: Array in pkt._sections:
+		var place: int = section[1]
+		var kind: int = section[0]
+		var cname := PurrPacket._owner_name(_schema, _schema.type_at(place), kind)
+		if kind == PurrPacket.SINGLETON or kind == PurrPacket.SINGLETON_LOCAL:
+			if _is_watched_singleton(cname):
+				_push_changes(raw, section[4], place, pkt, _prev_singletons, [cname], singleton_changes)
+		elif watched_map.has(cname):
+			var watched := StringName(cname)
+			for r: int in section[2]:
+				var row := raw.decode_u32(section[3] + r * 4)
+				var slot := row_slots[row] if row < row_slots.size() else -1
+				if slot >= 0:
+					if not _prev_fields.has(slot):
+						_prev_fields[slot] = {}
+					_push_changes(raw, section[4] + r * section[5], place, pkt, _prev_fields[slot], [slot, watched], field_changes)
 
 	var events_out: Array = []
 	for ev in pkt.events:
@@ -930,6 +980,7 @@ func view_step() -> Array:
 			_prev_owners.erase(gs)
 			_slot_parent.erase(gs)
 			_prev_fields.erase(gs)
+			_prev_wheels.erase(gs)
 			_free_slots.append(gs)
 	for ck in current_shown:
 		_live_keys[ck] = true
@@ -960,6 +1011,9 @@ func view_step() -> Array:
 		out[21] = poses
 	if not parent_changes.is_empty():
 		out[22] = parent_changes
+	if not wh_s.is_empty():
+		out[25] = wh_s
+		out[26] = wh_v
 	return out
 
 
@@ -1001,7 +1055,7 @@ func send_command(cmd_name: String, birth: int, lineage: int, values: Array) -> 
 		_error = "Purr: unknown command `%s`." % cmd_name
 		return false
 	var t := _schema.type_at(type_id)
-	var encoded := _schema.encode(t, values, func(v): return v if typeof(v) == TYPE_DICTIONARY else {})
+	var encoded := _schema.encode(t, values)
 	if encoded.error != "":
 		_error = "Purr: command `%s`: %s" % [cmd_name, encoded.error]
 		return false
@@ -1085,7 +1139,7 @@ func work(place: int, priority: int, values: Array) -> int:
 	var b64 := ""
 	var inputs := int(w.get("inputs", -1))
 	if inputs >= 0:
-		var encoded := _schema.encode(_schema.type_at(inputs), values, func(v): return v if typeof(v) == TYPE_DICTIONARY else {})
+		var encoded := _schema.encode(_schema.type_at(inputs), values)
 		if encoded.error != "":
 			_error = ("Purr: worker `%s` %s." % [w.get("name", ""), encoded.error])
 			return 0
@@ -1107,8 +1161,8 @@ func work_next() -> int:
 
 
 ## What became of `work` (1 pending, 2 a result, 3 refused, 4 dropped, 0 unknown) and, with a result, what the worker
-## returned: [state, value]
-func work_result(work_number: int) -> Array:
+## returned: [state, value]. `lists` is what a list it returned is given as (PurrPacket.read_result).
+func work_result(work_number: int, lists := -1) -> Array:
 	if not _running or not _bridge_ready:
 		return [0, null]
 	var said := str(JavaScriptBridge.eval("window.__purrGodot.workResult(%s, %d, %d)" % [_standalone, work_number & 0xFFFFFFFF, (work_number >> 32) & 0xFFFFFFFF], true))
@@ -1117,7 +1171,7 @@ func work_result(work_number: int) -> Array:
 		return [state, null]
 	if _schema == null:
 		schema()
-	var read := PurrPacket.read_result(Marshalls.base64_to_raw(said.get_slice(":", 1)), _schema)
+	var read := PurrPacket.read_result(Marshalls.base64_to_raw(said.get_slice(":", 1)), _schema, lists)
 	return [2, read[1]] if read[0] else [3, null]   # not a packet of this build's: said by what waits for it
 
 
@@ -1397,5 +1451,6 @@ func _reset_diff() -> void:
 	_seen_levels.clear()
 	_prev_owners.clear()
 	_slot_parent.clear()
+	_prev_wheels.clear()
 	_prev_fields.clear()
 	_prev_singletons.clear()

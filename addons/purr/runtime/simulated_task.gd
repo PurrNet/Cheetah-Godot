@@ -121,7 +121,7 @@ func _start() -> void:
 		_know(null)
 		return
 	_returns = plan[1]
-	_work = runner.work_start(worker_name, _priority, _given, _hear)
+	_work = runner.work_start(worker_name, _priority, _given, _hear, _sim()._lists_as(_returns))
 	if _work == 0:
 		_know(null)
 

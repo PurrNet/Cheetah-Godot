@@ -238,9 +238,10 @@ func _sources(compiling_csharp := false) -> Dictionary:
 	var csharp := compiling_csharp or not PurrBuildCSharp.find_scripts().is_empty()
 	if not compiling_csharp:
 		var scripts := []
-		_find_scripts("res://", scripts)
+		var all := []
+		_find_scripts("res://", scripts, null, all)
 		if not csharp:
-			scripts.append_array(_events_scripts())
+			scripts.append_array(_events_scripts(all))
 		for script in scripts:
 			inputs[script.path] = script.text.sha256_text()
 	if csharp:
@@ -409,7 +410,8 @@ func lower_project() -> PurrLower:
 	var errors_before := _errors()
 	var scripts := []
 	var lower := PurrLower.new()
-	_find_scripts("res://", scripts, lower.plain_scripts)
+	var all := []
+	_find_scripts("res://", scripts, lower.plain_scripts, all)
 	var scene := _main_scene(scripts)
 	lower.shared_types = shared.types
 	lower.shared_helpers = shared.helpers
@@ -433,7 +435,7 @@ func lower_project() -> PurrLower:
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
 	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, 4)), 1)
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
-	lower.events_scripts = _events_scripts()
+	lower.events_scripts = _events_scripts(all)
 	if not _debug_inputs.is_empty():
 		for script in scripts + lower.events_scripts:
 			_debug_inputs[script.path] = script.text.sha256_text()
@@ -546,15 +548,18 @@ const CLASS_NAME := "(?m)^class_name\\s+(\\w+)"
 # The project's simulated scripts: every .gd outside addons/ and .godot/ that extends a Simulated base, or a script
 # that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down. `plain` takes possible worker calls
 # and physics reads in the remaining scripts (PurrLower.plain_scripts).
-func _find_scripts(dir: String, out: Array, plain = null) -> void:
-	var all := []
+# `all` is given every script, as read.
+func _find_scripts(dir: String, out: Array, plain = null, all := []) -> void:
 	_gd_files(dir, all)
+	var base := RegEx.create_from_string(SIMULATED_SCRIPT)
+	var called := RegEx.create_from_string(CLASS_NAME)
+	var extended := RegEx.create_from_string(EXTENDS)
 	var simulated := {}   # path: true
 	var names := {}       # class name: path
 	for s in all:
-		if RegEx.create_from_string(SIMULATED_SCRIPT).search(s.text):
+		if base.search(s.text):
 			simulated[s.path] = true
-		var m := RegEx.create_from_string(CLASS_NAME).search(s.text)
+		var m := called.search(s.text)
 		names[m.get_string(1) if m else ""] = s.path
 	var found := true
 	while found:
@@ -562,7 +567,7 @@ func _find_scripts(dir: String, out: Array, plain = null) -> void:
 		for s in all:
 			if simulated.has(s.path):
 				continue
-			var m := RegEx.create_from_string(EXTENDS).search(s.text)
+			var m := extended.search(s.text)
 			if m == null:
 				continue
 			var parent := m.get_string(1)
@@ -578,18 +583,17 @@ func _find_scripts(dir: String, out: Array, plain = null) -> void:
 
 
 # The project's events autoloads: each script that extends SimulatedEvents, with the name Project Settings' Autoload
-# gives it ("" where it isn't one, which the lowering says)
-func _events_scripts() -> Array:
+# gives it ("" where it isn't one, which the lowering says). `all` is every script, as _find_scripts read them.
+func _events_scripts(all: Array) -> Array:
 	var autoloads := {}   # path: name
 	for p in ProjectSettings.get_property_list():
 		var name: String = p.name
 		if name.begins_with("autoload/"):
 			autoloads[str(ProjectSettings.get_setting(name)).trim_prefix("*")] = name.substr(9)
-	var all := []
-	_gd_files("res://", all)
+	var extended := RegEx.create_from_string(EXTENDS)
 	var out := []
 	for s in all:
-		var m := RegEx.create_from_string(EXTENDS).search(s.text)
+		var m := extended.search(s.text)
 		if m and m.get_string(1) == "SimulatedEvents":
 			out.append({"path": s.path, "text": s.text, "autoload": autoloads.get(s.path, "")})
 	return out

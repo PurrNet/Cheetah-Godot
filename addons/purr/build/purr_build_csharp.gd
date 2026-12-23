@@ -162,6 +162,14 @@ func compile_scripts(purr_cs: String, purr_path: String, out_dir: String, src_di
 	var lines := []
 	var code := OS.execute(cmd, args, lines, true)
 	output = "".join(lines)
+	# The archive's purr-cs.dll is compiled ahead for its system, and a `dotnet` of another CPU (an Arm Windows' own,
+	# beside an x64 purr) refuses to load it: that one runs the same as IL
+	var any := purr_cs.get_base_dir().path_join("purr-cs-any/purr-cs.dll")
+	if code != 0 and output.contains("Could not load file or assembly 'purr-cs") and FileAccess.file_exists(any):
+		args[0] = any
+		lines.clear()
+		code = OS.execute(cmd, args, lines, true)
+		output = "".join(lines)
 	return _compiler_result(code, cmd, root)
 
 

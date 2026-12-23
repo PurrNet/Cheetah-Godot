@@ -21,11 +21,11 @@ var _car := false        # The script is a car's (SimulatedVehicleBody3D): what 
 
 ## {file, name, extends, extends_path, extends_line, line, fields, statics, funcs, signals, consts, bindings, commands,
 ## misplaced_bindings, ready_lines (`_ready`'s first and last line, none without one), errors}. `inherited_bound`:
-## function names bound as simulated on ancestor scripts.
-func parse(source: String, file: String, inherited_bound := {}) -> Dictionary:
+## function names bound as simulated on ancestor scripts. `known`: the tokens of what was read before, by its text.
+func parse(source: String, file: String, inherited_bound := {}, known := {}) -> Dictionary:
 	_file = file
 	_source = source
-	_toks = _tokens(source)
+	_toks = read(source, known)
 	_i = 0
 	_bound_sim = inherited_bound.duplicate()
 	_bound_local = {}
@@ -245,10 +245,10 @@ func _eval_enum_int(e: Dictionary, known: Dictionary) -> Dictionary:
 
 ## Lightweight scan of a script's `_ready` simulated bindings (`Simulated.on` / `Simulated.command`) so child scripts
 ## know which function names they may override even before their parent is fully lowered.
-static func quick_bound_names(source: String) -> Dictionary:
+static func quick_bound_names(source: String, known := {}) -> Dictionary:
 	var p := new()
 	p._source = source
-	p._toks = p._tokens(source)
+	p._toks = p.read(source, known)
 	if not p.errors.is_empty():
 		return {}
 	var dummy := {"bindings": [], "commands": [], "view_calls": []}
@@ -552,34 +552,77 @@ const OPS := ["**=", "<<=", ">>=", "**", "==", "!=", "<=", ">=", "&&", "||", "+=
 	".", ":", "&", "|", "^", "~"]
 
 
-# Whether only spaces, tabs and a CR are between `at` and the line's end, and a line comes after it
-static func _continues(s: String, at: int) -> bool:
-	var j := at
-	while j < s.length() and (s[j] == " " or s[j] == "\t" or s[j] == "\r"):
-		j += 1
-	return j < s.length() and s[j] == "\n"
+# What a character can be part of, by its code: a script is read a character at a time, on every save
+const _WORD := 1    # a name's
+const _DIGIT := 2
+const _BLANK := 4   # within a line
+const _OP := 8      # an operator's
+
+static var _kinds := _kinds_of_characters()
+
+
+static func _kinds_of_characters() -> PackedByteArray:
+	var kinds := PackedByteArray()
+	kinds.resize(128)
+	for c in range(128):
+		var ch := char(c) if c > 0 else ""
+		if ch.is_valid_ascii_identifier():
+			kinds[c] |= _WORD
+		if c >= 48 and c <= 57:
+			kinds[c] |= _WORD | _DIGIT
+	for op in OPS:
+		for i in op.length():
+			kinds[op.unicode_at(i)] |= _OP
+	for c in [32, 9, 13]:
+		kinds[c] |= _BLANK
+	return kinds
+
+
+## A text's tokens, which nobody writes to: `known`'s where it has them, kept there otherwise. A text that can't be read
+## isn't kept, as each reader says what is wrong with it.
+func read(source: String, known: Dictionary) -> Array:
+	if known.has(source):
+		return known[source]
+	var toks := _tokens(source)
+	if errors.is_empty():
+		known[source] = toks
+	return toks
 
 
 func _tokens(s: String) -> Array:
 	var out := []
 	var indents := [0]
 	var line := 1
+	var line_end := -1   # the last line's "\n": a column is counted from it
 	var i := 0
 	var depth := 0
 	var at_line_start := true
 	var n := s.length()
+	var kinds := _kinds
+	var codes := s.to_utf32_buffer().to_int32_array()
+	codes.append(0)   # after the last character, one that is part of nothing
+	codes.append(0)
+	var keywords := {}
+	for word in KEYWORDS:
+		keywords[word] = true
+	var ops := {}
+	for op in OPS:
+		ops[op] = true
 	while i < n:
+		var code := codes[i]
 		if at_line_start and depth == 0:
-			var width := 0
 			var j := i
-			while j < n and (s[j] == " " or s[j] == "\t"):
-				width += 1
+			while code == 32 or code == 9:
 				j += 1
-			if j >= n or s[j] == "\n" or s[j] == "#" or s[j] == "\r":
+				code = codes[j]
+			var width := j - i
+			if j >= n or code == 10 or code == 35 or code == 13:
 				# A blank or comment line says nothing of the indentation
-				while j < n and s[j] != "\n":
-					j += 1
+				j = s.find("\n", j)
+				if j < 0:
+					j = n
 				i = j + 1
+				line_end = j
 				line += 1
 				continue
 			i = j
@@ -593,61 +636,41 @@ func _tokens(s: String) -> Array:
 			if width != indents.back():
 				_error({"line": line, "col": width + 1}, "PGD0034", "This line's indentation matches no block above it.")
 				return out + [{"k": "eof", "text": "", "line": line, "col": 1, "pos": n, "end": n}]
-		var ch := s[i]
-		var col := _col(s, i)
-		if ch == "\n":
+		var kind := kinds[code] if code < 128 else 0
+		var col := i - line_end
+		if kind & _WORD and not kind & _DIGIT:
+			var j := i + 1
+			while codes[j] < 128 and kinds[codes[j]] & _WORD:
+				j += 1
+			var word := s.substr(i, j - i)
+			out.append({"k": "kw" if keywords.has(word) else "ident", "text": word, "line": line, "col": col, "pos": i, "end": j})
+			i = j
+		elif kind & _BLANK:
+			i += 1
+		elif code == 10:
 			if depth == 0:
 				out.append({"k": "newline", "text": "", "line": line, "col": col, "pos": i, "end": i + 1})
 				at_line_start = true
+			line_end = i
 			line += 1
 			i += 1
-		elif ch == " " or ch == "\t" or ch == "\r":
-			i += 1
-		elif ch == "\\" and _continues(s, i + 1):
-			# A line that goes on on the next one, `\` at its end (LF or CRLF, spaces before it allowed)
-			i = s.find("\n", i) + 1
-			line += 1
-		elif ch == "#":
-			while i < n and s[i] != "\n":
-				i += 1
-		elif ch == "\"" or ch == "'":
-			var start_pos := i
-			var j := i + 1
-			var text := ""
-			while j < n and s[j] != ch and s[j] != "\n":
-				if s[j] == "\\" and j + 1 < n:
-					j += 1
-					match s[j]:
-						"n": text += "\n"
-						"r": text += "\r"
-						"t": text += "\t"
-						"\\": text += "\\"
-						"\"": text += "\""
-						"'": text += "'"
-						_: text += s[j]
-				else:
-					text += s[j]
-				j += 1
-			var end_pos := mini(j + 1, n)
-			out.append({"k": "str", "text": text, "line": line, "col": col, "pos": start_pos, "end": end_pos})
-			i = j + 1
-		elif ch == "@":
-			var j := i + 1
-			while j < n and (_word(s[j])):
-				j += 1
-			out.append({"k": "annotation", "text": s.substr(i, j - i), "line": line, "col": col, "pos": i, "end": j})
-			i = j
-		elif _digit(ch) or (ch == "." and i + 1 < n and _digit(s[i + 1])):
+		elif kind & _DIGIT or (code == 46 and codes[i + 1] < 128 and kinds[codes[i + 1]] & _DIGIT):
 			var j := i
 			var is_float := false
-			if s.substr(i, 2) == "0x" or s.substr(i, 2) == "0b":
+			if code == 48 and (codes[i + 1] == 120 or codes[i + 1] == 98):   # 0x, 0b
 				j += 2
-				while j < n and (_word(s[j])):
+				while codes[j] < 128 and kinds[codes[j]] & _WORD:
 					j += 1
 			else:
-				while j < n and (_digit(s[j]) or s[j] == "_" or s[j] == "." or s[j] == "e" or s[j] == "E" or ((s[j] == "-" or s[j] == "+") and (s[j - 1] == "e" or s[j - 1] == "E"))):
-					if s[j] == "." or s[j] == "e" or s[j] == "E":
+				while j < n:
+					var c := codes[j]
+					if c == 46 or c == 101 or c == 69:   # . e E
 						is_float = true
+					elif c == 45 or c == 43:   # - + of an exponent
+						if codes[j - 1] != 101 and codes[j - 1] != 69:
+							break
+					elif c != 95 and (c < 48 or c > 57):
+						break
 					j += 1
 			var text := s.substr(i, j - i).replace("_", "")
 			if text.ends_with("."):
@@ -656,43 +679,75 @@ func _tokens(s: String) -> Array:
 				text = "0" + text
 			out.append({"k": "num", "text": text, "is_float": is_float, "line": line, "col": col, "pos": i, "end": j})
 			i = j
-		elif _word(ch):
-			var j := i
-			while j < n and _word(s[j]):
-				j += 1
-			var word := s.substr(i, j - i)
-			out.append({"k": "kw" if word in KEYWORDS else "ident", "text": word, "line": line, "col": col, "pos": i, "end": j})
-			i = j
-		else:
-			var found := ""
-			for op in OPS:
-				if s.substr(i, op.length()) == op:
-					found = op
-					break
-			if found == "":
-				if ch == "$":
-					out.append({"k": "op", "text": "$", "line": line, "col": col, "pos": i, "end": i + 1})
-					i += 1
-					continue
-				_error({"line": line, "col": col}, "PGD0035", "Unexpected character `%s`." % ch)
-				return out + [{"k": "eof", "text": "", "line": line, "col": col, "pos": i, "end": i}]
-			if found in ["(", "[", "{"]:
+		elif kind & _OP:
+			var found := s[i]
+			if codes[i + 1] < 128 and kinds[codes[i + 1]] & _OP:   # the longest that is one: `**=`, `:=`, `(`
+				for length in [3, 2]:
+					if ops.has(s.substr(i, length)):
+						found = s.substr(i, length)
+						break
+			if code == 40 or code == 91 or code == 123:   # ( [ {
 				depth += 1
-			elif found in [")", "]", "}"]:
+			elif code == 41 or code == 93 or code == 125:
 				depth = maxi(depth - 1, 0)
 			out.append({"k": "op", "text": found, "line": line, "col": col, "pos": i, "end": i + found.length()})
 			i += found.length()
+		elif code == 34 or code == 39:   # " '
+			var start_pos := i
+			var j := i + 1
+			var from := j   # what is taken as it stands, up to the next `\`
+			var text := ""
+			while j < n and codes[j] != code and codes[j] != 10:
+				if codes[j] == 92 and j + 1 < n:
+					text += s.substr(from, j - from)
+					j += 1
+					match codes[j]:
+						110: text += "\n"
+						114: text += "\r"
+						116: text += "\t"
+						_: text += s[j]
+					if codes[j] == 10:
+						line_end = j
+					from = j + 1
+				j += 1
+			text += s.substr(from, j - from)
+			var end_pos := mini(j + 1, n)
+			out.append({"k": "str", "text": text, "line": line, "col": col, "pos": start_pos, "end": end_pos})
+			if codes[j] == 10:
+				line_end = j
+			i = j + 1
+		elif code == 35:   # a comment
+			i = s.find("\n", i)
+			if i < 0:
+				i = n
+		elif code == 64:   # @
+			var j := i + 1
+			while codes[j] < 128 and kinds[codes[j]] & _WORD:
+				j += 1
+			out.append({"k": "annotation", "text": s.substr(i, j - i), "line": line, "col": col, "pos": i, "end": j})
+			i = j
+		elif code == 36:
+			out.append({"k": "op", "text": "$", "line": line, "col": col, "pos": i, "end": i + 1})
+			i += 1
+		else:
+			if code == 92:
+				# A line that goes on on the next one, `\` at its end (LF or CRLF, spaces before it allowed)
+				var j := i + 1
+				while codes[j] < 128 and kinds[codes[j]] & _BLANK:
+					j += 1
+				if codes[j] == 10:
+					line_end = j
+					i = j + 1
+					line += 1
+					continue
+			_error({"line": line, "col": col}, "PGD0035", "Unexpected character `%s`." % s[i])
+			return out + [{"k": "eof", "text": "", "line": line, "col": col, "pos": i, "end": i}]
 	out.append({"k": "newline", "text": "", "line": line, "col": 1, "pos": n, "end": n})
 	while indents.size() > 1:
 		indents.pop_back()
 		out.append({"k": "dedent", "text": "", "line": line, "col": 1, "pos": n, "end": n})
 	out.append({"k": "eof", "text": "", "line": line, "col": 1, "pos": n, "end": n})
 	return out
-
-
-static func _col(s: String, i: int) -> int:
-	var start := s.rfind("\n", i - 1) if i > 0 else -1
-	return i - start
 
 
 static func _digit(c: String) -> bool:

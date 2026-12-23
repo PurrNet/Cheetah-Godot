@@ -30,7 +30,11 @@ var _materialized := true
 var _entities: Array[Dictionary] = []
 var _singletons: Dictionary = {}
 var _events: Array[Dictionary] = []
-var _strings_at := -1
+var _bytes := PackedByteArray()   # The packet itself, whose text and lists are read when a value's are
+var _strings_count := -1          # How many of them it has (-1: not looked for yet), and where they are
+var _strings_at := 0
+var _strings_end := 0
+var _sections: Array = []         # `read` with `only`: each [kind, type, count, where its rows are, its values, stride]
 ## [{birth, lineage, flags, prefab, parent, components: {name: {field: value}}}]
 var entities: Array[Dictionary]:
 	get:
@@ -87,8 +91,11 @@ func _materialize() -> void:
 		error = full.error
 
 
-static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
+## `only`: the components whose values are read, by name, with no singletons, and with the bytes that say where text and
+## lists are in the packet instead of those. For the web's view_step, which reads the rest itself, from `_sections`.
+static func read(bytes: PackedByteArray, schema: PurrSchema, only = null) -> PurrPacket:
 	var p := new()
+	p._bytes = bytes
 	if bytes.is_empty():
 		return p
 	if bytes.size() < HEADER or bytes.decode_u32(0) != MAGIC:
@@ -106,10 +113,11 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 	if HEADER + count * ENTITY > bytes.size():
 		p.error = "Purr: the view data is too short for its %d entities. Build the game again." % count
 		return p
-	p.entities.resize(count)
+	var into := p._entities   # Not by `entities`, which looks each time whether they are read yet
+	into.resize(count)
 	for i in count:
 		var at := HEADER + i * ENTITY
-		p.entities[i] = {
+		into[i] = {
 			"birth": bytes.decode_u64(at), "lineage": bytes.decode_u64(at + 8), "flags": bytes.decode_u32(at + 16),
 			"prefab": bytes.decode_u32(at + 20), "parent": bytes.decode_u32(at + 24), "components": {},
 		}
@@ -125,27 +133,29 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 		var size := bytes.decode_u32(at + 16)
 		var body := at + SECTION
 		var t: Dictionary = schema.type_at(type)
-		if kind == COMPONENT or kind == COMPONENT_LOCAL:
-			var values := _align8(body + n * 4)
-			for r in n:
-				var row := bytes.decode_u32(body + r * 4)
-				if row < count and not t.is_empty():
-					var into: Dictionary = p.entities[row].components
-					var name: String = _owner_name(schema, t, kind)
-					var value := schema._decode(bytes, values + r * stride, t, p)
-					if into.has(name):
-						into[name].merge(value, true)
-					else:
-						into[name] = value
-		elif (kind == SINGLETON or kind == SINGLETON_LOCAL) and not t.is_empty():
+		if kind >= COMPONENT and kind <= SINGLETON_LOCAL and not t.is_empty():
 			var name: String = _owner_name(schema, t, kind)
-			var value := schema._decode(bytes, body, t, p)
-			if p.singletons.has(name):
-				p.singletons[name].merge(value, true)
-			else:
-				p.singletons[name] = value
-		elif kind == STRINGS:
-			p._strings_at = at
+			var rows := kind == COMPONENT or kind == COMPONENT_LOCAL
+			var values := _align8(body + n * 4) if rows else body
+			if only != null:
+				p._sections.append([kind, type, n, body, values, stride])
+			if not rows:
+				if only == null:
+					var value := schema._decode(bytes, values, t, p, PurrSchema.WHOLE | PurrSchema.OWN)
+					if p.singletons.has(name):
+						p.singletons[name].merge(value, true)
+					else:
+						p.singletons[name] = value
+			elif only == null or only.has(name):
+				for r in n:
+					var row := bytes.decode_u32(body + r * 4)
+					if row < count:
+						var components: Dictionary = into[row].components
+						var value := schema._decode(bytes, values + r * stride, t, p if only == null else null, PurrSchema.WHOLE | PurrSchema.OWN)
+						if components.has(name):
+							components[name].merge(value, true)
+						else:
+							components[name] = value
 		elif kind == EVENTS:
 			var r := body
 			for i in n:
@@ -167,106 +177,64 @@ static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 
 
 ## What a worker returned (PurrWebSimulation.work_result): its result's packet has one singleton, of the worker's
-## result type, whose `value` it is. [whether it could be read, the value]: text a String, a map a Dictionary, a list
-## an Array, or a packed array where Godot has one of its elements.
-static func read_result(bytes: PackedByteArray, schema: PurrSchema) -> Array:
+## result type, whose `value` it is. [whether it could be read, the value]: text a String, a map a Dictionary, and each
+## list in it a packed array where Godot has one of its elements. A list that is the value itself is an Array instead
+## where `lists` is 0 or a Variant type (of that type), and one of bools is bytes otherwise; so is any where it is -2.
+static func read_result(bytes: PackedByteArray, schema: PurrSchema, lists := -1) -> Array:
 	if schema == null or bytes.size() < HEADER or bytes.decode_u32(0) != MAGIC or bytes.decode_u32(4) != VERSION:
 		return [false, null]
 	var p := new()
-	var field := {}
-	var value_at := -1
+	p._bytes = bytes
 	var at := _align8(HEADER + bytes.decode_u32(36) * ENTITY)
 	for s in bytes.decode_u32(40):
 		if at + SECTION > bytes.size():
 			return [false, null]
-		var kind := bytes.decode_u32(at)
-		if kind == STRINGS:
-			p._strings_at = at
-		elif kind == SINGLETON and value_at < 0:
-			var t: Dictionary = schema.type_at(bytes.decode_u32(at + 4))
-			if t.get("kind", "") == "work":
-				for f in t.get("fields", []):
-					if f.name == "value" and at + SECTION + int(f.offset) + int(f.size) <= bytes.size():
-						field = f
-						value_at = at + SECTION + int(f.offset)
+		var t: Dictionary = schema.type_at(bytes.decode_u32(at + 4)) if bytes.decode_u32(at) == SINGLETON else {}
+		if t.get("kind", "") == "work":
+			for f: Dictionary in t.get("fields", []):
+				if f.name == "value" and at + SECTION + int(f.offset) + int(f.size) <= bytes.size():
+					return [true, _result(bytes, at + SECTION + int(f.offset), f, p, schema, lists)]
 		at = _align8(at + SECTION + bytes.decode_u32(at + 16))
-	if value_at < 0:
-		return [false, null]
-	return [true, p._value(bytes, bytes, value_at, field, schema, 0)]
+	return [false, null]
 
 
-# A value at `at` in `from` (the packet, or an entry of its STRINGS), whole: what text, a list and a map hold is in
-# the packet's STRINGS, by the handle the field has
-func _value(bytes: PackedByteArray, from: PackedByteArray, at: int, f: Dictionary, schema: PurrSchema, depth: int) -> Variant:
-	var kind: String = f.get("kind", "")
-	if kind != "text" and kind != "list" and kind != "map":
-		return schema._field(from, at, f)
-	var body := _entry(bytes, from.decode_u32(at)) if depth < 16 else PackedByteArray()
-	if kind == "text":
-		return body.get_string_from_utf8()
-	var type: String = f.get("type", "")
-	if kind == "list":
-		var ef := PurrSchema.element(PurrSchema.inner(type, "List<"))
-		if ef.is_empty():
-			return []
-		# Numbers in one copy, as the packed array Godot has of them
-		if ef.kind == "float" and ef.dim == 1:
-			return body.to_float32_array()
-		if ef.kind == "int" and ef.dim == 1:
-			return body.to_int32_array()
-		return _each(bytes, body, ef, schema, depth)
-	var out := {}
-	var of := PurrSchema.pair(type)
-	var kf := PurrSchema.element(of[0]) if of.size() == 2 else {}
-	var vf := PurrSchema.element(of[1]) if of.size() == 2 else {}
-	if kf.is_empty() or vf.is_empty() or body.size() < 8:
-		return out
-	var count := body.decode_u32(0)
-	var keys_size := (count * int(kf.size) + 7) & ~7
-	if 8 + keys_size + count * int(vf.size) > body.size():
-		return out
-	for i in count:
-		out[_value(bytes, body, 8 + i * int(kf.size), kf, schema, depth + 1)] = _value(bytes, body, 8 + keys_size + i * int(vf.size), vf, schema, depth + 1)
-	return out
+static func _result(bytes: PackedByteArray, at: int, f: Dictionary, packet: PurrPacket, schema: PurrSchema, lists: int) -> Variant:
+	var plain := schema._is_plain_list(f)
+	if lists >= 0 and plain:
+		var made: Array = schema._field(bytes, at, f, packet, PurrSchema.ARRAYS)
+		return Array(made, lists, &"", null) if lists > 0 else made
+	return schema._field(bytes, at, f, packet, PurrSchema.WHOLE | (PurrSchema.BOOLS if plain or lists == -2 else 0))
 
 
-# A list's elements, one at a time
-func _each(bytes: PackedByteArray, body: PackedByteArray, ef: Dictionary, schema: PurrSchema, depth: int) -> Array:
-	var out := []
-	var each := int(ef.size)
-	@warning_ignore("integer_division")
-	out.resize(body.size() / each)
-	for i in out.size():
-		out[i] = _value(bytes, body, i * each, ef, schema, depth + 1)
-	return out
-
-
-# The writer appends STRINGS after the values that reference it. Locate it once on the first
-# nonzero handle, so frames without payloads need no extra section walk.
-func _entry(bytes: PackedByteArray, handle: int) -> PackedByteArray:
+# What `handle` names in the packet's STRINGS, which it has after the values with one: looked for once, by the first
+func _entry(handle: int) -> PackedByteArray:
 	if handle <= 0:
 		return PackedByteArray()
-	if _strings_at == -1:
-		_strings_at = -2 # No table unless found below.
-		var at := _align8(HEADER + bytes.decode_u32(36) * ENTITY)
-		for i in bytes.decode_u32(40):
-			if at + SECTION > bytes.size():
-				break
-			if bytes.decode_u32(at) == STRINGS:
-				_strings_at = at
-				break
-			at = _align8(at + SECTION + bytes.decode_u32(at + 16))
-	if _strings_at < 0:
+	if _strings_count < 0:
+		_find_strings()
+	if handle > _strings_count:
 		return PackedByteArray()
-	var count := bytes.decode_u32(_strings_at + 8)
-	var size := bytes.decode_u32(_strings_at + 16)
-	var body := _strings_at + SECTION
-	if handle > count or count * 8 > size or body + size > bytes.size():
-		return PackedByteArray()
-	var at := body + (handle - 1) * 8
-	var start := body + count * 8 + bytes.decode_u32(at)
-	var end := start + bytes.decode_u32(at + 4)
-	return bytes.slice(start, end) if end <= body + size else PackedByteArray()
+	var at := _strings_at + (handle - 1) * 8
+	var start := _strings_at + _strings_count * 8 + _bytes.decode_u32(at)
+	var end := start + _bytes.decode_u32(at + 4)
+	return _bytes.slice(start, end) if end <= _strings_end else PackedByteArray()
+
+
+func _find_strings() -> void:
+	_strings_count = 0
+	var at := _align8(HEADER + _bytes.decode_u32(36) * ENTITY)
+	for i in _bytes.decode_u32(40):
+		if at + SECTION > _bytes.size():
+			return
+		var size := _bytes.decode_u32(at + 16)
+		if _bytes.decode_u32(at) == STRINGS:
+			var count := _bytes.decode_u32(at + 8)
+			if count * 8 <= size and at + SECTION + size <= _bytes.size():
+				_strings_count = count
+				_strings_at = at + SECTION
+				_strings_end = _strings_at + size
+			return
+		at = _align8(at + SECTION + size)
 
 
 ## A section of local fields names the component or singleton they're of

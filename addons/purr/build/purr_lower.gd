@@ -182,6 +182,7 @@ var _state_machines := {}     # "<Class>.<field>": {cls, field, key, state, enum
 var _animator_classes := {}       # cls: true (classes that declare a PurrAnimator field and need Animator.Animated)
 var _animator_triggers := {}      # param name passed to set_trigger("...")
 var _baked_animators := {}        # ctrl.purr_name -> controller desc from PurrBuildAnimator.describe
+var _tokens := {}                 # each script's tokens by its text (PurrGDParser.read), while lower() runs
 
 
 ## The physics package's namespace: Box2D for a 2D game, Box3D for a 3D one
@@ -216,10 +217,13 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 				changed = true
 		if not changed:
 			break
+		var tokens := _tokens
 		for name in given:
 			set(name, _kept(given[name]))
+		_tokens = tokens
 		_player_types = next
 		ok = _lower(scripts, scene, actions, title)
+	_tokens = {}
 	return ok
 
 
@@ -393,7 +397,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 			pre_ext[s.path] = em.get_string(1) if em.get_string(1) != "" else em.get_string(2)
 		else:
 			pre_ext[s.path] = ""
-		pre_bound[cname] = PurrGDParser.quick_bound_names(s.text)
+		pre_bound[cname] = PurrGDParser.quick_bound_names(s.text, _tokens)
 	var cname_to_parent := {}
 	for s in scripts:
 		var cname: String = pre_name[s.path]
@@ -410,7 +414,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 			inherited.merge(pre_bound[cur])
 			cur = cname_to_parent.get(cur, "")
 			guard += 1
-		var c := PurrGDParser.new().parse(s.text, s.path, inherited)
+		var c := PurrGDParser.new().parse(s.text, s.path, inherited, _tokens)
 		for e in c.errors:
 			errors.append(e)
 		if c.errors.is_empty():
@@ -849,10 +853,15 @@ func _overrides(chain: Array, name: String) -> void:
 # the child. Provisional: a copy a class, chosen as the build lowers, costs nothing at run time where a check of the
 # entity's class in each call would
 func _plan_copies(parsed: Array) -> void:
-	# The helpers each function calls, by name
+	# The helpers each function calls, by name: of the classes others extend, which are the ones asked about
+	var extended := {}
+	for name in _classes:
+		var chain: Array = _classes[name].chain
+		for i in chain.size() - 1:
+			extended[chain[i]] = true
 	var calls := {}
 	for c in parsed:
-		if not _classes.has(c.name):
+		if not _classes.has(c.name) or not extended.has(c.name):
 			continue
 		for f in c.funcs:
 			if not f.read or f.name == "_order":
@@ -955,7 +964,7 @@ func _declare_world_signals() -> void:
 			_error(1, 1, "PGD0082", "Add %s as an autoload in Project Settings > Globals." % s.path.get_file())
 			continue
 		_autoloads[s.autoload] = true
-		var c := PurrGDParser.new().parse(s.text, s.path)
+		var c := PurrGDParser.new().parse(s.text, s.path, {}, _tokens)
 		for sig in c.signals:
 			check_name(sig)
 			if _signals.has(sig.name):
@@ -3277,17 +3286,28 @@ func _check_local_methods(classes: Array) -> void:
 			for e in f.get("scene_changes", []):
 				_error(e.line, e.col, "PGD0112", "`%s` in `%s` would change the scene on this machine alone, and the match would go on in the old one. Change it in simulated code (a function `Simulated.on` runs), or send a command whose function changes it: `Simulated.send_command(node.restart, [])`." % [e.name, f.name])
 	for s in plain_scripts:
-		if s.text.contains("Simulated.absolute") or s.text.contains("Simulated.dont_predict"):
+		if s.text.contains("Simulated.absolute") or s.text.contains("Simulated.dont_extrapolate") or s.text.contains("Simulated." + OLD_GUESS_MARK):
 			_file = s.path
 			var marks := PurrGDParser.new()
-			_misplaced_guess_marks(marks._tokens(s.text))
-		if has_physics_read(s.text):
+			_misplaced_guess_marks(marks.read(s.text, _tokens))
+		if has_physics_read(s.text) and _names_a_body(s.text):
 			_file = s.path
 			var parser := PurrGDParser.new()
-			var tokens := parser._tokens(s.text)
+			var tokens := parser.read(s.text, _tokens)
 			if parser.errors.is_empty():
 				_check_view_access("", tokens)
 	_file = ""
+
+
+# Whether a script names a type whose velocity or contacts are the match's: a receiver is followed from its type's name
+# (_check_physics_read), so one that names none has nothing to say. Most of a game's plain scripts are left at that.
+func _names_a_body(source: String) -> bool:
+	if source.contains("SimulatedCharacterBody") or source.contains("SimulatedRigidBody") or source.contains(PurrLowerVehicle.BASE):
+		return true
+	for cls: String in _classes:
+		if source.contains(cls):
+			return true
+	return false
 
 
 static func has_physics_read(source: String) -> bool:
@@ -6233,16 +6253,17 @@ func _declare_input(c: Dictionary) -> void:
 			_guess_mark(c, fn, m)
 
 
-# `Simulated.absolute(at)` and `Simulated.dont_predict(jump)` in a function's tokens: {mark, name (the field it names,
+# `Simulated.absolute(at)` and `Simulated.dont_extrapolate(jump)` in a function's tokens: {mark, name (the field it names,
 # "" for anything but a plain name), line, col}
-const GUESS_MARKS := {"absolute": "Absolute", "dont_predict": "DontPredict"}
+const GUESS_MARKS := {"absolute": "Absolute", "dont_extrapolate": "DontExtrapolate"}
+const OLD_GUESS_MARK := "dont_predict" # dont_extrapolate's old name, refused with the new one
 
 
 static func guess_marks(tokens: Array) -> Array:
 	var out := []
 	for i in range(tokens.size() - 2):
 		var t: Dictionary = tokens[i]
-		if t.k != "ident" or t.text != "Simulated" or tokens[i + 1].text != "." or tokens[i + 2].k != "ident" or not GUESS_MARKS.has(tokens[i + 2].text):
+		if t.k != "ident" or t.text != "Simulated" or tokens[i + 1].text != "." or tokens[i + 2].k != "ident" or not (GUESS_MARKS.has(tokens[i + 2].text) or tokens[i + 2].text == OLD_GUESS_MARK):
 			continue
 		var name := ""
 		if i + 5 < tokens.size() and tokens[i + 3].text == "(" and tokens[i + 4].k == "ident" and tokens[i + 5].text == ")":
@@ -6252,6 +6273,9 @@ static func guess_marks(tokens: Array) -> Array:
 
 
 func _guess_mark(c: Dictionary, fn: Dictionary, m: Dictionary) -> void:
+	if m.mark == OLD_GUESS_MARK:
+		_renamed_guess_mark(m)
+		return
 	var call := "Simulated.%s" % m.mark
 	if fn.name != "_init":
 		_error(m.line, m.col, "PGD0117", "Say `%s(field)` in %s's `func _init() -> void:`, which is where it's read, not in `%s`." % [call, c.name, fn.name])
@@ -6270,15 +6294,22 @@ func _guess_mark(c: Dictionary, fn: Dictionary, m: Dictionary) -> void:
 		if f.guess == GUESS_MARKS[m.mark]:
 			_error(m.line, m.col, "PGD0117", "`%s` already has `%s` on line %d. Remove this one." % [m.name, call, f.guess_line])
 		else:
-			_error(m.line, m.col, "PGD0117", "`%s` can't be both `Simulated.absolute` and `Simulated.dont_predict`: a guess keeps an absolute field and sets a dont_predict one back to its default. Keep one." % m.name)
+			_error(m.line, m.col, "PGD0117", "`%s` can't be both `Simulated.absolute` and `Simulated.dont_extrapolate`: a guess keeps an absolute field and sets a dont_extrapolate one back to its default. Keep one." % m.name)
 		return
 	f.guess = GUESS_MARKS[m.mark]
 	f.guess_line = m.line
 
 
-# `Simulated.absolute` or `dont_predict` anywhere but the input's `_init`, which would do nothing there
+func _renamed_guess_mark(m: Dictionary) -> void:
+	_error(m.line, m.col, "PGD0117", "`Simulated.dont_predict` is now `Simulated.dont_extrapolate`. Rename it here.")
+
+
+# `Simulated.absolute` or `dont_extrapolate` anywhere but the input's `_init`, which would do nothing there
 func _misplaced_guess_marks(tokens: Array) -> void:
 	for m in guess_marks(tokens):
+		if m.mark == OLD_GUESS_MARK:
+			_renamed_guess_mark(m)
+			continue
 		_error(m.line, m.col, "PGD0117", "`Simulated.%s(field)` says what a late player's guessed input does with one of its fields, and goes in the `func _init() -> void:` of the script that extends SimulatedInput%s." % [
 			m.mark, "" if _input.is_empty() else " (%s)" % _input.file.get_file()])
 

@@ -60,6 +60,12 @@ namespace PurrNet.Cheetah
 
         private void _PurrApplyFields(Godot.Collections.Array changes) => presentation.ApplyFields(changes);
 
+        private void _PurrHear(Godot.Collections.Array heard) => presentation.Hear(heard);
+
+        private void _PurrFound(int[] slots) => presentation.Found(slots);
+
+        private void _PurrLoseFound() => PurrGlobals.LoseFound();
+
         private void _PurrDispatchAllViews() => presentation.DispatchAllViews();
     }
 }
