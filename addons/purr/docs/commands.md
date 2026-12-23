@@ -15,6 +15,9 @@ Every command says who may send it:
 
 A command with neither is refused.
 
+A number a player sends is never NaN or infinity, and otherwise it's whatever they sent: check it, as `Rename` checks its
+text below.
+
 ```gdscript
 class_name Racer
 extends SimulatedIdentity

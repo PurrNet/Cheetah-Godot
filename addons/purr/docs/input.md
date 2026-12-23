@@ -101,6 +101,20 @@ A `_process` reads **this machine's** input, this frame's: it only shows.
 
 A menu button that changes the match sends a command instead: [Commands](commands.md).
 
+## What a cheater can send
+
+A player's machine sends its input, so a changed game can send any number. Every machine repairs what comes in before your
+code reads it:
+
+- **Never NaN or infinity**: each becomes 0.
+- **Sticks, triggers and keys stay in range**: each axis from -1 to 1, a trigger from 0 to 1.
+- **What has no range isn't cut**: how far the mouse moved, where it points, and the camera.
+
+The range is each axis's own. W and D held together are `(1, 1)`, which is longer than 1, so limit the length where
+diagonal movement shouldn't be faster. Check rules, like a cooldown or a price, in the match.
+
+**Your own input's fields have no range.** Limit each where you read it.
+
 ## Actions, keys and buttons
 
 Make your actions in **Project Settings > Input Map** and read them in a tick, as usual.

@@ -100,6 +100,40 @@ method reads input and nothing says whose.
 
 A menu button that changes the match sends a command instead: [Commands](commands.md).
 
+## What a cheater can send
+
+A player's machine sends its input, so a changed game can send any number. Every machine repairs what comes in before your
+code reads it:
+
+- **Never NaN or infinity**: each becomes 0.
+- **Sticks, triggers and keys stay in range**: each axis from -1 to 1, a trigger from 0 to 1.
+- **What has no range isn't cut**: how far the mouse moved, where it points, and the camera.
+
+The range is each axis's own. W and D held together are `(1, 1)`, which is longer than 1, so limit the length where
+diagonal movement shouldn't be faster. Check rules, like a cooldown or a price, in the match.
+
+**Your own input's fields have no range until you give one.** Write it on the field:
+
+```csharp
+public struct Steering : IInput
+{
+    [Clamp(-1, 1)] public Vector2 Move;                      // each axis
+    [Clamp(0, 5)] public int Weapon;
+}
+
+public partial class Boat : SimulatedIdentity
+{
+    [Export] public float Speed = 5f;
+
+    [Simulate, With<Owner>]
+    void Steer(in Steering input)
+    {
+        Vector2 way = input.Move.LimitLength(1f);            // no faster diagonally
+        Position += new Vector3(way.X, 0f, way.Y) * Speed * Match.DeltaTime;
+    }
+}
+```
+
 ## Actions, keys and buttons
 
 Make your actions in **Project Settings > Input Map** and read them in a tick, as usual.

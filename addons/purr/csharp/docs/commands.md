@@ -15,6 +15,11 @@ Every command says who may send it:
 
 A command with neither is refused.
 
+A number a player sends is never NaN or infinity, and otherwise it's whatever they sent: check it, as `Rename` checks its
+text below.
+
+Or give the parameter a range, `[Clamp(1, 10)] int count`, and every machine holds it to that before your code reads it.
+
 ```csharp
 public partial class Racer : SimulatedIdentity
 {
