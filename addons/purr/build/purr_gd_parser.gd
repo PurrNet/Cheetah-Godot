@@ -74,6 +74,9 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 			var f := _var_decl(true)
 			f["export"] = exported
 			exported = false
+			if f.has("getter"):
+				c.funcs.append(_getter(f))
+				continue
 			c.fields.append(f)
 		elif _is(t, "const"):
 			# `const NAME: T = value` / `const NAME := value`: a constant of the game, its value worked out as it's built
@@ -193,7 +196,7 @@ func _parse_enum(c: Dictionary) -> void:
 	if ename == "":
 		for m in members:
 			var lit := {"k": "num", "text": str(abs(m.value)), "is_float": false, "line": m.line, "col": m.col}
-			var val_node: Dictionary = {"k": "unary", "op": "-", "arg": lit, "line": m.line, "col": m.col} if m.value < 0 else lit
+			var val_node: Dictionary = {"k": "unary", "op": "-", "e": lit, "line": m.line, "col": m.col} if m.value < 0 else lit
 			c.consts.append({"name": m.name, "type": "int", "value": val_node, "line": m.line, "col": m.col})
 	else:
 		c.enums.append({"name": ename, "members": members, "line": kw.line, "col": kw.col})
@@ -216,8 +219,10 @@ func _eval_enum_int(e: Dictionary, known: Dictionary) -> Dictionary:
 			if known.has(e.id):
 				return {"ok": true, "val": int(known[e.id])}
 			return {"ok": false, "val": 0}
+		"paren":
+			return _eval_enum_int(e.e, known)
 		"unary":
-			var sub := _eval_enum_int(e.arg, known)
+			var sub := _eval_enum_int(e.e, known)
 			if not sub.ok:
 				return sub
 			match e.op:
@@ -226,8 +231,8 @@ func _eval_enum_int(e: Dictionary, known: Dictionary) -> Dictionary:
 				"~": return {"ok": true, "val": ~sub.val}
 			return {"ok": false, "val": 0}
 		"binary":
-			var l := _eval_enum_int(e.left, known)
-			var r := _eval_enum_int(e.right, known)
+			var l := _eval_enum_int(e.l, known)
+			var r := _eval_enum_int(e.r, known)
 			if not l.ok or not r.ok:
 				return {"ok": false, "val": 0}
 			match e.op:
@@ -549,7 +554,7 @@ const KEYWORDS := ["var", "const", "func", "static", "class_name", "extends", "i
 	"enum", "class", "match", "await", "is", "as"]
 const OPS := ["**=", "<<=", ">>=", "**", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
 	"^=", "->", ":=", "<<", ">>", "+", "-", "*", "/", "%", "<", ">", "=", "!", "(", ")", "[", "]", "{", "}", ",",
-	".", ":", "&", "|", "^", "~"]
+	".", ":", ";", "&", "|", "^", "~"]
 
 
 # What a character can be part of, by its code: a script is read a character at a time, on every save
@@ -679,6 +684,20 @@ func _tokens(s: String) -> Array:
 				text = "0" + text
 			out.append({"k": "num", "text": text, "is_float": is_float, "line": line, "col": col, "pos": i, "end": j})
 			i = j
+		elif code == 38 and (codes[i + 1] == 34 or codes[i + 1] == 39):   # &"idle", a StringName: text in the match
+			i += 1
+		elif (code == 34 or code == 39) and codes[i + 1] == code and codes[i + 2] == code:   # """text""", over lines
+			var close := s.find(s.substr(i, 3), i + 3)
+			if close < 0:
+				_error({"line": line, "col": col}, "PGD0035", "This text has no closing `%s`." % s.substr(i, 3))
+				return out + [{"k": "eof", "text": "", "line": line, "col": col, "pos": i, "end": i}]
+			var written := s.substr(i + 3, close - i - 3).replace("\r\n", "\n")
+			out.append({"k": "str", "text": written.c_unescape(), "line": line, "col": col, "pos": i, "end": close + 3})
+			var last_break := s.rfind("\n", close)
+			if last_break > i:
+				line_end = last_break
+			line += written.count("\n")
+			i = close + 3
 		elif kind & _OP:
 			var found := s[i]
 			if codes[i + 1] < 128 and kinds[codes[i + 1]] & _OP:   # the longest that is one: `**=`, `:=`, `(`
@@ -812,7 +831,14 @@ func _skip_parens() -> void:
 				return
 
 
+# A type as the match knows it: a StringName is text there, and Godot makes it one again where it's handed to one. (In
+# an array's or a dictionary's type Godot doesn't, so there it stays as written, and is refused.)
 func _type() -> String:
+	var type := _type_written()
+	return "String" if type == "StringName" else type
+
+
+func _type_written() -> String:
 	var t := _expect_ident()
 	var name: String = t.text
 	while _accept("."):
@@ -820,7 +846,7 @@ func _type() -> String:
 	if _accept("["):
 		var args := PackedStringArray()
 		while not _is(_peek(), "]") and _peek().k != "eof":
-			args.append(_type())
+			args.append(_type_written())
 			if not _accept(","):
 				break
 		_expect("]")
@@ -829,9 +855,9 @@ func _type() -> String:
 
 
 func _var_decl(class_level := false) -> Dictionary:
-	var t: Dictionary = _expect("var")
+	var t: Dictionary = _next() if _is(_peek(), "const") else _expect("var")
 	var name := _expect_ident()
-	var v := {"k": "var", "name": name.text, "type": "", "value": null, "line": t.line, "col": name.col}
+	var v :={"k": "var", "name": name.text, "type": "", "value": null, "line": t.line, "col": name.col}
 	# A class-level `_`-prefixed field is local-only (never lowered into the match): skip its type/initializer
 	# (including `@onready var _visual: Node3D = $Visual`) and any indented getter/setter block.
 	if class_level and name.text.begins_with("_"):
@@ -857,12 +883,65 @@ func _var_decl(class_level := false) -> Dictionary:
 			return v
 		if _accept("="):
 			v.value = _expr()
-	if _is(_peek(), ":") and v.value == null:
-		_error(_peek(), "PGD0038", "Property getters and setters aren't supported in a simulated script. Use a plain field.")
+	if class_level and _property(v):
+		return v
 	_end_line()
 	if v.type == "" and v.get("inferred", false) and v.value != null:
 		v.type = _literal_type(v.value)
 	return v
+
+
+# The function that reads a property: what a read of `alive` calls, `get_alive__value`
+static func _getter(v: Dictionary) -> Dictionary:
+	var body: Array = v.getter.get("body", [])
+	if v.getter.written:   # `get = is_alive`: that function, called
+		var at := {"line": v.line, "col": v.col}
+		body = [{"k": "return", "line": v.line, "col": v.col, "value": {"k": "call", "line": v.line, "col": v.col, "args": [],
+			"callee": {"k": "name", "id": v.getter.name}.merged(at)}}]
+	return {"name": GETTER % v.name, "params": [], "ret": v.type, "body": body, "line": v.line, "read": true, "static": false,
+		"rpc": false, "property": v.name}
+
+
+## The function a property's reads call, by the property's name
+const GETTER := "get_%s__value"
+
+
+# What follows a field that is a property. One with a getter alone holds nothing: `getter` is its function, called where
+# the property is read. A setter is refused: Godot runs it on every machine each time the match shows the field.
+func _property(v: Dictionary) -> bool:
+	var t: Dictionary = _peek()
+	var assigned_fn: bool = _is(t, ":") and _peek(1).k == "ident" and _peek(1).text in ["get", "set"]
+	if not _is(t, ":") or (not assigned_fn and _peek(1).k != "newline"):
+		return false
+	const SETTER := "A simulated field can't have a setter. Change `%s` in a function instead, e.g. `func change_%s(value: int) -> void:`, and call it."
+	_i += 1
+	if assigned_fn:   # `var alive: bool: get = _alive`
+		var which: Dictionary = _next()
+		if which.text == "set" or not _accept("="):
+			_error(which, "PGD0038", SETTER % [v.name, v.name])
+			return true
+		v["getter"] = {"name": _expect_ident().text, "written": true}
+		if _accept(","):
+			_error(_peek(), "PGD0038", SETTER % [v.name, v.name])
+			return true
+		_end_line()
+	else:
+		_i += 1
+		if not _accept_kind("indent"):
+			_error(_peek(), "PGD0040", "Indent the block under the line that opens it.")
+			return true
+		while _peek().k != "dedent" and _peek().k != "eof" and errors.is_empty():
+			if _accept_kind("newline"):
+				continue
+			var which: Dictionary = _expect_ident()
+			if which.text != "get" or not _accept(":"):
+				_error(which, "PGD0038", SETTER % [v.name, v.name])
+				return true
+			v["getter"] = {"name": "get_%s__value" % v.name, "written": false, "body": _suite(), "line": which.line}
+		_accept_kind("dedent")
+	if v.value != null or v.type == "":
+		_error(v, "PGD0038", "A property with only a getter holds no value. Give it a type and no `=`: `var %s: int:`." % v.name)
+	return true
 
 
 const WHEEL_TYPES := ["VehicleWheel3D", "Array[VehicleWheel3D]"]
@@ -943,8 +1022,10 @@ static func _literal_type(e: Dictionary) -> String:
 
 
 func _end_line() -> void:
-	_accept(";")
+	var more := _accept(";")
 	var t: Dictionary = _peek()
+	if more and t.k != "newline":
+		return   # another statement on the same line
 	if t.k == "newline":
 		_i += 1
 	elif t.k != "eof" and t.k != "dedent":
@@ -1004,9 +1085,11 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 		var param := {"name": p.text, "type": "", "line": p.line, "col": p.col}
 		if _accept(":"):
 			param.type = _type()
-		if _accept("="):
-			_expr()
-			param["default"] = true
+		if _accept(":="):
+			param["default"] = _expr()   # `by := 1`: its type is its default's
+			param.type = _literal_type(param.default)
+		elif _accept("="):
+			param["default"] = _expr()
 		f.params.append(param)
 		if not _accept(","):
 			break
@@ -1071,8 +1154,14 @@ func _accept_kind(kind: String) -> bool:
 # A block: the rest of the line, or an indented run of statements
 func _suite() -> Array:
 	if _peek().k != "newline":
-		var one := _statement()
-		return [one] if not one.is_empty() else []
+		var on_line := []
+		while errors.is_empty():
+			var one := _statement()
+			if not one.is_empty():
+				on_line.append(one)
+			if not _is(_toks[_i - 1], ";"):   # `if hit: hp -= 1; hits += 1`
+				break
+		return on_line
 	_i += 1
 	if _peek().k != "indent":
 		_error(_peek(), "PGD0040", "Indent the block under the line that opens it.")
@@ -1100,7 +1189,7 @@ func _statement() -> Dictionary:
 		_i += 1
 		_end_line()
 		return {"k": t.text, "line": t.line, "col": t.col}
-	if _is(t, "var"):
+	if _is(t, "var") or _is(t, "const"):   # a function's own constant is a local nothing assigns
 		return _var_decl()
 	if _is(t, "return"):
 		_i += 1
@@ -1157,14 +1246,44 @@ func _statement() -> Dictionary:
 		if not (e.k in ["name", "attr", "index"]):
 			_error(op, "PGD0042", "Only a field, a local or one of their members can be assigned.")
 		return {"k": "assign", "target": e, "op": op.text, "value": value, "line": t.line, "col": t.col}
-	if op.k == "op" and op.text == "**=":
-		_error(op, "PGD0043", "`**=` isn't supported. Write `x = x ** y`.")
+	if _is(op, "**="):
+		_i += 1
+		var by := _expr()
+		_end_line()
+		if not (e.k in ["name", "attr", "index"]):
+			_error(op, "PGD0042", "Only a field, a local or one of their members can be assigned.")
+		var power := {"k": "binary", "op": "**", "l": e.duplicate(true), "r": {"k": "paren", "e": by, "line": op.line, "col": op.col},
+			"line": op.line, "col": op.col}
+		return {"k": "assign", "target": e, "op": "=", "value": power, "line": t.line, "col": t.col}
 	_end_line()
 	return {"k": "expr", "e": e, "line": t.line, "col": t.col}
 
 
-# `match x:` and its branches, each `pattern, pattern [when guard]: body`. A pattern is a value (`1`, `"a"`, a
-# constant, `-2`) or `_`; one that binds (`var n`), an array's or a dictionary's isn't read
+# A `match` pattern: a value, `_`, `var n` (what's there, named) or an array of those, with `..` last for "and any more"
+func _pattern() -> Dictionary:
+	var p: Dictionary = _peek()
+	if _accept("var"):
+		var name := _expect_ident()
+		return {"k": "bind", "name": name.text, "line": name.line, "col": name.col}
+	if _is(p, "{"):
+		_error(p, "PGD0041", "A Dictionary can't be a `match` pattern in simulated code. Match one of its values: `match prices.get(1, 0):`.")
+		return {}
+	if not _accept("["):
+		return _expr()
+	var array := {"k": "array_pattern", "items": [], "more": false, "line": p.line, "col": p.col}
+	while not _is(_peek(), "]") and _peek().k != "eof" and errors.is_empty():
+		if _is(_peek(), ".") and _is(_peek(1), "."):
+			_i += 2
+			array.more = true
+		else:
+			array.items.append(_pattern())
+		if not _accept(","):
+			break
+	_expect("]")
+	return array
+
+
+# `match x:` and its branches, each `pattern, pattern [when guard]: body`
 func _match() -> Dictionary:
 	var t: Dictionary = _next()
 	var s := {"k": "match", "subject": _expr(), "branches": [], "line": t.line, "col": t.col}
@@ -1178,11 +1297,7 @@ func _match() -> Dictionary:
 			continue
 		var b := {"patterns": [], "guard": null, "line": _peek().line, "col": _peek().col}
 		while errors.is_empty():
-			var p: Dictionary = _peek()
-			if _is(p, "var") or _is(p, "[") or _is(p, "{"):
-				_error(p, "PGD0041", "This `match` pattern isn't supported. Match values (`1, 2:`), constants or `_`, with `when` for conditions.")
-				return {}
-			b.patterns.append(_expr())
+			b.patterns.append(_pattern())
 			if not _accept(","):
 				break
 		if _peek().k == "ident" and _peek().text == "when":   # a word of `match` alone, not a keyword
@@ -1235,7 +1350,25 @@ func _not() -> Dictionary:
 
 
 func _compare() -> Dictionary:
-	return _binary_left(_bit_or, ["==", "!=", "<", ">", "<=", ">=", "in", "is", "as"])
+	var l := _bit_or()
+	while true:
+		var t: Dictionary = _peek()
+		if _is(t, "not") and _is(_peek(1), "in"):   # `x not in list`: `not (x in list)`
+			_i += 2
+			l = _negated({"k": "binary", "op": "in", "l": l, "r": _bit_or(), "line": t.line, "col": t.col})
+		elif _is(t, "is") and _is(_peek(1), "not"):   # `body is not Player`
+			_i += 2
+			l = _negated({"k": "binary", "op": "is", "l": l, "r": _bit_or(), "line": t.line, "col": t.col})
+		elif (t.k == "op" or t.k == "kw") and t.text in ["==", "!=", "<", ">", "<=", ">=", "in", "is", "as"]:
+			_i += 1
+			l = {"k": "binary", "op": t.text, "l": l, "r": _bit_or(), "line": t.line, "col": t.col}
+		else:
+			return l
+	return l
+
+
+static func _negated(e: Dictionary) -> Dictionary:
+	return {"k": "unary", "op": "!", "e": {"k": "paren", "e": e, "line": e.line, "col": e.col}, "line": e.line, "col": e.col}
 
 
 func _bit_or() -> Dictionary:

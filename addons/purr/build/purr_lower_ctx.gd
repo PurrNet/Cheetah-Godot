@@ -120,6 +120,7 @@ var _spawns := {}        # local: {cls, scene, position, rotation, owner, line, 
 var _queries := {}       # a PhysicsRayQueryParameters3D local: {exclude (itself), areas}
 var _rays := {}          # a hit's local: {line (its cast's), read (whether a field of it is)}
 var _wait_counter := 0
+var _ahead: Array = []   # lines the statement being lowered needs written before it: {text, line} (block, _put_ahead)
 var screen_locals := {}  # a local given the camera, the viewport or what they work out: its value, read where it's used
 var _waits := false      # the function awaits: what the camera says is a tick's, so it isn't asked here
 var worker := false      # a function `Simulated.worker` or `Simulated.start_worker` starts: it has only what it is passed (notes/godot/workers.md)
@@ -183,6 +184,7 @@ func _check_enum_number(at: Dictionary, expected: String, actual: String) -> voi
 
 func run(stmts: Array) -> void:
 	_waits = _stmts_have_await(stmts)
+	assigned.merge(lower.handed_written(stmts))
 	code = block(stmts, 1)
 	if awaits:
 		needs.waits = true
@@ -212,7 +214,12 @@ func block(stmts: Array, depth: int) -> Array:
 	var out := []
 	var pad := "    ".repeat(depth)
 	var had := []
+	var outer_ahead := _ahead
+	_ahead = []
+	var began := 0   # where the statement being lowered starts in `out`: what it needs written ahead goes there
 	for i in stmts.size():
+		_put_ahead(out, began, pad)
+		began = out.size()
 		if i > 0:
 			_note_firsts(stmts[i - 1], had)
 		had = _needs_now()
@@ -222,6 +229,8 @@ func block(stmts: Array, depth: int) -> Array:
 		match s.k:
 			"pass":
 				pass
+			"loop_copy":   # the loop's number in a local its body changes (_counted_loop)
+				out.append({"text": "%smut int %s = %s;" % [pad, s.name, s.from], "line": s.line})
 			"var":
 				lower.check_name(s)
 				if _emitting():
@@ -351,6 +360,9 @@ func block(stmts: Array, depth: int) -> Array:
 				var v := expr(s.value)
 				if t[0] == "" or v[0] == "":
 					continue
+				if s.op == "+=" and t[1].begins_with("Array[") and v[1].begins_with("Array["):
+					_join_ahead(s.target, t[0], t[1], v)
+					continue
 				if s.op == "%=" and t[1] == "String":
 					err(s, "PGD0107", "A format in simulated code is text written before `%`, so its places are known when the game is built. Write `text = \"%d points\" % points` instead of `%=`.")
 					continue
@@ -440,31 +452,45 @@ func block(stmts: Array, depth: int) -> Array:
 			"if":
 				var before_keep := _reparented_keep.duplicate()
 				var after_keep := before_keep.duplicate()
+				var nest := 0
 				for b in s.branches.size():
 					var br: Array = s.branches[b]
 					if worker and b > 0:
 						_worker_reach(br[0])
+					var from := _ahead.size()
 					var c := _truth(expr(br[0]))
-					out.append({"text": "%s%sif (%s)" % [pad, "else " if b > 0 else "", c[0]], "line": br[0].line})
-					out.append({"text": pad + "{", "line": br[0].line})
+					nest = _chain_test(b == 0, c[0], from, pad, nest, br[0].line, out)
+					var at := pad + "    ".repeat(nest)
+					out.append({"text": at + "{", "line": br[0].line})
 					_reparented_keep = before_keep.duplicate()
-					out.append_array(block(br[1], depth + 1))
+					out.append_array(block(br[1], depth + nest + 1))
 					for rk in _reparented_keep:
 						after_keep[rk] = true
-					out.append({"text": pad + "}", "line": br[0].line})
+					out.append({"text": at + "}", "line": br[0].line})
 				if s.else_body != null:
-					out.append({"text": pad + "else", "line": s.line})
-					out.append({"text": pad + "{", "line": s.line})
+					var at := pad + "    ".repeat(nest)
+					out.append({"text": at + "else", "line": s.line})
+					out.append({"text": at + "{", "line": s.line})
 					_reparented_keep = before_keep.duplicate()
-					out.append_array(block(s.else_body, depth + 1))
+					out.append_array(block(s.else_body, depth + nest + 1))
 					for rk in _reparented_keep:
 						after_keep[rk] = true
-					out.append({"text": pad + "}", "line": s.line})
+					out.append({"text": at + "}", "line": s.line})
+				_close_chain(pad, nest, s.line, out)
 				_reparented_keep = after_keep
 			"while":
+				var from := _ahead.size()
 				var c := _truth(expr(s.cond))
-				out.append({"text": "%swhile (%s)" % [pad, c[0]], "line": s.line})
-				out.append({"text": pad + "{", "line": s.line})
+				if _ahead.size() > from:   # what the test needs ahead of it is done each time round
+					out.append({"text": pad + "while (true)", "line": s.line})
+					out.append({"text": pad + "{", "line": s.line})
+					for l in _ahead.slice(from):
+						out.append({"text": pad + "    " + l.text, "line": l.line})
+					_ahead.resize(from)
+					out.append({"text": "%s    if (!(%s)) break;" % [pad, c[0]], "line": s.line})
+				else:
+					out.append({"text": "%swhile (%s)" % [pad, c[0]], "line": s.line})
+					out.append({"text": pad + "{", "line": s.line})
 				out.append_array(block(s.body, depth + 1))
 				out.append({"text": pad + "}", "line": s.line})
 			"for":
@@ -473,32 +499,18 @@ func block(stmts: Array, depth: int) -> Array:
 					needs.local_sites[s.name] = s
 				var it: Dictionary = s.iter
 				var ranged: bool = it.k == "call" and it.callee.k == "name" and it.callee.id == "range"
-				var counted: Array = ["", ""]   # `for i in 3:`, as range(3)
-				if it.k == "num" or (it.k == "call" and it.callee.k == "name" and it.callee.id == "get_slide_collision_count"):
-					counted = expr(it)
-				if counted[1] == "int" or (ranged and it.args.size() >= 1 and it.args.size() <= 2):
-					var from := "0"
-					var to := ""
-					if not ranged:
-						to = counted[0]
-					elif it.args.size() == 1:
-						var to_r := expr(it.args[0])
-						if to_r[1] == "PlayerID":
-							_player_arith_err(it.args[0], "range")
-							continue
-						to = to_r[0]
-					else:
-						var from_r := expr(it.args[0])
-						var to_r := expr(it.args[1])
-						if from_r[1] == "PlayerID" or to_r[1] == "PlayerID":
-							_player_arith_err(it, "range")
-							continue
-						from = from_r[0]
-						to = to_r[0]
-					locals[s.name] = "int"
-					out.append({"text": "%sfor (mut int %s = %s; %s < %s; %s++)" % [pad, s.name, from, s.name, to, s.name], "line": s.line})
+				if ranged and (it.args.is_empty() or it.args.size() > 3):
+					err(it, "PGD0009", "`range` takes an end, a start and an end, or a start, an end and a step: `range(0, 10, 2)`.")
+					continue
+				var r: Array = ["", ""]
+				if not ranged:
+					r = expr(it) if it.k != "array" else _written_list(s, it, pad, out)
+				if r[1].begins_with("Enum:"):
+					r = ["int(%s)" % r[0], "int"]
+				if ranged or r[1] == "int":   # `for i in 3:`, `for i in tags.size():`, as range(3)
+					if not _counted_loop(s, it.args if ranged else [it], [] if ranged else r, pad, out):
+						continue
 				else:
-					var r := expr(it)
 					if it.k == "name" and locals.get(it.id, "") == "ShapeHits":
 						locals[s.name] = "ShapeHit"
 						out.append({"text": "%sforeach (var %s in %s)" % [pad, s.name, it.id], "line": s.line})
@@ -509,8 +521,21 @@ func block(stmts: Array, depth: int) -> Array:
 					if r[1].begins_with("Array["):
 						var g := PurrLower.parse_generic(r[1])
 						locals[s.name] = g[1]
-						out.append({"text": "%sforeach (var %s in %s)" % [pad, s.name, r[0]], "line": s.line})
+						# `wheel.brake = 3.0` sets the node's field, and `wheel` still names it
+						var changed: bool = lower._set_at(s.body, s.name) >= 0 if g[1].begins_with("Entity") else PurrLower._assigned(s.body).has(s.name)
+						out.append({"text": "%sforeach (var %s in %s)" % [pad, s.name + "__at" if changed else s.name, r[0]], "line": s.line})
 						out.append({"text": pad + "{", "line": s.line})
+						if changed:   # the loop's own copy, which its body changes
+							out.append({"text": "%s    mut %s %s = %s__at;" % [pad, lower.purr_of_ctx(g[1]), s.name, s.name], "line": s.line})
+						out.append_array(block(s.body, depth + 1))
+						out.append({"text": pad + "}", "line": s.line})
+						continue
+					if r[1] == "String":   # each of its characters, a String as in Godot
+						locals[s.name] = "String"
+						var changed: bool = PurrLower._assigned(s.body).has(s.name)
+						out.append({"text": "%sforeach (var %s__at in %s)" % [pad, s.name, r[0]], "line": s.line})
+						out.append({"text": pad + "{", "line": s.line})
+						out.append({"text": "%s    %sstring %s = $\"{%s__at}\";" % [pad, "mut " if changed else "", s.name, s.name], "line": s.line})
 						out.append_array(block(s.body, depth + 1))
 						out.append({"text": pad + "}", "line": s.line})
 						continue
@@ -564,9 +589,138 @@ func block(stmts: Array, depth: int) -> Array:
 				_match(s, pad, depth, out)
 			_:
 				err(s, "PGD0011", "`%s` isn't supported in simulated code." % s.k)
+	_put_ahead(out, began, pad)
+	_ahead = outer_ahead
 	if not stmts.is_empty():
 		_note_firsts(stmts.back(), had)
 	return out
+
+
+# Writes what the statement at `at` asked to have done before it (_ahead), and starts over
+func _put_ahead(out: Array, at: int, pad: String) -> void:
+	for i in _ahead.size():
+		out.insert(at + i, {"text": pad + _ahead[i].text, "line": _ahead[i].line})
+	_ahead = []
+
+
+# A test of a chain: an `if`'s, or a `match` branch's. One after the first that needs lines of its own ahead goes in an
+# `else { ... }`, so they run only when it's reached. `nest` counts those, for the caller to close
+func _chain_test(first: bool, cond: String, from: int, pad: String, nest: int, line: int, out: Array) -> int:
+	var at := pad + "    ".repeat(nest)
+	if _ahead.size() == from or first:
+		out.append({"text": "%s%sif (%s)" % [at, "" if first else "else ", cond], "line": line})
+		return nest
+	out.append({"text": at + "else", "line": line})
+	out.append({"text": at + "{", "line": line})
+	at += "    "
+	for l in _ahead.slice(from):
+		out.append({"text": at + l.text, "line": l.line})
+	_ahead.resize(from)
+	out.append({"text": "%sif (%s)" % [at, cond], "line": line})
+	return nest + 1
+
+
+func _close_chain(pad: String, nest: int, line: int, out: Array) -> void:
+	for n in range(nest - 1, -1, -1):
+		out.append({"text": pad + "    ".repeat(n) + "}", "line": line})
+
+
+# `for i in range(start, end, step):`'s head. Godot works the three out once, before the loop, so an end the body may
+# change is kept (`range(tags.size())` whose body adds a tag ends), and what the body does to `i` is that pass's alone.
+# `counted` is the end of a `for i in 3:`, lowered already. False where it was refused
+func _counted_loop(s: Dictionary, args: Array, counted: Array, pad: String, out: Array) -> bool:
+	var given := [counted] if not counted.is_empty() else []
+	if counted.is_empty():
+		for a in args:
+			var r := expr(a)
+			if r[0] == "":
+				return false
+			if r[1] == "PlayerID":
+				_player_arith_err(a, "range")
+				return false
+			if r[1] == "float":
+				r = ["int(%s)" % r[0], "int"]
+			given.append(r)
+	var end_at := 0 if given.size() == 1 else 1
+	var from: String = given[0][0] if end_at == 1 else "0"
+	var to: String = given[end_at][0]
+	var names := PurrLower._assigned(s.body)
+	if not _settled(args[end_at], names, s.body):
+		out.append({"text": "%sint %s__end_%d = %s;" % [pad, s.name, s.line, to], "line": s.line})
+		to = "%s__end_%d" % [s.name, s.line]
+	var step := "1" if given.size() < 3 else str(given[2][0])
+	if not step.is_valid_int() and not _settled(args[2], names, s.body):
+		out.append({"text": "%sint %s__step_%d = %s;" % [pad, s.name, s.line, step], "line": s.line})
+		step = "%s__step_%d" % [s.name, s.line]
+	if step.is_valid_int() and int(step) == 0:
+		err(args[2], "PGD0009", "A `range` can't have a step of 0: the loop would never end.")
+		return false
+	locals[s.name] = "int"
+	var i: String = s.name + "__at" if names.has(s.name) else s.name
+	var test := "%s < %s" % [i, to]
+	if not step.is_valid_int():
+		test = "%s > 0 ? %s < %s : %s < 0 && %s > %s" % [step, i, to, step, i, to]
+	elif int(step) < 0:
+		test = "%s > %s" % [i, to]
+	out.append({"text": "%sfor (mut int %s = %s; %s; %s)" % [pad, i, from, test, i + "++" if step == "1" else "%s += %s" % [i, step]], "line": s.line})
+	if i != s.name:
+		s.body = [{"k": "loop_copy", "name": s.name, "from": i, "line": s.line, "col": s.col}] + s.body.filter(func(b): return b.k != "loop_copy")
+	return true
+
+
+# Whether a loop's end reads the same each time round without being kept: a number, a constant, or a local, a field or a
+# list's size that nothing in the body changes, nor could through a function it calls
+func _settled(e: Dictionary, names: Dictionary, body: Array) -> bool:
+	match e.k:
+		"num":
+			return true
+		"unary", "paren":
+			return _settled(e.e, names, body)
+		"name":
+			if locals.has(e.id) or not _const(const_class, e.id).is_empty():
+				return not names.has(e.id)
+			return not names.has(e.id) and not _runs_code(body)
+		"attr":
+			return e.obj.k == "name" and e.obj.id == "self" and _settled({"k": "name", "id": e.name}, names, body)
+		"call":
+			return (e.callee.k == "attr" and e.callee.name == "size" and e.args.is_empty() and _settled(e.callee.obj, names, body)) \
+				or (e.callee.k == "name" and e.callee.id == "get_slide_collision_count" and not _runs_code(body))
+	return false
+
+
+# Whether a body calls a function a script wrote, which may change any field
+func _runs_code(node) -> bool:
+	if node is Array:
+		return node.any(_runs_code)
+	if not node is Dictionary:
+		return false
+	if node.get("k", "") == "call":
+		var c: Dictionary = node.callee
+		var fn: String = c.id if c.k == "name" else (c.name if c.k == "attr" else "")
+		if fn == "super" or fn == "move_and_slide" or lower.has_function(fn):
+			return true
+	for key in node:
+		if (node[key] is Array or node[key] is Dictionary) and _runs_code(node[key]):
+			return true
+	return false
+
+
+# `for n in [1, 2, 3]:`: the list written there, in a local of its own
+func _written_list(s: Dictionary, it: Dictionary, pad: String, out: Array) -> Array:
+	var r := expr(it)
+	if r[0] == "" or r[1] == "EmptyArray":
+		if r[1] == "EmptyArray":
+			err(it, "PGD0009", "This list is empty, so the loop never runs.")
+		return ["", ""]
+	if s.type != "":
+		r[1] = "Array[%s]" % lower._ctx_type(s.type, _ctx_cls())
+	var purr := lower.purr_of_ctx(r[1])
+	if purr == "":
+		err(it, "PGD0009", "The match can't tell what this list holds. Name the type: `for %s: int in [1, 2]:`." % s.name)
+		return ["", ""]
+	var kept := "%s__in_%d" % [s.name, s.line]
+	out.append({"text": "%s%s %s = %s;" % [pad, purr, kept, r[0]], "line": s.line})
+	return [kept, r[1]]
 
 
 # The statement that first needed each part of the node's state (`firsts`), so a refusal names the line that asks
@@ -1139,36 +1293,66 @@ func _layer_call(s: Dictionary, pad: String, out: Array) -> bool:
 # `match x:` as an if/else chain on x, worked out once: the first branch whose value equals it (or whose `when` holds)
 # runs, `_` is the rest. As in GDScript, no branch falls through to the next
 func _match(s: Dictionary, pad: String, depth: int, out: Array) -> void:
+	if s.subject.k == "array":
+		_match_list(s, pad, depth, out)
+		return
 	var subject := expr(s.subject)
 	if subject[0] == "":
 		return
 	var value: String = subject[0]
 	if s.subject.k != "name":
 		var t: String = subject[1]
-		if t == "" or (t != "PlayerID" and not TYPES.has(t) and not t.begins_with("Entity") and not t.begins_with("Enum:")):
+		if t == "" or (t != "PlayerID" and not TYPES.has(t) and not t.begins_with("Entity") and not t.begins_with("Enum:") and not t.begins_with("Array[")):
 			err(s.subject, "PGD0041", "`match` can't use this %s. Use an int, float, bool, vector, enum or node." % (t if t != "" else "value of unknown type"))
 			return
 		value = "matched_%d" % s.line
 		out.append({"text": "%s%s %s = %s;" % [pad, lower.purr_of_ctx(t), value, subject[0]], "line": s.line})
+	_match_branches(s, func(p: Dictionary, binds: Dictionary): return _pattern_test(p, value, subject[1], binds), pad, depth, out)
+
+
+# `match [a, b]:`: the parts of the list written there, each worked out once
+func _match_list(s: Dictionary, pad: String, depth: int, out: Array) -> void:
+	var parts := []
+	for i in s.subject.items.size():
+		var r := expr(s.subject.items[i])
+		if r[0] == "":
+			return
+		if s.subject.items[i].k != "num":
+			var purr := lower.purr_of_ctx(r[1])
+			if purr == "":
+				err(s.subject.items[i], "PGD0041", "`match` can't use this %s. Use an int, float, bool, vector, enum or node." % r[1])
+				return
+			out.append({"text": "%s%s matched_%d_%d = %s;" % [pad, purr, s.line, i, r[0]], "line": s.line})
+			r = ["matched_%d_%d" % [s.line, i], r[1]]
+		parts.append(r)
+	_match_branches(s, func(p: Dictionary, binds: Dictionary): return _parts_test(p, parts, binds), pad, depth, out)
+
+
+# Each branch of a `match`: `test` gives a pattern's tests, none where it takes any value and null where it was refused,
+# and puts what it names in `binds`
+func _match_branches(s: Dictionary, test: Callable, pad: String, depth: int, out: Array) -> void:
 	var first := true
+	var nest := 0
 	for b in s.branches:
 		var tests := []
 		var rest := false
+		var binds := {}   # name -> [what it is, its type]
 		for p in b.patterns:
-			if p.k == "name" and p.id == "_":
-				rest = true
-				continue
-			var r := expr(p)
-			if r[0] == "":
+			var asked = test.call(p, binds)
+			if asked == null:
 				return
-			if subject[1] == "PlayerID" and r[1] == "int":
-				tests.append("%s == %s" % [value, _as_player_id(r)])
-			elif subject[1] == "int" and r[1] == "PlayerID":
-				tests.append("%s == %s" % [_as_player_id([value, "int"]), r[0]])
-			elif subject[1].begins_with("Entity") and r[1] == "Null":
-				tests.append("!" + _exists(value))
+			if asked.is_empty():
+				rest = true
+			elif b.patterns.size() > 1 and asked.size() > 1:
+				tests.append("(%s)" % " && ".join(asked))
 			else:
-				tests.append("%s == %s" % [value, r[0]])
+				tests.append(" && ".join(asked))
+		var had := {}
+		for n in binds:
+			had[n] = [locals.get(n), renamed.get(n)]
+			locals[n] = binds[n][1]
+			renamed[n] = binds[n][0]
+		var from := _ahead.size()
 		var cond := ""
 		if not rest:
 			cond = " || ".join(tests) if tests.size() > 0 else "false"
@@ -1177,19 +1361,104 @@ func _match(s: Dictionary, pad: String, depth: int, out: Array) -> void:
 		if b.guard != null:
 			var g := expr(b.guard)
 			cond = g[0] if cond == "" else "%s && %s" % [cond, g[0]]
-		if cond == "" and first:
+		# What a pattern names is a local of its branch: its value as the branch began
+		var names := []
+		for n in binds:
+			renamed.erase(n)
+			if PurrLower._uses_change_value(b.body, n):
+				names.append({"text": "%s %s = %s;" % [lower.purr_of_ctx(binds[n][1]), n, binds[n][0]], "line": b.line})
+		if first and _ahead.size() > from:   # after what the match asks of, which its own lines hold
+			for l in _ahead.slice(from):
+				out.append({"text": pad + l.text, "line": l.line})
+			_ahead.resize(from)
+		var at := pad + "    ".repeat(nest)
+		if cond == "" and first and names.is_empty():
 			out.append_array(block(b.body, depth))   # `_` first: every value runs it
+			_unbind(had)
 			break
-		if cond == "":
-			out.append({"text": pad + "else", "line": b.line})
-		else:
-			out.append({"text": "%s%sif (%s)" % [pad, "" if first else "else ", cond], "line": b.line})
-		out.append({"text": pad + "{", "line": b.line})
-		out.append_array(block(b.body, depth + 1))
-		out.append({"text": pad + "}", "line": b.line})
+		if cond == "" and not first:
+			out.append({"text": at + "else", "line": b.line})
+		elif cond != "":
+			nest = _chain_test(first, cond, from, pad, nest, b.line, out)
+			at = pad + "    ".repeat(nest)
+		out.append({"text": at + "{", "line": b.line})
+		for l in names:
+			out.append({"text": at + "    " + l.text, "line": l.line})
+		out.append_array(block(b.body, depth + nest + 1))
+		out.append({"text": at + "}", "line": b.line})
+		_unbind(had)
 		first = false
 		if cond == "":
 			break   # `_` with no `when`: nothing after it is reached, as in GDScript
+	_close_chain(pad, nest, s.line, out)
+
+
+func _unbind(had: Dictionary) -> void:
+	for n in had:
+		if had[n][0] == null:
+			locals.erase(n)
+		else:
+			locals[n] = had[n][0]
+		if had[n][1] == null:
+			renamed.erase(n)
+		else:
+			renamed[n] = had[n][1]
+
+
+# The tests of one pattern on `value`: none for `_` and `var n`, null where it was refused
+func _pattern_test(p: Dictionary, value: String, type: String, binds: Dictionary):
+	if p.k == "name" and p.id == "_":
+		return []
+	if p.k == "bind":
+		lower.check_name(p)
+		binds[p.name] = [value, type]
+		return []
+	if p.k == "array_pattern":
+		if not type.begins_with("Array["):
+			err(p, "PGD0041", "This pattern is an array, and the match is on one value. Write the value (`3:`), or match several at once: `match [a, b]:`.")
+			return null
+		var elem: String = PurrLower.parse_generic(type)[1]
+		var tests := ["%s.count %s %d" % [value, ">=" if p.more else "==", p.items.size()]]
+		for i in p.items.size():
+			var part = _pattern_test(p.items[i], "%s[%d]" % [value, i], elem, binds)
+			if part == null:
+				return null
+			tests.append_array(part)
+		return tests
+	if type.begins_with("Array["):
+		err(p, "PGD0041", "The match is on an array, so match its parts: `[1, var next]:`, or `[1, ..]:` for any that begins so.")
+		return null
+	var r := expr(p)
+	if r[0] == "":
+		return null
+	if type == "PlayerID" and r[1] == "int":
+		return ["%s == %s" % [value, _as_player_id(r)]]
+	if type == "int" and r[1] == "PlayerID":
+		return ["%s == %s" % [_as_player_id([value, "int"]), r[0]]]
+	if type.begins_with("Entity") and r[1] == "Null":
+		return ["!" + _exists(value)]
+	if type.begins_with("Enum:") and r[1] == "int":
+		return ["%s == %s(%s)" % [value, lower.purr_of_ctx(type), r[0]]]
+	return ["%s == %s" % [value, r[0]]]
+
+
+# The tests of one pattern on the parts of `match [a, b]:`
+func _parts_test(p: Dictionary, parts: Array, binds: Dictionary):
+	if p.k == "name" and p.id == "_":
+		return []
+	if p.k != "array_pattern":
+		err(p, "PGD0041", "The match is on %d values, so match each: `[%s]:`." % [parts.size(), ", ".join(parts.map(func(_p): return "_"))])
+		return null
+	if p.items.size() > parts.size() or (p.items.size() < parts.size() and not p.more):
+		err(p, "PGD0041", "The match is on %d values and this pattern has %d, so it never matches. Write `_` for one that can be anything." % [parts.size(), p.items.size()])
+		return null
+	var tests := []
+	for i in p.items.size():
+		var part = _pattern_test(p.items[i], parts[i][0], parts[i][1], binds)
+		if part == null:
+			return null
+		tests.append_array(part)
+	return tests
 
 
 # Typed container local declarations: `var hits: Array[int] = []`, `var score: Dictionary[int, int] = {1: 2}`
@@ -2002,8 +2271,20 @@ func expr(e: Dictionary, target := false) -> Array:
 			return _binary(e)
 		"ternary":
 			var c := _truth(expr(e.cond))
+			var from := _ahead.size()
 			var a := expr(e.a)
+			var second := _ahead.size()
 			var b := expr(e.b)
+			if _ahead.size() > from and a[0] != "" and b[0] != "" and lower.purr_of_ctx(a[1]) != "":
+				# What a side needs ahead runs only where that side is the one taken
+				var lines_a := _ahead.slice(from, second)
+				var lines_b := _ahead.slice(second)
+				_ahead.resize(from)
+				var one := "one__%d_%d" % [e.line, e.col]
+				_ahead.append({"text": "mut %s %s = default;" % [lower.purr_of_ctx(a[1]), one], "line": e.line})
+				_ahead_block("if (%s)" % c[0], lines_a, "%s = %s;" % [one, a[0]], e.line)
+				_ahead_block("else", lines_b, "%s = %s;" % [one, b[0]], e.line)
+				return [one, a[1]]
 			if a[1] == "PlayerID" and b[1] == "int":
 				return ["(%s ? %s : %s)" % [c[0], a[0], _as_player_id(b)], "PlayerID"]
 			if b[1] == "PlayerID" and a[1] == "int":
@@ -2029,6 +2310,8 @@ func expr(e: Dictionary, target := false) -> Array:
 				if idx[1] == "PlayerID":
 					err(e.index, "PGD0014", "A player isn't an array index. Use a `Dictionary[int, ...]` keyed by player instead of indexing an `Array` with one.")
 					return ["", ""]
+				if idx[1].begins_with("Enum:"):
+					idx = ["int(%s)" % idx[0], "int"]
 				var g := PurrLower.parse_generic(o[1])
 				return ["%s[%s]" % [o[0], idx[0]], g[1]]
 			if o[1].begins_with("Dictionary["):
@@ -2057,7 +2340,7 @@ func expr(e: Dictionary, target := false) -> Array:
 				if r[0] == "":
 					return ["", ""]
 				items_r.append(r)
-				if elem == "":
+				if elem == "" or (elem == "int" and r[1] == "float"):   # `[1, 2.5]`: floats
 					elem = r[1]
 				else:
 					elem = PurrLower.merge_player_type(elem, r[1])
@@ -2106,9 +2389,21 @@ func _binary(e: Dictionary) -> Array:
 		return _format(e)
 	var truth: bool = op in ["&&", "||"]
 	var l := _truth(expr(e.l), true) if truth else _there(expr(e.l))
+	var from := _ahead.size()
 	var r := _truth(expr(e.r), true) if truth else _there(expr(e.r))
 	if l[0] == "" or r[0] == "":
 		return ["", ""]
+	if truth and _ahead.size() > from:   # what the right side needs ahead runs only where the left lets it
+		var both := "both__%d_%d" % [e.line, e.col]
+		var lines := _ahead.slice(from)
+		_ahead.resize(from)
+		_ahead.append({"text": "mut bool %s = %s;" % [both, l[0]], "line": e.line})
+		_ahead_block("if (%s%s)" % ["" if op == "&&" else "!", both], lines, "%s = %s;" % [both, r[0]], e.line)
+		return [both, "bool"]
+	if op == "+" and l[1].begins_with("Array[") and r[1].begins_with("Array["):
+		var joined := _kept_ahead(e, l[0], l[1], "joined")
+		_join_ahead(e, joined, l[1], r)
+		return [joined, l[1]]
 	# PackedScene indices start at zero. Only -1 means no scene.
 	if op in ["==", "!="]:
 		if l[1] == "PackedScene" and r[1] == "Null":
@@ -2123,6 +2418,9 @@ func _binary(e: Dictionary) -> Array:
 		if "PlayerID" in [l[1], r[1]]:
 			_player_arith_err(e, "**")
 			return ["", ""]
+		if l[1] == "int" and r[1] == "int":   # an int in Godot, cut toward zero
+			lower._extra_helpers["PowInt"] = POW_INT
+			return ["Godot.PowInt(%s, %s)" % [l[0], r[0]], "int"]
 		return ["Math.Pow(%s, %s)" % [l[0], r[0]], "float"]
 	if op == "in":
 		if r[1].begins_with("Array["):
@@ -2391,6 +2689,19 @@ func _is_as(e: Dictionary, op: String) -> Array:
 	return ["", ""]
 
 
+# `alive` of `var alive: bool: get: ...`: its getter, called
+func _property_read(e: Dictionary, name: String, callee: Dictionary, target: bool) -> Array:
+	if target:
+		err(e, "PGD0038", "`%s` has only a getter, so it can't be set. Set the fields its getter reads." % name)
+		return ["", ""]
+	return expr({"k": "call", "callee": callee, "args": [], "line": e.line, "col": e.col})
+
+
+# `other.alive`'s getter, as a call of that node's function names it
+static func _getter_of(e: Dictionary) -> Dictionary:
+	return {"k": "attr", "obj": e.obj, "name": PurrGDParser.GETTER % e.name, "line": e.line, "col": e.col}
+
+
 func _name(e: Dictionary, target: bool) -> Array:
 	var id: String = e.id
 	if sys_params.has(id):
@@ -2440,6 +2751,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 	var k := _const(const_class, id)
 	if not k.is_empty():
 		return k
+	if not info.is_empty() and lower.has_property(info.name, id):
+		return _property_read(e, id, {"k": "name", "id": PurrGDParser.GETTER % id, "line": e.line, "col": e.col}, target)
 	if not info.is_empty() and info.get("animators", {}).has(id):
 		lower.uses_animator = true
 		return ["anim", "PurrAnimator"]
@@ -2518,6 +2831,9 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return ["", ""]
 	err(e, "PGD0018", "Unknown simulation value `%s`. Declare a field or read local values in a view." % id)
 	return ["", ""]
+
+
+const POW_INT := "    int PowInt(int of, int to)\n    {\n        if (to < 0) return of == 1 ? 1 : of == -1 ? (to % 2 == 0 ? 1 : -1) : 0;\n        mut int result = 1;\n        mut int square = of;\n        mut int left = to;\n        while (left > 0)\n        {\n            if (left % 2 == 1) result *= square;\n            square *= square;\n            left /= 2;\n        }\n        return result;\n    }"
 
 
 # A field that holds a wheel is used here first
@@ -2892,10 +3208,7 @@ func _input_call(e: Dictionary, text: String, name: String) -> Array:
 		var why: Dictionary = f.get("problem", {"message": "It can't be read."})
 		err(e, "PGD0117", "Simulated code calls `%s.%s`, which the match can't run (%s line %d: %s)" % [given.name, name, given.file.get_file(), why.get("line", f.line), why.message])
 		return ["", ""]
-	if e.args.size() > f.params.size() or e.args.size() < f.params.filter(func(p): return not p.get("default", false)).size():
-		return _bad_arity(e, "%s.%s" % [given.name, name], f.params.size())
-	if e.args.size() < f.params.size():
-		err(e, "PGD0117", "Pass every value of `%s.%s` in simulated code: a default isn't read there." % [given.name, name])
+	if not _takes(e, f):
 		return ["", ""]
 	given.called[name] = true
 	var texts := PackedStringArray([text])
@@ -2905,6 +3218,7 @@ func _input_call(e: Dictionary, text: String, name: String) -> Array:
 			return ["", ""]
 		_check_enum_number(e.args[i], lower.param_ctx_type(given.name, name, i, f.params[i].type), r[1])
 		texts.append(r[0])
+	texts.append_array(_defaults(e, f, given.name))
 	return ["%s_%s(%s)" % [given.name, name, ", ".join(texts)], lower.ret_ctx_type(given.name, name, f.ret) if f.ret != "" else "void"]
 
 
@@ -2933,6 +3247,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		if not moves.is_empty():
 			return expr(_place_under(obj, "global_position" if moves.global else "position"), target)
 	if obj.k == "name" and sys_params.has(obj.id):
+		if sys_params[obj.id].cls != "" and lower.has_property(sys_params[obj.id].cls, name):
+			return _property_read(e, name, _getter_of(e), target)
 		return _sys_param_attr(e, obj.id, name, target)
 	if obj.k == "name" and _spawns.has(obj.id) and not _spawns[obj.id].done and not target:
 		# What it was given so far, before it's added
@@ -3161,6 +3477,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		var row_place := _other_place(e, obj.id + ".entity", name, target, _flat_node("Entity:" + cls))
 		if not row_place.is_empty():
 			return row_place
+		if lower.has_property(cls, name):
+			return _property_read(e, name, _getter_of(e), target)
 		if ci.fields.has(name):
 			if target:
 				err(e, "PGD0059", "`%s.%s` is read-only here. Emit a signal and change the field in that node's handler." % [obj.id, name])
@@ -3180,6 +3498,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	var o := expr(obj, target)
 	if o[1] == "":
 		return ["", ""]
+	if o[1].begins_with("Entity:") and lower.has_property(o[1].substr(7), name):
+		return _property_read(e, name, _getter_of(e), target)
 	if o[1].begins_with("Vector") and name in ["x", "y", "z", "w"]:
 		return ["%s.%s" % [o[0], name], "int" if o[1].ends_with("i") else "float"]
 	if o[1] == "Quaternion" and name in ["x", "y", "z", "w"]:
@@ -3594,6 +3914,12 @@ func _call(e: Dictionary) -> Array:
 		var own := _own_call(e, name)
 		if not own.is_empty():
 			return own
+	# `Ship.twice(3)`: a static function by its class's name
+	if not info.is_empty() and callee.k == "attr" and callee.obj.k == "name" and not locals.has(callee.obj.id) and lower._classes.has(callee.obj.id):
+		var of := lower._find_func_any(callee.obj.id, name)
+		if not of.is_empty() and of.get("static", false) and PurrLower._is_plain_helper(lower._classes[of.cls], of):
+			called[name] = true
+			return _helper_call(e, of, of.cls)
 	if info.is_empty() and lower._systems.has(fclass) and (callee.k == "name" or (callee.obj.k == "name" and callee.obj.id == fclass)):
 		var sys_info: Dictionary = lower._systems[fclass]
 		var sf := lower._find_func_any(fclass, name)
@@ -3601,19 +3927,9 @@ func _call(e: Dictionary) -> Array:
 			if _worker_called(e, sf, fclass):
 				return ["", ""]
 			sys_info.called_helpers[name] = true
-			var sargs := PackedStringArray()
-			for ai in e.args.size():
-				var ar := expr(e.args[ai])
-				var code: String = ar[0]
-				if ai < sf.params.size():
-					var p_ctx := lower.param_ctx_type(fclass, name, ai, sf.params[ai].type)
-					_check_enum_number(e.args[ai], p_ctx, ar[1])
-					if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
-						if not planning:
-							lower.note_player("param:%s.%s.%d" % [fclass, name, ai], p_ctx, ar[1])
-					elif p_ctx == "PlayerID" and ar[1] == "int":
-						code = _as_player_id(ar)
-				sargs.append(code)
+			if not _takes(e, sf):
+				return ["", ""]
+			var sargs := _given(e, sf, fclass)
 			var sret := lower.ret_ctx_type(fclass, name, sf.ret)
 			return ["%s_%s(%s)" % [fclass, name, ", ".join(sargs)], sret]
 	var args := []
@@ -3641,11 +3957,19 @@ func _call(e: Dictionary) -> Array:
 				if args.any(func(a): return a[1] == "PlayerID"):
 					_player_arith_err(e, "int")
 					return ["", ""]
+				if args.size() == 1 and args[0][1] == "bool":
+					return ["(%s ? 1 : 0)" % joined, "int"]
 				return ["int(%s)" % joined, "int"]
+			"bool":
+				if args.size() != 1:
+					return _bad_arity(e, "bool", 1)
+				return _truth(args[0], true)
 			"float":
 				if args.any(func(a): return a[1] == "PlayerID"):
 					_player_arith_err(e, "float")
 					return ["", ""]
+				if args.size() == 1 and args[0][1] == "bool":
+					return ["(%s ? 1.0 : 0.0)" % joined, "float"]
 				return ["float(%s)" % joined, "float"]
 			"is_instance_valid":
 				if args.size() != 1:
@@ -4563,7 +4887,7 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 	if lower._classes[cls].cmd_names.has(found.name) or found.get("rpc", false):
 		err(e, "PGD0072", "Simulated code can't call command `%s`. Call a helper, or send it from local code with `Simulated.send_command(node.%s, [...])`." % [name, name])
 		return ["", ""]
-	if _worker_called(e, found, cls):
+	if _worker_called(e, found, cls) or not _takes(e, found):
 		return ["", ""]
 	var key: String = "%s.%s" % [cls, found.name]
 	var n: _Needs = lower._needs.get(key, _Needs.new())
@@ -4606,6 +4930,10 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 							lower.note_player("param:%s.%s.%d" % [v[0], v[1].name, ai], vc_t, call_args[ai][1])
 			elif p_ctx == "PlayerID" and call_args[ai][1] == "int":
 				adj_texts[ai] = _as_player_id(call_args[ai])
+	for ai in lower.written_params(cls, found.name):
+		if ai < e.args.size():
+			adj_texts[ai] = _handed_itself(e.args[ai], lower.param_ctx_type(cls, found.name, ai, found.params[ai].type), found)[0]
+	adj_texts.append_array(PackedStringArray(_defaults(e, found, cls)))
 	var handed := _handed(n, cls)
 	if variants.size() > 1 or n.world == 2 or handed.any(func(a): return a is Array and a[1] == 2):
 		return _call_on(o, other, name, cls, found, variants, adj_texts)
@@ -4698,7 +5026,7 @@ func _call_on(o: String, other: String, name: String, base_cls: String, base: Di
 	var given := PackedStringArray()
 	for i in base.params.size():
 		var ptype := lower.param_gd_type(base_cls, base.name, i, base.params[i].type)
-		params.append("%s a%d" % [lower._param_type(ptype, base_cls), i])
+		params.append("%s%s a%d" % ["mut " if lower.written_params(base_cls, base.name).has(i) else "", lower._param_type(ptype, base_cls), i])
 		given.append("a%d" % i)
 	# What the versions read of the match besides the node: the caller's to hand on
 	var mine := _Needs.new()
@@ -4811,23 +5139,101 @@ func _super_call(e: Dictionary, name: String) -> Array:
 	return ["", ""]
 
 
+# Whether a call of `f` has the number of arguments it takes, those with a default left out or not: said where not
+func _takes(e: Dictionary, f: Dictionary) -> bool:
+	var least: int = f.params.filter(func(p): return not p.has("default")).size()
+	if e.args.size() >= least and e.args.size() <= f.params.size():
+		return true
+	if least == f.params.size():
+		_bad_arity(e, f.name, least)
+	else:
+		err(e, "PGD0022", "`%s` takes %d to %d arguments." % [f.name, least, f.params.size()])
+	return false
+
+
+# What a call hands `f` of `cls`: its arguments, then the defaults of the parameters it leaves out
+func _given(e: Dictionary, f: Dictionary, cls: String) -> Array:
+	var texts := []
+	var written: Dictionary = {} if lower.is_worker(f, cls) else lower.written_params(cls, f.name)
+	for ai in e.args.size():
+		var p_ctx := lower.param_ctx_type(cls, f.name, ai, f.params[ai].type)
+		var ar := _handed_itself(e.args[ai], p_ctx, f) if written.has(ai) else expr(e.args[ai])
+		var code: String = ar[0]
+		_check_enum_number(e.args[ai], p_ctx, ar[1])
+		if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
+			if not planning:
+				lower.note_player("param:%s.%s.%d" % [cls, f.name, ai], p_ctx, ar[1])
+		elif p_ctx == "PlayerID" and ar[1] == "int":
+			code = _as_player_id(ar)
+		texts.append(code)
+	return texts + _defaults(e, f, cls)
+
+
+# The defaults of the parameters a call leaves out
+func _defaults(e: Dictionary, f: Dictionary, cls: String) -> Array:
+	var texts := []
+	var written: Dictionary = lower.written_params(cls, f.name)
+	for ai in range(e.args.size(), f.params.size()):
+		var p: Dictionary = f.params[ai]
+		var p_ctx := lower.param_ctx_type(cls, f.name, ai, p.type)
+		var text := lower._expr_const(p.default, p.type, f.get("cls", cls))
+		if p_ctx == "PlayerID":
+			text = _as_player_id([text, "int"])
+		if written.has(ai):
+			text = _kept_ahead(e, text, p_ctx, "default_%d" % ai)
+		texts.append(text)
+	return texts
+
+
+# An array, a dictionary or a mesh handed to a function that changes it: the place itself, or a local of what was
+# written there, which only the function has
+func _handed_itself(a: Dictionary, p_ctx: String, f: Dictionary) -> Array:
+	while a.k == "paren":
+		a = a.e
+	if a.k in ["name", "attr", "index"]:
+		var place := expr(a, true)
+		if place[0].contains("world.Get<"):
+			err(a, "PGD0022", "`%s` changes the array it is handed, and this one is another node's. Change it in a function of that node's, and call that." % f.name)
+			return ["", ""]
+		return place
+	var r := expr(a)
+	if r[0] == "":
+		return r
+	return [_kept_ahead(a, r[0], p_ctx, "handed"), r[1]]
+
+
+# Lines written ahead under `head`, then `last`
+func _ahead_block(head: String, lines: Array, last: String, line: int) -> void:
+	_ahead.append({"text": head, "line": line})
+	_ahead.append({"text": "{", "line": line})
+	for l in lines:
+		_ahead.append({"text": "    " + l.text, "line": l.line})
+	_ahead.append({"text": "    " + last, "line": line})
+	_ahead.append({"text": "}", "line": line})
+
+
+# The elements of the array `r` added to the end of `to`, ahead: `r` is kept first, as it may be `to` itself
+func _join_ahead(e: Dictionary, to: String, type: String, r: Array) -> void:
+	var more := "more__%d_%d" % [e.line, e.col]
+	var part := "part__%d_%d" % [e.line, e.col]
+	_ahead.append({"text": "%s %s = %s;" % [lower.purr_of_ctx(type), more, r[0]], "line": e.line})
+	_ahead.append({"text": "foreach (var %s in %s) %s.Add(%s);" % [part, more, to, part], "line": e.line})
+
+
+# `text` in a local written before the line that asks, and its name
+func _kept_ahead(e: Dictionary, text: String, type: String, name: String) -> String:
+	var kept := "%s__%d_%d" % [name, e.line, e.col]
+	_ahead.append({"text": "mut %s %s = %s;" % [lower.purr_of_ctx(type), kept, text], "line": e.line})
+	return kept
+
+
 # A call of a helper of `cls`: this class's, or an ancestor's, whose component this one hands it as a parent's
 func _helper_call(e: Dictionary, f: Dictionary, cls: String, fn_name := "") -> Array:
 	if _worker_called(e, f, cls):
 		return ["", ""]
-	var texts := []
-	for ai in e.args.size():
-		var ar := expr(e.args[ai])
-		var code: String = ar[0]
-		if ai < f.params.size():
-			var p_ctx := lower.param_ctx_type(cls, f.name, ai, f.params[ai].type)
-			_check_enum_number(e.args[ai], p_ctx, ar[1])
-			if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
-				if not planning:
-					lower.note_player("param:%s.%s.%d" % [cls, f.name, ai], p_ctx, ar[1])
-			elif p_ctx == "PlayerID" and ar[1] == "int":
-				code = _as_player_id(ar)
-		texts.append(code)
+	if not _takes(e, f):
+		return ["", ""]
+	var texts := _given(e, f, cls)
 	var key: String = "%s.%s" % [cls, f.name]
 	var n: _Needs = lower._needs.get(key, _Needs.new())
 	if cls == info.name:
@@ -5976,21 +6382,9 @@ func _sys_param_call(e: Dictionary, pid: String, name: String) -> Array:
 
 
 func _sys_helper_call(e: Dictionary, pid: String, sp: Dictionary, f: Dictionary, hcls: String) -> Array:
-	if _worker_called(e, f, hcls):
+	if _worker_called(e, f, hcls) or not _takes(e, f):
 		return ["", ""]
-	var texts := []
-	for ai in e.args.size():
-		var ar := expr(e.args[ai])
-		var code: String = ar[0]
-		if ai < f.params.size():
-			var p_ctx := lower.param_ctx_type(hcls, f.name, ai, f.params[ai].type)
-			_check_enum_number(e.args[ai], p_ctx, ar[1])
-			if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
-				if not planning:
-					lower.note_player("param:%s.%s.%d" % [hcls, f.name, ai], p_ctx, ar[1])
-			elif p_ctx == "PlayerID" and ar[1] == "int":
-				code = _as_player_id(ar)
-		texts.append(code)
+	var texts := _given(e, f, hcls)
 	var key: String = "%s.%s" % [hcls, f.name]
 	var n: _Needs = lower._needs.get(key, _Needs.new())
 	var hci: Dictionary = lower._classes[hcls]

@@ -167,6 +167,9 @@ var _workers := {}       # "<Class>.<func>": the call that starts it (`worker`, 
 var _super_targets := {} # "<Class>.<func>": an ancestor's handler a child calls with `super`, written as a helper too
 var _filters := {}       # "<layer>:<mask>:<area>" of each body: its bit in Box3D's categories, in the order met
 var _layer_ops := []     # what code does to a body's layer or mask: {field, op ("set", "on", "off"), value, area}
+var _function_names := {}   # every simulated script's functions, by name (has_function)
+var _written := {}       # "<first class of the chain>.<fn>": {i: true}, the parameters it changes in place (_find_written)
+var _written_names := {} # the same by the function's name alone
 var _calls := {}         # "<Class>.<helper>": Godot.Call_<Class>_<helper>, a helper called on another node (PurrLowerCtx._call_on)
 var _player_types := {}    # "<kind>:<scope>": promoted ctx type holding PlayerID (field, static, local, param, ret, signal, view_call)
 var _player_found := {}    # "<kind>:<scope>": candidate ctx type discovered in this pass
@@ -464,6 +467,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		_cur_class = c.name
 		_declare_signals(c)
 	_cur_class = ""
+	_find_written(ordered + system_scripts)
 	_input_taken(ordered + system_scripts)
 	_declare_world_signals()
 	_discover_behavior_trees(ordered)
@@ -1271,6 +1275,142 @@ func is_command_type(t: String, ctx_cls := "") -> bool:
 
 # ---------------------------------------------------------------------------
 # Validating `_ready` bindings (`Simulated.on` / `local` / `verified` / `command`), ordering and time scale
+
+## Whether any of the project's simulated scripts has a function of this name
+func has_function(name: String) -> bool:
+	if _function_names.is_empty():
+		for owner in _classes.values() + _systems.values() + ([_input] if not _input.is_empty() else []):
+			for f in owner.funcs:
+				_function_names[f.name] = true
+	return _function_names.has(name)
+
+
+## Whether `cls`, or a class it extends, has a property `name` with a getter
+func has_property(cls: String, name: String) -> bool:
+	return has_function(PurrGDParser.GETTER % name) and not _find_func_any(cls, PurrGDParser.GETTER % name).is_empty()
+
+
+## Whether GDScript hands a value of this type as itself, so what a function does to it the caller's has: an array, a
+## dictionary, a mesh. Any other is a value, copied.
+static func by_reference(t: String) -> bool:
+	return t.begins_with("Array") or t.begins_with("Dictionary") or PACKED_ARRAYS.has(t) or t in ["Geometry.Mesh", "Geometry.MeshData"]
+
+
+# What a function is known by in `_written`: a class's with its ancestors' and children's of the same name, since a
+# call may run any of them
+func _written_key(cls: String, fn: String) -> String:
+	return "%s.%s" % [_classes[cls].chain[0] if _classes.has(cls) else cls, fn]
+
+
+## The parameters `fn` of `cls` changes in place (`to.append(x)`, `to[0] = x`, or handed to a function that does), by
+## number: `mut` in Purr
+func written_params(cls: String, fn: String) -> Dictionary:
+	return _written.get(_written_key(cls, fn), {})
+
+
+# Which parameters are changed in place, asked again until a pass over the calls finds no more
+func _find_written(classes: Array) -> void:
+	_written = {}
+	_written_names = {}
+	var more := true
+	while more:
+		more = false
+		for c in classes:
+			for f in c.funcs:
+				if not f.read:
+					continue
+				var key := _written_key(c.name, f.name)
+				for pi in f.params.size():
+					if not by_reference(f.params[pi].type) or _written.get(key, {}).has(pi):
+						continue
+					var at := _written_at(f.body, f.params[pi].name)
+					if at < 0:
+						continue
+					var set_at := _set_at(f.body, f.params[pi].name)
+					if set_at >= 0 and set_at <= at:   # its own by then: `list = list.duplicate()`, then changed
+						continue
+					if not _written.has(key):
+						_written[key] = {}
+					if not _written_names.has(f.name):
+						_written_names[f.name] = {}
+					_written[key][pi] = true
+					_written_names[f.name][pi] = true
+					more = true
+
+
+# The first line that changes what `name` holds in place, -1 for none
+func _written_at(node, name: String) -> int:
+	var at := -1
+	if node is Dictionary:
+		if node.get("k", "") == "assign" and node.target.k in ["attr", "index"] and _place_root(node.target) == name:
+			at = node.line
+		elif node.get("k", "") == "call":
+			if node.callee.k == "attr" and node.callee.name in MUTATING_METHODS and _place_root(node.callee.obj) == name:
+				at = node.line
+			elif handed_written(node).has(name):
+				at = node.line
+	elif not node is Array:
+		return -1
+	for part in (node.values() if node is Dictionary else node):
+		if part is Dictionary or part is Array:
+			var found := _written_at(part, name)
+			if found >= 0 and (at < 0 or found < at):
+				at = found
+	return at
+
+
+# The first line that sets `name` to something else, -1 for none
+func _set_at(stmts: Array, name: String) -> int:
+	for pair in _ctx_script._all_stmts(stmts):
+		if pair[0].k == "assign" and pair[0].target.k == "name" and pair[0].target.id == name:
+			return pair[0].line
+	return -1
+
+
+# The name a place starts at: `bag` of `bag.items[0]`, "" for what isn't one
+static func _place_root(e: Dictionary) -> String:
+	while e.k in ["attr", "index"]:
+		e = e.obj
+	return e.id if e.k == "name" else ""
+
+
+## The names handed under `node` to a function that changes what it is handed, by the function's name alone
+func handed_written(node) -> Dictionary:
+	var out := {}
+	if node is Dictionary:
+		if node.get("k", "") == "call" and node.callee.k in ["name", "attr"]:
+			var taken: Dictionary = _written_names.get(node.callee.id if node.callee.k == "name" else node.callee.name, {})
+			for i in taken:
+				if i < node.args.size() and _place_root(node.args[i]) != "":
+					out[_place_root(node.args[i])] = true
+	elif not node is Array:
+		return out
+	if _written_names.is_empty():
+		return out
+	for part in (node.values() if node is Dictionary else node):
+		if part is Dictionary or part is Array:
+			out.merge(handed_written(part))
+	return out
+
+
+# A parameter as Purr takes it: `mut` where the function changes what it was handed. One the function sets, or a value
+# it changes, is a local of its own from the start, in `pre`
+func _param_text(cls: String, f: Dictionary, pi: int, purr: String, pre: Array) -> String:
+	var p: Dictionary = f.params[pi]
+	if is_input(p.type):
+		return "%s %s" % [purr, p.name]
+	if written_params(cls, f.name).has(pi):
+		if _set_at(f.body, p.name) >= 0:
+			_error(p.get("line", f.line), p.get("col", 1), "PGD0056", "`%s` changes the `%s` it is handed, then sets `%s` to another. Give the other a name of its own: `var next_%s := ...`." % [f.name, p.name, p.name, p.name])
+		return "mut %s %s" % [purr, p.name]
+	# A node's fields set (`wheel.brake = 3.0`) are the node's: the parameter still names it
+	var changed: bool = _set_at(f.body, p.name) >= 0 if param_ctx_type(cls, f.name, pi, p.type).begins_with("Entity") \
+		else _assigned(f.body).has(p.name) or handed_written(f.body).has(p.name)
+	if changed:
+		pre.append("mut %s %s = %s__given;" % [purr, p.name, p.name])
+		return "%s %s__given" % [purr, p.name]
+	return "%s %s" % [purr, p.name]
+
 
 func _find_func_any(cls: String, name: String) -> Dictionary:
 	if _classes.has(cls):
@@ -3190,6 +3330,7 @@ func _helper(info: Dictionary, f: Dictionary, fn_name := "") -> void:
 	var ctx := _new_ctx(info, f, "helper")
 	ctx.run(f.body)
 	var params := []
+	var pre := []
 	for pi in f.params.size():
 		var p: Dictionary = f.params[pi]
 		var ptype := param_gd_type(info.name, f.name, pi, p.type)
@@ -3197,7 +3338,7 @@ func _helper(info: Dictionary, f: Dictionary, fn_name := "") -> void:
 		if t == "":
 			_type_error(p.get("line", f.line), p.get("col", 1), "PGD0056", "`%s` parameter `%s`" % [f.name, p.name], ptype, "%s: float" % p.name)
 			return
-		params.append("%s %s" % [t, p.name])
+		params.append(_param_text(info.name, f, pi, t, pre))
 	var n: RefCounted = _needs.get("%s.%s" % [info.name, f.name], ctx.needs)
 	params.append_array(_params(info, n, "helper"))
 	var ret := "void"
@@ -3213,7 +3354,7 @@ func _helper(info: Dictionary, f: Dictionary, fn_name := "") -> void:
 		_error(f.line, 1, "PGD0058", "`%s` can't both await and return a value. Remove the return value." % f.name)
 		return
 	var out_name := fn_name if fn_name != "" else "%s_%s" % [info.name, f.name]
-	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % ["async " if ctx.awaits else "", ret, out_name, ", ".join(params)], [])
+	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % ["async " if ctx.awaits else "", ret, out_name, ", ".join(params)], pre)
 
 
 # ---------------------------------------------------------------------------
@@ -6573,6 +6714,7 @@ func _input_function(f: Dictionary) -> void:
 	ctx.assigned = _assigned(f.body)
 	ctx.ret_type = ret_ctx_type(_input.name, f.name, f.ret)
 	var params := ["%s playerInput" % _input.name]
+	var pre := []
 	for pi in f.params.size():
 		var p: Dictionary = f.params[pi]
 		check_name(p)
@@ -6581,7 +6723,7 @@ func _input_function(f: Dictionary) -> void:
 			_type_error(p.line, p.col, "PGD0056", "`%s` parameter `%s`" % [f.name, p.name], p.type, "%s: float" % p.name)
 			return
 		ctx.locals[p.name] = param_ctx_type(_input.name, f.name, pi, p.type)
-		params.append("%s %s" % [t, p.name])
+		params.append(_param_text(_input.name, f, pi, t, pre))
 	ctx.run(f.body)
 	if ctx.awaits or ctx.needs.key() != _needs_new().key():
 		_error(f.line, 1, "PGD0117", "Simulated code calls `%s.%s`, so it may read only the input's own fields and what it is passed. Pass what else it needs as a parameter." % [_input.name, f.name])
@@ -6592,7 +6734,7 @@ func _input_function(f: Dictionary) -> void:
 		if ret == "":
 			_error(f.line, 1, "PGD0057", "`%s` can't return %s. Return a type the match supports, such as `float` or `Vector3`." % [f.name, f.ret])
 			return
-	_emit_body(ctx, f, _input.file, "\n%s %s_%s(%s)" % [ret, _input.name, f.name, ", ".join(params)], [])
+	_emit_body(ctx, f, _input.file, "\n%s %s_%s(%s)" % [ret, _input.name, f.name, ", ".join(params)], pre)
 
 
 ## The runner's sampler of what the code asks of the camera and the screen, a GDScript compiled where the game runs:
@@ -7104,6 +7246,7 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 	ctx.assigned = _assigned(f.body)
 	ctx.ret_type = ret_ctx_type(sys.name, f.name, f.ret)
 	var params := []
+	var pre := []
 	for pi in f.params.size():
 		var p: Dictionary = f.params[pi]
 		var ptype := param_gd_type(sys.name, f.name, pi, p.type)
@@ -7115,7 +7258,7 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 		ctx.local_keys[p.name] = "param:%s.%s.%d" % [sys.name, f.name, pi]
 		if p.type != "":
 			ctx.local_raw_types[p.name] = p.type
-		params.append("%s %s" % [t, p.name])
+		params.append(_param_text(sys.name, f, pi, t, pre))
 	ctx.run(f.body)
 	var ret := "void"
 	var rtype := ret_gd_type(sys.name, f.name, f.ret)
@@ -7124,7 +7267,7 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 		if ret == "":
 			_error(f.line, 1, "PGD0057", "`%s` can't return %s. Return a type the match supports, such as `float` or `Vector3`." % [f.name, rtype])
 			return
-	_emit_body(ctx, f, sys.file, "\n%s %s_%s(%s)" % [ret, sys.name, f.name, ", ".join(params)], [])
+	_emit_body(ctx, f, sys.file, "\n%s %s_%s(%s)" % [ret, sys.name, f.name, ", ".join(params)], pre)
 
 
 # ---------------------------------------------------------------------------
