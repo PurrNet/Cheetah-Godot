@@ -215,7 +215,8 @@ Tick **Rewind** in the Inspector of each body that can be shot (or set `Rewind =
 - **100 pixels are a meter** to the match's physics, whose slop (half a pixel), speeds at rest and greatest speed are
   a meter's. A Godot 2D game's bodies are tens of pixels, which suits it.
 - **A character keeps a pixel** from what it stands on and walks into, where Godot's keeps its **Safe Margin** (0.08);
-  a character that starts touching something is moved a pixel up first. Movement uses the character's own baked collision mask,
+  a character that starts in something, or touching it, first goes the shortest way out, half of it a tick (in the Floating motion mode, back the way it came).
+  Movement uses the character's own baked collision mask,
   including on characters spawned from packed scenes.
 - **Moving a lift by writing its position** places it at the next position each tick. Rigid cargo can slip
   through a thin lift if the lift moves farther each tick than the solver can push the cargo out. Try a

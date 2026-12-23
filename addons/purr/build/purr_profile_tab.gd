@@ -7,6 +7,8 @@ class_name PurrProfileTab
 extends VBoxContainer
 
 const RECORD_SETTING := "cheetah/profiler/record"
+const ROW := &"row"   # an item's meta: the system or view it shows
+const PARTS := {"systems": "Systems (per tick)", "views": "Views (per frame)"}   # what a read lists, each under its heading
 const SPANS := [1.0, 5.0, 0.0]   # seconds; 0: since Clear
 
 var session: EditorDebuggerSession
@@ -104,8 +106,8 @@ func _base() -> Dictionary:
 
 
 func _show() -> void:
-	_tree.clear()
 	if _reads.size() < 1:
+		_tree.clear()
 		return
 	var last: Dictionary = _reads.back().profile
 	var base := _base()
@@ -120,16 +122,16 @@ func _show() -> void:
 	if again > 0:   # a client's rollbacks: ticks run again after a correction, among the ticks above
 		var again_ms := float(last.get("again_ms", 0.0)) - float(base.get("again_ms", 0.0))
 		_summary.text += " %d of them were rerun after a correction: %.3f ms total, %.3f a tick." % [again, again_ms, again_ms / again]
-	var root := _tree.create_item()
-	for part in ["systems", "views"]:
-		var head := _tree.create_item(root)
-		head.set_text(0, "Systems (per tick)" if part == "systems" else "Views (per frame)")
+	var heads := _heads()
+	for part: String in PARTS:
 		var rows := _rows(last.get(part, []), base.get(part, []), ticks)
 		var whole := 0.0
 		for r in rows:
 			whole += r.ms
-		for r in rows:
-			var item := _tree.create_item(head)
+		var items := _items(heads.pop_front(), rows)
+		for i in rows.size():
+			var r: Dictionary = rows[i]
+			var item := items[i]
 			var at := PurrProfile.place(r.file, r.line, _map)
 			item.set_text(0, r.name + ("   " + at.path.get_file() + ":" + str(at.line) if not at.is_empty() else ""))
 			item.set_metadata(0, at if not at.is_empty() else {"path": r.file, "line": r.line})
@@ -142,6 +144,36 @@ func _show() -> void:
 			item.set_text(5, "%.2f" % (float(r.runs) / max(ticks, 1)) if part == "systems" else "1")
 			for c in range(1, 6):
 				item.set_text_alignment(c, HORIZONTAL_ALIGNMENT_RIGHT)
+
+
+# The item of each of PARTS' headings, made with the first read
+func _heads() -> Array[TreeItem]:
+	if _tree.get_root() == null:
+		var root := _tree.create_item()
+		for heading: String in PARTS.values():
+			_tree.create_item(root).set_text(0, heading)
+	return _tree.get_root().get_children()
+
+
+# An item under `head` for each row, in their order. A row keeps its item from one read to the next: a double-click
+# opens the one its first click selected
+func _items(head: TreeItem, rows: Array) -> Array[TreeItem]:
+	var had := {}
+	for item in head.get_children():
+		had[item.get_meta(ROW)] = item
+	var items: Array[TreeItem] = []
+	for r: Dictionary in rows:
+		var item: TreeItem = had.get(r.name)
+		had.erase(r.name)
+		if item == null:
+			item = _tree.create_item(head, items.size())
+			item.set_meta(ROW, r.name)
+		elif item.get_index() != items.size():
+			item.move_before(head.get_child(items.size()))
+		items.append(item)
+	for gone: TreeItem in had.values():
+		gone.free()
+	return items
 
 
 # Each row's runs and milliseconds since the base read, slowest first; a row that's another declaration since (its
@@ -170,4 +202,5 @@ func _open() -> void:
 		return
 	var res := load(at.path) if String(at.path).begins_with("res://") else null
 	if res is Script:
+		EditorInterface.set_main_screen_editor("Script")
 		EditorInterface.edit_script(res, max(int(at.line), 1))

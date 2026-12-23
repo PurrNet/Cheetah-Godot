@@ -4,7 +4,6 @@
 
 Press the **backquote** key (the one with **~** on a US keyboard) while playing a development build. Type
 `help` and press **Enter** to see the commands in this game. The match keeps running while you type.
-
 | Key | Action |
 |---|---|
 | **Tab** / **Shift+Tab** | Cycle forward or back through matches at the caret. Later arguments stay in place. |
@@ -74,13 +73,16 @@ func set_fov(degrees: float) -> void:
 Attach this script to the camera. Try `set_fov 30*2` or `bind F7 set_fov 75`.
 
 Look for `[local]` in `help`. Instance commands need one live receiver. If several objects share the
-same command, put it on a single controller that chooses the object. A method can return a string to
-show a reply in the console.
+same command, put it on a single controller that chooses the object.
+
+A method can return a string to show a reply in the console.
 
 ## Enter values and expressions
 
 The hint below the field shows the current argument's name and type. **Tab** offers matching enum values
-and booleans. Numbers and individual vector components accept `+`, `-`, `*`, `/` and parentheses.
+and booleans.
+
+Numbers and individual vector components accept `+`, `-`, `*`, `/` and parentheses.
 Group expressions containing spaces in parentheses, as in `(10 + 5)`. An integer argument needs a whole
 result. A failed calculation sends nothing.
 
@@ -96,7 +98,9 @@ doesn't receive it.
 
 Shortcuts are saved locally for this game and survive a restart. They run only on a keypress. Match commands still
 check ownership. A saved `@` ID may no longer exist in a new match. Omit the ID if you want to use whichever
-single gun you own at the time. Command history lasts for this play session.
+single gun you own at the time.
+
+Command history lasts for this play session.
 
 ## Which builds have the console
 

@@ -196,7 +196,7 @@ public partial class Menu : Control
 A simulated class may hear it as an event of the match's kind too, in a static method:
 `[On<Events.Disconnected>, Local] static void Gone(Events.Disconnected gone)`, with `gone.Reason` and `gone.Message`.
 
-| C# | GDScript | TypeScript | What happened |
+| C#, C++ | GDScript | TypeScript | What happened |
 |---|---|---|---|
 | `Left` | `LEFT` | `"left"` | This machine left |
 | `TimedOut` | `TIMED_OUT` | `"timed-out"` | The host never answered, or stopped. `message` says the address and what to check |

@@ -171,7 +171,7 @@ func _ready() -> void:
 			Session.start())    # This menu returns to solo after a room refusal.
 ```
 
-| C# | GDScript | TypeScript | What happened |
+| C#, C++ | GDScript | TypeScript | What happened |
 |---|---|---|---|
 | `Left` | `LEFT` | `"left"` | This machine left |
 | `TimedOut` | `TIMED_OUT` | `"timed-out"` | The host never answered, or stopped. `message` says the address and what to check |

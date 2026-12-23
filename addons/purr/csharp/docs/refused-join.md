@@ -34,7 +34,7 @@ purr: a join was refused: the joiner's build of the game is not this one
 
 A match also turns a joiner away for reasons that are no fault of the build, each with a message to show:
 
-| C# | GDScript | TypeScript | What happened |
+| C#, C++ | GDScript | TypeScript | What happened |
 |---|---|---|---|
 | `WrongBuild` | `WRONG_BUILD` | `"wrong-build"` | The builds differ: the rest of this page |
 | `Full` | `FULL` | `"full"` | No player's place is left, or a dedicated server has no room |

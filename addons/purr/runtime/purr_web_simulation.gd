@@ -361,6 +361,7 @@ var _slot_pres := {}      # slot -> [source_node, scene_id, part_node, part_root
 var _seen_levels := {}    # "birth:lineage" -> source_node (<= -2)
 var _prev_owners := {}    # slot -> int player
 var _slot_parent := {}    # slot -> int parent_slot (-1 when none)
+var _prev_places := {}    # slot -> where the match last had it, as [11], [13] or [15] give it
 var _prev_wheels := {}    # slot -> the bytes of its wheel's place and turn
 var _prev_fields := {}    # slot -> what _push_changes keeps of its watched components
 var _prev_singletons := {} # ...and of the watched singletons
@@ -804,6 +805,7 @@ func view_step() -> Array:
 				_slot_pres[slot] = sig
 				_slot_parent.erase(slot)
 				_prev_fields.erase(slot)
+				_prev_places.erase(slot)
 				_prev_wheels.erase(slot)
 				spawned_items.append([ent, key, pres])
 			shown_rows.append([idx, slot, ent])
@@ -870,6 +872,7 @@ func view_step() -> Array:
 		var p_slot := row_slots[p_row] if p_row != PurrPacket.NONE and p_row >= 0 and p_row < row_slots.size() else -1
 		if int(_slot_parent.get(slot, -1)) != p_slot:
 			_slot_parent[slot] = p_slot
+			_prev_places.erase(slot) # Its place is by another node from here
 			parent_changes.append(slot)
 			parent_changes.append(p_slot)
 
@@ -891,28 +894,34 @@ func view_step() -> Array:
 					poses.append(slot)
 					poses.append(bones)
 					poses.append(tracks.to_float32_array())
+		# Its place, where the match has another than it last had: one that code outside the simulation set stands till then
 		if comps.has("Box3D.Body"):
 			var b3: Dictionary = comps["Box3D.Body"]
 			var p: Vector3 = b3.get("position", Vector3.ZERO)
 			var r: Quaternion = b3.get("rotation", Quaternion.IDENTITY)
-			b3_s.append(slot)
-			b3_v.append(p.x); b3_v.append(p.y); b3_v.append(p.z)
-			b3_v.append(r.x); b3_v.append(r.y); b3_v.append(r.z); b3_v.append(r.w)
+			var at := PackedFloat32Array([p.x, p.y, p.z, r.x, r.y, r.z, r.w])
+			if _prev_places.get(slot) != at:
+				_prev_places[slot] = at
+				b3_s.append(slot)
+				b3_v.append_array(at)
 		elif comps.has("Box2D.Body"):
 			var b2: Dictionary = comps["Box2D.Body"]
 			var p2: Vector2 = b2.get("position", Vector2.ZERO)
-			var ang: float = float(b2.get("angle", 0.0))
-			b2_s.append(slot)
-			b2_v.append(p2.x); b2_v.append(p2.y); b2_v.append(ang)
+			var at := PackedFloat32Array([p2.x, p2.y, float(b2.get("angle", 0.0))])
+			if _prev_places.get(slot) != at:
+				_prev_places[slot] = at
+				b2_s.append(slot)
+				b2_v.append_array(at)
 		elif comps.has("Transform"):
 			var tr: Dictionary = comps["Transform"]
 			var tp: Vector3 = tr.get("localPosition", Vector3.ZERO)
 			var tq: Quaternion = tr.get("localRotation", Quaternion.IDENTITY)
 			var ts: Vector3 = tr.get("localScale", Vector3.ONE)
-			tr_s.append(slot)
-			tr_v.append(tp.x); tr_v.append(tp.y); tr_v.append(tp.z)
-			tr_v.append(tq.x); tr_v.append(tq.y); tr_v.append(tq.z); tr_v.append(tq.w)
-			tr_v.append(ts.x); tr_v.append(ts.y); tr_v.append(ts.z)
+			var at := PackedFloat32Array([tp.x, tp.y, tp.z, tq.x, tq.y, tq.z, tq.w, ts.x, ts.y, ts.z])
+			if _prev_places.get(slot) != at:
+				_prev_places[slot] = at
+				tr_s.append(slot)
+				tr_v.append_array(at)
 
 		var cur_own := int((comps["Owner"] as Dictionary).get("player", 0)) if comps.has("Owner") else 0
 		if int(_prev_owners.get(slot, 0)) != cur_own:
@@ -980,6 +989,7 @@ func view_step() -> Array:
 			_prev_owners.erase(gs)
 			_slot_parent.erase(gs)
 			_prev_fields.erase(gs)
+			_prev_places.erase(gs)
 			_prev_wheels.erase(gs)
 			_free_slots.append(gs)
 	for ck in current_shown:
@@ -1451,6 +1461,7 @@ func _reset_diff() -> void:
 	_seen_levels.clear()
 	_prev_owners.clear()
 	_slot_parent.clear()
+	_prev_places.clear()
 	_prev_wheels.clear()
 	_prev_fields.clear()
 	_prev_singletons.clear()

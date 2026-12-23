@@ -9,6 +9,7 @@ const CS_SETTING := "cheetah/purr_cs_path"
 
 var _dock: PurrDock
 var _schedule: PurrScheduleWindow
+var _tints := PurrLineTints.new()
 var _checking := false
 var _edits: RefCounted   # the host's edits in every editor of its match (notes/shared-play.md)
 
@@ -80,7 +81,7 @@ func _enter_tree() -> void:
 	resource_saved.connect(_saved)
 	_actions = _input_map()
 	ProjectSettings.settings_changed.connect(_settings_changed)
-	EditorInterface.get_script_editor().editor_script_changed.connect(_highlight)
+	EditorInterface.get_script_editor().editor_script_changed.connect(_script_opened)
 	_export = PurrExport.new()
 	add_export_plugin(_export)
 	_debugger = PurrDebugger.new()
@@ -194,7 +195,8 @@ func _exit_tree() -> void:
 	PurrToolchain.the().stop()
 	resource_saved.disconnect(_saved)
 	ProjectSettings.settings_changed.disconnect(_settings_changed)
-	EditorInterface.get_script_editor().editor_script_changed.disconnect(_highlight)
+	EditorInterface.get_script_editor().editor_script_changed.disconnect(_script_opened)
+	_tints.clear()
 	if _export:
 		remove_export_plugin(_export)
 		_export = null
@@ -307,32 +309,12 @@ func _settings_changed() -> void:
 	_run_async(false)
 
 
+func _script_opened(_script: Script) -> void:
+	_tints.refresh()
+
+
 var _actions := ""
-var _diagnostics: Array = []
-var _marked: Array = []   # [CodeEdit, line] given a background: cleared at the next check
-const ERROR_LINE := Color(0.9, 0.2, 0.2, 0.25)
-const WARNING_LINE := Color(0.9, 0.7, 0.1, 0.2)
 
-
-## Each problem's line in the scripts open in the script editor, tinted (an error red, a warning amber), until the next
-## check; a script opened later is tinted as it opens
-func _highlight(_script = null) -> void:
-	for m in _marked:
-		if is_instance_valid(m[0]) and m[1] < (m[0] as CodeEdit).get_line_count():
-			(m[0] as CodeEdit).set_line_background_color(m[1], Color(0, 0, 0, 0))
-	_marked.clear()
-	var editor := EditorInterface.get_script_editor()
-	var scripts := editor.get_open_scripts()
-	var views := editor.get_open_script_editors()
-	for i in mini(scripts.size(), views.size()):
-		var code := views[i].get_base_editor() as CodeEdit
-		if code == null:
-			continue
-		for d in _diagnostics:
-			var line: int = d.line - 1
-			if d.file == scripts[i].resource_path and line >= 0 and line < code.get_line_count():
-				code.set_line_background_color(line, ERROR_LINE if d.severity == "error" else WARNING_LINE)
-				_marked.append([code, line])
 
 static func _input_map() -> String:
 	var out := PackedStringArray()
@@ -454,8 +436,7 @@ func _built(build: PurrBuild) -> void:
 
 func _present_result(build: PurrBuild, full: bool, ok: bool) -> void:
 	_dock.show_result(build, full)
-	_diagnostics = build.diagnostics
-	_highlight()
+	_tints.show(build.diagnostics, build.texts)
 	var errors := 0
 	for d in build.diagnostics:
 		if d.severity == "error":

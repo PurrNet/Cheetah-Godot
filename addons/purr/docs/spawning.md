@@ -251,6 +251,4 @@ func _fall(_delta: float) -> void:
 Call it in the same tick as the move: a respawn, a portal, wrapping round the screen's edge. Another object is snapped
 through a reference to it.
 
-`Simulated.snap(other)`, `other` another simulated node or a field that names one. Call it directly in a tick or node signal handler.
-From a whole-match handler such as `Simulated.player_joined` or `Events.round_over`, emit a signal declared on
-the node and snap in that signal's `Simulated.on` handler. Helpers cannot snap either.
+`Simulated.snap(other)`, `other` another simulated node or a field that names one.

@@ -126,6 +126,11 @@ const WORKER_VALUES := 8
 
 var _changed_taps: Dictionary = {} # key -> "[Embed] local event(...) ... { }"
 
+## What each mesh's faces are as a MeshCollider's fields, and each height map as a HeightFieldCollider's, worked out once
+## however many bodies have it, and the files those name, by file name: a big mesh's bytes or a height map's, which the
+## build puts beside the text (PurrBuild.write_meshes)
+var mesh_fields := {}
+var mesh_files := {}
 var _out: PackedStringArray = []
 var _from: Array = []
 var _file := ""
@@ -605,6 +610,8 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_actions(actions)
 	_screen_types()
 	_resolve_tick_order()
+	for line in mesh_assets(mesh_files):
+		_emit(line, "", 0)
 	text = _resolve_filters("\n".join(_out) + "\n")
 	lines = _from
 	_check_local_methods(ordered)
@@ -4614,7 +4621,11 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 	for s in body.get("shapes", []):
 		var problem := ""
 		var code := "PGD0087"
-		if s.kind == "Unsupported":
+		if s.kind == "Mesh" and s.faces.size() > 3 * (1 << 20):   # MESH_MOST (packages/box3d/bridge.c)
+			problem = "%s has a ConcavePolygonShape3D of %d triangles, and the match takes up to 1,048,576 in one. Split the mesh into several, each its own CollisionShape3D." % [path, s.faces.size() / 3]
+		elif s.kind == "HeightField" and s.columns * s.rows > 2049 * 2049:   # HEIGHTS_MOST (packages/box3d/bridge.c)
+			problem = "%s has a HeightMapShape3D of %d by %d heights, and the match takes up to 2049 by 2049 in one. Split the map into several StaticBody3Ds." % [path, s.columns, s.rows]
+		elif s.kind == "Unsupported":
 			problem = "%s's %s is a %s, which isn't supported. Use a box, sphere, capsule, cylinder, convex, concave polygon or height map shape." % [path, s.path, s["class"]]
 		elif s.kind in ["Mesh", "HeightField"] and body.type != "Static":
 			code = "PGD0088"
@@ -4643,13 +4654,10 @@ func _height_fields(n: Dictionary) -> void:
 		var k: Vector3 = scale * (s.get("scale", Vector3.ONE) as Vector3)
 		var corner := Vector3(-(s.columns - 1) / 2.0, 0.0, -(s.rows - 1) / 2.0) * k
 		var place: Vector3 = at + turn * ((s.offset as Vector3) * scale + (s.rotation as Quaternion) * corner)
-		var heights: Array = s.heights
-		var low: float = heights.min() if not heights.is_empty() else 0.0
-		var high: float = heights.max() if not heights.is_empty() else 1.0
-		if high <= low:
-			high = low + 1.0
-		var f := PackedStringArray(["heights = [%s]" % ", ".join(heights.map(func(h): return _float(h))),
-			"columns = %d" % s.columns, "rows = %d" % s.rows, "minimumHeight = " + _float(low), "maximumHeight = " + _float(high)])
+		var map := [s.columns, s.rows, s.heights]
+		if not mesh_fields.has(map):
+			mesh_fields[map] = _terrain_fields(s.columns, s.rows, s.heights)
+		var f := PackedStringArray([mesh_fields[map]])
 		if not k.is_equal_approx(Vector3.ONE):
 			f.append("scale = " + _float3(k))
 		if s.has("friction"):
@@ -4663,6 +4671,91 @@ func _height_fields(n: Dictionary) -> void:
 ## The shapes of a node's body past its first of a kind, each the components of a Box3D.Part's entity but its `Part`
 func _parts(n: Dictionary) -> Array:
 	return _shapes(n).slice(1)
+
+
+## The line of the game that names each of `files` (mesh_files)
+static func mesh_assets(files: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	for file: String in files:
+		out.append("asset List<byte> %s = \"meshes/%s\";" % [file.get_basename(), file])
+	return out
+
+
+# The name of a file of the build's by its bytes, which it keeps
+func _file_of(called: String, bytes: PackedByteArray, extension: String) -> String:
+	var hashing := HashingContext.new()
+	hashing.start(HashingContext.HASH_SHA256)
+	hashing.update(bytes)
+	var name := called + "_" + hashing.finish().hex_encode().left(32)
+	mesh_files[name + extension] = bytes
+	return name
+
+
+# A height map as its collider has it: a file, as Unity's export writes a terrain (notes/unity/terrain-export.md), but
+# saying its squares are cut Godot's way (2). A height that isn't a number is Godot's way to cut a hole: every square it's
+# a corner of is one.
+func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array) -> String:
+	var heights := map.duplicate()
+	var low := INF
+	var high := -INF
+	var missing := PackedInt32Array()
+	for i in heights.size():
+		var h := heights[i]
+		if is_nan(h):
+			missing.append(i)
+		else:
+			low = minf(low, h)
+			high = maxf(high, h)
+	if low > high:
+		low = 0.0
+		high = 0.0
+	if high <= low:
+		high = low + 1.0
+	var holes := PackedByteArray()
+	if not missing.is_empty():
+		holes.resize((columns - 1) * (rows - 1))
+	for i in missing:
+		heights[i] = low
+		for z in range(maxi(i / columns - 1, 0), mini(i / columns, rows - 2) + 1):
+			for x in range(maxi(i % columns - 1, 0), mini(i % columns, columns - 2) + 1):
+				holes[x + z * (columns - 1)] = 1
+	var bytes := "PURRTERR".to_ascii_buffer()
+	bytes.append_array(PackedInt32Array([2, columns, rows, holes.size()]).to_byte_array())
+	bytes.append_array(PackedFloat32Array([1, 1, 1]).to_byte_array())
+	bytes.append_array(heights.to_byte_array())
+	bytes.append_array(holes)
+	return "baked = %s, minimumHeight = %s, maximumHeight = %s" % [_file_of("GodotTerrain", bytes, ".terrain"), _float(low), _float(high)]
+
+
+# A mesh's triangles as its collider has them: written there, or a big one's file, as Unity's export writes one
+# (notes/unity/mesh-export.md), which no number of is text for the compiler to read.
+# Godot's faces are clockwise from the front, Box3D's counterclockwise: each triangle turned over. Godot has three points a
+# triangle, and Box3D takes an edge for an inner one, which nothing catches on, by the points its two triangles share:
+# each place is one point (-0.0 is 0.0's, by the sum)
+func _mesh_fields(faces: PackedVector3Array) -> String:
+	var places := {}
+	var corners := PackedInt32Array()
+	corners.resize(faces.size() - faces.size() % 3)
+	for t in range(0, corners.size(), 3):
+		corners[t] = places.get_or_add(faces[t] + Vector3.ZERO, places.size())
+		corners[t + 1] = places.get_or_add(faces[t + 2] + Vector3.ZERO, places.size())
+		corners[t + 2] = places.get_or_add(faces[t + 1] + Vector3.ZERO, places.size())
+	if places.size() * 12 + corners.size() * 4 < 4096:   # As the compiler has it (KEPT_LEAST)
+		return "vertices = [%s], indices = [%s]" % [", ".join(places.keys().map(func(p: Vector3) -> String: return _float3(p))),
+			", ".join(Array(corners).map(func(i: int) -> String: return str(i)))]
+	var points := PackedFloat32Array()   # 32-bit whatever Godot's Vector3 is
+	points.resize(places.size() * 3)
+	var at := 0
+	for p: Vector3 in places:
+		points[at] = p.x
+		points[at + 1] = p.y
+		points[at + 2] = p.z
+		at += 3
+	var bytes := "PURRMESH".to_ascii_buffer()
+	bytes.append_array(PackedInt32Array([1, places.size(), corners.size(), 0]).to_byte_array())
+	bytes.append_array(points.to_byte_array())
+	bytes.append_array(corners.to_byte_array())
+	return "baked = " + _file_of("GodotMesh", bytes, ".mesh")
 
 
 # A body's shapes, scaled as the node and the CollisionShape3D are, grouped so that the first group holds one of each
@@ -4686,16 +4779,9 @@ func _shapes(n: Dictionary) -> Array:
 				if not k.is_equal_approx(Vector3.ONE):
 					f.append("scale = " + _float3(k))
 			"Mesh":
-				# Godot's faces are clockwise from the front, Box3D's counterclockwise: each triangle turned over
-				var corners := []
-				var indices := []
-				var faces: Array = s.faces
-				for t in range(0, faces.size() - 2, 3):
-					for v in [faces[t], faces[t + 2], faces[t + 1]]:
-						indices.append(str(corners.size()))
-						corners.append(_float3(v))
-				f.append("vertices = [%s]" % ", ".join(corners))
-				f.append("indices = [%s]" % ", ".join(indices))
+				if not mesh_fields.has(s.faces):
+					mesh_fields[s.faces] = _mesh_fields(s.faces)
+				f.append(mesh_fields[s.faces])
 				if not k.is_equal_approx(Vector3.ONE):
 					f.append("scale = " + _float3(k))
 			"Box": f.append("size = " + _float3((s.size as Vector3) * k))
@@ -5445,18 +5531,24 @@ system Godot_CharacterRides(Box2D.Physics physics, mut Box2D.Body body, mut Godo
         ride = under.position + float2(arm.x * c - arm.y * s, arm.x * s + arm.y * c) - at;
     }
     character.floorVelocity = ride / time.dt;
-    if (Math.LengthSq(ride) < 0.000001) return;
+    if (Math.LengthSq(ride) < Godot.Characters.NoMoveSq) return;
     mut var filter = Box2D.QueryFilter { };
     if (world.TryGet<Box2D.CollisionFilter>(this, out var its)) filter = Box2D.QueryFilter { mask = its.mask };
     filter.oneWay = true;
-    bool met = Godot.Characters.CastCharacter(physics, body, character, at, ride, out var hit, filter);
-    if (met && hit.entity != on && Math.Dot(hit.normal, ride) < 0.0) ride = ride * hit.fraction;
+    if (Godot.Characters.CastPast(physics, body, character, at, ride, on, out var hit, filter)) ride = ride * hit.fraction;
     body.velocity += ride / time.dt;
     character.realVelocity += ride / time.dt; // @real
 }
 
 namespace Godot.Characters
 {
+    const float Gap = %s; // What a character keeps between it and what it meets, in pixels
+    const float Slop = %s; // How short of what it meets a cast stops, which is Box2D's, in pixels
+    const float NoMoveSq = 0.000001; // A shorter move than this is none: its length squared, in pixels
+    const float NoNormalSq = 0.5; // A normal is 1 long, or 0 where there is none: between the two, squared
+    const float WayOutShare = 0.5; // Of the way out, in one tick: the other goes too where that's a character
+    const float AlongIt = 0.0001; // A move less far than this into something goes along it, in pixels
+
     GodotCollision2D LastSlid(GodotCharacter2D c) // @slid
     { // @slid
         if (c.slid.count == 0) return default; // @slid
@@ -5471,13 +5563,13 @@ namespace Godot.Characters
         float2 from = body.position + body.velocity * dt; // @move
         mut GodotCollision2D met = default; // @move
         mut float2 travel = motion; // @move
-        if (Math.LengthSq(motion) < 0.000001) return met; // @move
+        if (Math.LengthSq(motion) < NoMoveSq) return met; // @move
         if (CastCharacter(physics, body, c, from, motion, out var hit, filter)) // @move
         { // @move
-            float2 n = Math.LengthSq(hit.normal) < 0.5 ? -Math.Normalize(motion) : hit.normal; // @move
+            float2 n = StartsIn(hit) ? -Math.Normalize(motion) : hit.normal; // @move
             if (Math.Dot(n, motion) < 0.0) // @move
             { // @move
-                travel = motion * hit.fraction + n * %s; // @move
+                travel = motion * hit.fraction + n * Slop; // @move
                 met = GodotCollision2D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = motion - travel }; // @move
             } // @move
         } // @move
@@ -5492,13 +5584,89 @@ namespace Godot.Characters
         return physics.Cast(Box2D.Box { size = c.size, offset = c.offset }, from, body.angle, from + motion, out hit, body, false, filter);
     }
 
+    // All of what it meets on that way, the nearest first
+    bool CastAllCharacter(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, out List<Box2D.RayHit> hits, Box2D.QueryFilter filter)
+    {
+        if (c.shape == 1) return physics.CastAll(Box2D.Circle { radius = c.radius, offset = c.offset }, from, body.angle, from + motion, out hits, body, false, filter);
+        if (c.shape == 2) return physics.CastAll(Box2D.Capsule { a = c.a, b = c.b, radius = c.radius }, from, body.angle, from + motion, out hits, body, false, filter);
+        return physics.CastAll(Box2D.Box { size = c.size, offset = c.offset }, from, body.angle, from + motion, out hits, body, false, filter);
+    }
+
+    // It starts in what it met, or as close as a slop to it: no normal says which way is out
+    bool StartsIn(Box2D.RayHit hit)
+    {
+        return Math.LengthSq(hit.normal) < NoNormalSq;
+    }
+
+    // The shortest way out of a part it starts in to the gap it keeps, a share of it: from where it is, as the last step left the part
+    float2 WayOutOf(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, Entity part)
+    {
+        var apart = physics.Distance(body, at, body.angle, part);
+        float2 n = apart.overlapped ? -apart.normal : apart.normal;
+        // No step has had it yet, so nothing says which way is out
+        if (!apart.valid || Math.LengthSq(n) < NoNormalSq) return c.up * Gap;
+        return n * ((Gap - apart.distance) * WayOutShare);
+    }
+
+    float2 NormalOf(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, Box2D.RayHit hit)
+    {
+        return StartsIn(hit) ? Math.Normalize(WayOutOf(physics, body, c, at, hit.part)) : hit.normal;
+    }
+
+    // The way out of all it starts in, as far as nothing else is in the way: between two on either side of it
+    float2 WayOut(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, float2 motion, Box2D.QueryFilter filter)
+    {
+        mut float2 least = float2(0.0, 0.0);
+        mut float2 most = float2(0.0, 0.0);
+        CastAllCharacter(physics, body, c, at, motion, out var inside, filter);
+        foreach (var each in inside)
+        {
+            if (!StartsIn(each)) continue;
+            float2 wayOut = WayOutOf(physics, body, c, at, each.part);
+            least = Math.Min(least, wayOut);
+            most = Math.Max(most, wayOut);
+        }
+        float2 way = least + most;
+        if (Math.LengthSq(way) < NoMoveSq) return way;
+        CastAllCharacter(physics, body, c, at, way, out var ahead, filter);
+        foreach (var each in ahead)
+        {
+            if (!StartsIn(each)) return way * each.fraction + each.normal * (Gap - Slop);
+        }
+        return way;
+    }
+
+    // As CastCharacter, but on past `on`, and past what it starts in where it goes out of it
+    bool CastPast(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, Entity on, out Box2D.RayHit hit, Box2D.QueryFilter filter)
+    {
+        if (!CastCharacter(physics, body, c, from, motion, out hit, filter)) return false;
+        if (hit.entity != on && !StartsIn(hit)) return true;
+        CastAllCharacter(physics, body, c, from, motion, out var hits, filter);
+        foreach (var each in hits)
+        {
+            if (each.entity == on || StartsIn(each) && Math.Dot(NormalOf(physics, body, c, from, each), motion) > -AlongIt) continue;
+            hit = each;
+            return true;
+        }
+        hit = default;
+        return false;
+    }
+
+    // What the next piece of its move meets, once it's out of what it starts in
+    bool Meets(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, mut float2 at, float2 motion, mut bool freed, out Box2D.RayHit hit, Box2D.QueryFilter filter)
+    {
+        if (!CastCharacter(physics, body, c, at, motion, out hit, filter)) return false;
+        if (!StartsIn(hit)) return true;
+        if (!freed) at += WayOut(physics, body, c, at, motion, filter);
+        freed = true;
+        return CastPast(physics, body, c, at, motion, default, out hit, filter);
+    }
+
     bool MoveAndSlide(Box2D.Physics physics, mut Box2D.Body body, mut GodotCharacter2D c, float dt, Box2D.QueryFilter meets = default)
     {
         mut var filter = meets;
         filter.oneWay = true; // Up through a one-way platform, and onto it
         if (c.floating) return MoveFloating(physics, body, c, dt, filter); // @float
-        float slop = %s;
-        float gap = %s;
         float floor = Math.Cos(c.floorMaxAngle) - 0.0001;
         bool was = c.onFloor;
         c.onFloor = false;
@@ -5507,30 +5675,25 @@ namespace Godot.Characters
         mut bool collided = false;
         mut float2 at = body.position;
         mut float2 motion = c.velocity * dt;
+        mut bool freed = false; // It's been moved out of what it started in
         c.slid.Clear(); // @slid
         c.lastMotion = float2(0.0, 0.0); // @last
         for (mut int i = 0; i < c.slides; i++)
         {
-            if (Math.LengthSq(motion) < 0.000001) break;
-            bool met = CastCharacter(physics, body, c, at, motion, out var hit, filter);
-            if (!met)
+            if (Math.LengthSq(motion) < NoMoveSq) break;
+            if (!Meets(physics, body, c, at, motion, freed, out var hit, filter))
             {
                 c.lastMotion = motion; // @last
                 at += motion;
                 break;
             }
             collided = true;
-            if (Math.LengthSq(hit.normal) < 0.5)
-            {
-                // It starts as close as a slop to something (placed touching it): out along up, and on
-                at += c.up * gap;
-                continue;
-            }
-            float2 n = hit.normal;
-            at += motion * hit.fraction + n * (gap - slop);
+            float2 n = NormalOf(physics, body, c, at, hit);
+            float2 travel = motion * hit.fraction + hit.normal * (Gap - Slop);
+            at += travel;
             mut float2 rest = motion * (1.0 - hit.fraction);
-            c.lastMotion = motion * hit.fraction + n * (gap - slop); // @last
-            c.slid.Add(GodotCollision2D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = motion * hit.fraction + n * (gap - slop), remainder = rest }); // @slid
+            c.lastMotion = travel; // @last
+            c.slid.Add(GodotCollision2D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = rest }); // @slid
             float up = Math.Dot(n, c.up);
             if (up >= floor)
             {
@@ -5556,13 +5719,14 @@ namespace Godot.Characters
         // On the floor it stood on, while it doesn't go up: down to it by as much as floor_snap_length
         if (!c.onFloor && was && Math.Dot(c.velocity, c.up) <= 0.0)
         {
-            float2 down = c.up * -(c.snap + gap);
-            bool met = CastCharacter(physics, body, c, at, down, out var under, filter);
-            if (met && Math.Dot(under.normal, c.up) >= floor)
+            float2 down = c.up * -(c.snap + Gap);
+            bool met = Meets(physics, body, c, at, down, freed, out var under, filter);
+            float2 n = met ? NormalOf(physics, body, c, at, under) : float2(0.0, 0.0);
+            if (met && Math.Dot(n, c.up) >= floor)
             {
-                at += down * under.fraction + under.normal * (gap - slop);
+                at += down * under.fraction + under.normal * (Gap - Slop);
                 c.onFloor = true;
-                c.floorNormal = under.normal;
+                c.floorNormal = n;
                 c.floor = under.entity;
             }
         }
@@ -5575,7 +5739,7 @@ namespace Godot.Characters
         }
         c.realVelocity = body.velocity; // @real
         return collided;
-    }""" % [_float(slop), _float(slop), _float(2.0 * slop)]) + _floating(true) + "\n}", "", 0)
+    }""" % [_float(2.0 * slop), _float(slop)]) + _floating(true) + "\n}", "", 0)
 
 
 func _character_3d_code() -> void:

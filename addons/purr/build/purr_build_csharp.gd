@@ -646,7 +646,12 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	var before_emit := _errors()
 	var scene_purr := _emit_scene_purr(game_text, scene_nodes, fixed_nodes, joint_nodes, resolved_scenes, heard_events, phys_mode, levels)
 	if _errors() == before_emit:
-		_write_out(scene_purr_path, scene_purr)
+		var unwritten := PurrBuild.write_meshes(_mesh_files, scene_purr_path.get_base_dir())
+		if unwritten == "":
+			_write_out(scene_purr_path, scene_purr)
+		else:
+			diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "", "message": unwritten, "notes": []})
+	_mesh_files.clear()
 	return godot_json
 
 
@@ -1202,6 +1207,8 @@ func _walk_cs_scene(root: Node, node: Node, by_path: Dictionary, by_name: Dictio
 
 func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array, joint_nodes: Array,
 		resolved_scenes: Array, heard_events: Array, phys_mode: String, levels: Array = []) -> String:
+	_mesh_fields.clear()
+	_mesh_files.clear()
 	var has_settings := RegEx.create_from_string("(?m)^settings\\b").search(game_text) != null
 	var scene_match := RegEx.create_from_string("(?m)^scene\\s+(\\w+)").search(game_text)
 	var has_scene := scene_match != null
@@ -1540,6 +1547,8 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		var safe := ev_s.replace(".", "_")
 		out.append("[Embed] local event(%s heard) PurrEmbed_CS_Heard_%s() { }" % [ev_s, safe])
 		out.append("[Embed] local event(verified %s heard) PurrEmbed_CS_Verified_%s() { }" % [ev_s, safe])
+	out.append_array(PurrLower.mesh_assets(_mesh_files))
+	_mesh_fields.clear()
 	return "\n".join(out) + "\n"
 
 
@@ -2269,8 +2278,15 @@ static func shape_problems(nodes: Array, scene: String) -> Array[Dictionary]:
 
 # A 3D body's shapes, scaled as its node is, as a GDScript game's are written (PurrLower._shapes): `own` the body's
 # components, one of each kind, `extra` each part's beside it
+static var _mesh_fields := {}   # PurrLower's, of the whole build
+static var _mesh_files := {}
+
+
 static func _shapes_3d_all(b: Dictionary, scale: Array) -> Dictionary:
-	return _own_and_extra(PurrLower.new()._shapes({"body": b, "scale": Vector3(scale[0], scale[1], scale[2])}))
+	var lower := PurrLower.new()
+	lower.mesh_fields = _mesh_fields
+	lower.mesh_files = _mesh_files
+	return _own_and_extra(lower._shapes({"body": b, "scale": Vector3(scale[0], scale[1], scale[2])}))
 
 
 # A body's height maps, each a static body of its own (PurrLower._height_fields)
@@ -2278,6 +2294,8 @@ static func _height_fields(n: Dictionary, all_bodies: Array) -> PackedStringArra
 	if not (n.body as Dictionary).get("shapes", []).any(func(s: Dictionary) -> bool: return s.kind == "HeightField"):
 		return PackedStringArray()
 	var lower := PurrLower.new()
+	lower.mesh_fields = _mesh_fields
+	lower.mesh_files = _mesh_files
 	var s: Array = n.get("scale", [1.0, 1.0, 1.0])
 	lower._height_fields({"body": n.body, "path": n.path, "position": n.position, "rotation": n.rotation, "scale": Vector3(s[0], s[1], s[2])})
 	var out := PackedStringArray()

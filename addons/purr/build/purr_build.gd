@@ -26,6 +26,8 @@ const RUNNER := "res://addons/purr/runtime/purr_runner.gd"
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
 var diagnostics: Array[Dictionary] = []
+## Each script's text by its path, as the check read it: what a diagnostic's line is of
+var texts := {}
 ## What purr printed, whole
 var output := ""
 var ok := false
@@ -191,6 +193,7 @@ func begin(full: bool) -> bool:
 	_full = full
 	_debug_inputs.clear()
 	diagnostics.clear()
+	texts.clear()
 	output = ""
 	ok = false
 	waiting = false
@@ -219,11 +222,26 @@ func begin(full: bool) -> bool:
 func compile_csharp(exe: String, release := false) -> bool:
 	if _full and not release:
 		_debug_inputs = _sources(true)
-	if cs_build.compile_scripts(exe, purr_path, RELEASE_OUT if release else OUT, SOURCE):
+	var before := _csharp_texts()
+	var compiled := cs_build.compile_scripts(exe, purr_path, RELEASE_OUT if release else OUT, SOURCE)
+	var after := _csharp_texts()
+	for path in before:   # purr-cs read the files itself in between: one that changed meanwhile may be either
+		if after.get(path) == before[path]:
+			texts[path] = before[path]
+	if compiled:
 		return true
 	diagnostics.append_array(cs_build.diagnostics)
 	output = cs_build.output
 	return false
+
+
+static func _csharp_texts() -> Dictionary:
+	var paths := PackedStringArray()
+	PurrBuildCSharp._walk_cs("res://", null, paths)
+	var out := {}
+	for path in paths:
+		out[path] = FileAccess.get_file_as_string(path)
+	return out
 
 
 const INPUTS := OUT + "/simulation-inputs.json"
@@ -412,6 +430,8 @@ func lower_project() -> PurrLower:
 	var lower := PurrLower.new()
 	var all := []
 	_find_scripts("res://", scripts, lower.plain_scripts, all)
+	for script in all:
+		texts[script.path] = script.text
 	var scene := _main_scene(scripts)
 	lower.shared_types = shared.types
 	lower.shared_helpers = shared.helpers
@@ -459,6 +479,10 @@ func lower_project() -> PurrLower:
 	var cs_scene := SOURCE.path_join("scene.purr")
 	if FileAccess.file_exists(cs_scene):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(cs_scene))
+	var unwritten := write_meshes(lower.mesh_files, SOURCE)
+	if unwritten != "":
+		_general(unwritten)
+		return null
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
 	if not lower._baked_animators.is_empty():
@@ -524,6 +548,35 @@ func _write(path: String, text: String) -> bool:
 	f.store_string(text)
 	f.close()
 	return true
+
+
+## The big meshes and height maps a lowering names (PurrLower.mesh_files), each a file of `source`/meshes, and no others left there. A
+## name is its bytes' hash, so one that's there whole is left as it is. What went wrong, or ""
+static func write_meshes(files: Dictionary, source: String) -> String:
+	var folder := source.path_join("meshes")
+	if not files.is_empty():
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))
+	for file: String in files:
+		var path := folder.path_join(file)
+		var bytes: PackedByteArray = files[file]
+		var had := FileAccess.open(path, FileAccess.READ)
+		if had != null and had.get_length() == bytes.size():
+			continue
+		had = null   # Closed, or Windows won't have it written
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f == null:
+			return "Purr: can't write %s: %s. Close what has it open, and build again." % [path, error_string(FileAccess.get_open_error())]
+		f.store_buffer(bytes)
+		var err := f.get_error()
+		f.close()
+		if err != OK:
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+			return "Purr: can't write all of %s: %s. Check the disk has room, and build again." % [path, error_string(err)]
+	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(folder)):
+		for file in DirAccess.get_files_at(folder):
+			if file.get_extension() in ["mesh", "terrain"] and not files.has(file):
+				DirAccess.remove_absolute(ProjectSettings.globalize_path(folder.path_join(file)))
+	return ""
 
 
 func _general(message: String) -> void:
@@ -1250,10 +1303,10 @@ static func _body(node: Node) -> Dictionary:
 					points.append(Vector3(cos(a) * cy.radius, y, sin(a) * cy.radius))
 			s.merge({"kind": "Hull", "points": points})
 		elif c.shape is ConcavePolygonShape3D:
-			s.merge({"kind": "Mesh", "faces": Array((c.shape as ConcavePolygonShape3D).get_faces())})
+			s.merge({"kind": "Mesh", "faces": (c.shape as ConcavePolygonShape3D).get_faces()})
 		elif c.shape is HeightMapShape3D:
 			var h := c.shape as HeightMapShape3D
-			s.merge({"kind": "HeightField", "columns": h.map_width, "rows": h.map_depth, "heights": Array(h.map_data)})
+			s.merge({"kind": "HeightField", "columns": h.map_width, "rows": h.map_depth, "heights": h.map_data})
 		else:
 			s.merge({"kind": "Unsupported", "class": c.shape.get_class(), "path": str(c.name)})
 		if material:

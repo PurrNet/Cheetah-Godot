@@ -3434,9 +3434,6 @@ func _call(e: Dictionary) -> Array:
 			if e.args.size() != 1:
 				err(e, "PGD0100", "`Simulated.snap` needs one target: `self`, another simulated node or a field.")
 				return ["", ""]
-			if kind == "helper" and not info.get("bound_sim", {}).has(fname):
-				err(e, "PGD0100", "Call `Simulated.snap` in the tick handler or emit a signal declared on the node and snap in its `Simulated.on` handler. A helper can't snap.")
-				return ["", ""]
 			var targ: Dictionary = e.args[0]
 			if targ.k == "name" and targ.id == "self":
 				return ["%s.Snap()" % me(), "void"]

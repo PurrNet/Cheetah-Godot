@@ -5,8 +5,8 @@
 Most animation is only looks: play it from this machine's code with the engine's own animation, and nothing changes
 (see [What only this machine shows](views.md)).
 
-Use `PurrAnimator` when the match depends on the animation: a sword that hits at a certain frame, a hand bone that
-holds a hitbox, a step that moves the character. `PurrAnimator` runs the state machine inside the match. It is rolled
+Use a `PurrAnimator` when the match depends on the animation: a sword that hits at a certain frame, a hand bone that
+holds a hitbox, a step that moves the character. It runs the state machine inside the match. It is rolled
 back and replayed with the match, it follows the match's time scale, and the bones on screen follow the match's pose.
 
 ## Setting it up
@@ -90,5 +90,5 @@ A **Call Method** track key that names one of your script's signals emits it in 
 
 - **Bones**: the bones of the model are placed from the match's pose every frame, so what a player sees is what the
   match's hitboxes saw, rollbacks included.
-- **Time**: `PurrAnimator` advances by the match's scaled tick length, so pausing the match (a time scale of `0`)
+- **Time**: the `PurrAnimator` advances by the match's scaled tick length, so pausing the match (a time scale of `0`)
   freezes animations and clip events on every machine (see [The match clock](time-scale.md)).

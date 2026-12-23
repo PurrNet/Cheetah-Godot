@@ -37,6 +37,7 @@ public partial class Knight : SimulatedIdentity
   predicts it; with `verified: true`, once the server has confirmed the tick. What the lambda reads of the match is
   copied at the line it stands on, and it changes nothing of the match. It runs once, so what a machine that joins
   later must see goes in a `[View]` method (or unmarked `_Process`).
+
 - **A method marked `[On<T>, Local]`** hears an event of the match on this machine, as this machine predicted the tick: a rollback
   may take it back, so let it start an effect, not count. A method marked `[On<T>, Local, Verified]` hears it once the server confirmed
   the tick. Network rollback can't take that confirmation back. Playing a [recording](testing.md)
