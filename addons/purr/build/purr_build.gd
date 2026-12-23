@@ -545,7 +545,10 @@ static func lines_map(lines: Array, names := {}) -> String:
 	return "\n".join(out) + "\n"
 
 
+## A file whose bytes are `text`'s is left alone: purr knows an unchanged game by its files' times.
 func _write(path: String, text: String) -> bool:
+	if FileAccess.file_exists(path) and FileAccess.get_file_as_bytes(path) == text.to_utf8_buffer():
+		return true
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		_general("Purr: can't write %s: %s." % [path, error_string(FileAccess.get_open_error())])
