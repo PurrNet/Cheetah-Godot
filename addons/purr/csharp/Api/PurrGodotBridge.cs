@@ -153,6 +153,17 @@ namespace PurrNet.Cheetah
             runner.Connect("disconnected", Callable.From<int, string>((reason, message) => gone?.Invoke((DisconnectReason)reason, message)));
         }
 
+        internal static float CorrectionSmoothing
+        {
+            get => Runner()?.Get("correction_smoothing").AsSingle() ?? 1f;
+            set
+            {
+                var runner = Runner();
+                if (runner == null) GD.PushError("Purr: Session.CorrectionSmoothing can't be set, as " + NoRunner());
+                else runner.Set("correction_smoothing", value);
+            }
+        }
+
         internal static void SetDesyncCheck(bool on) => Runner()?.Call("set_desync_check", on);
         internal static byte[] SaveCheckpoint()
         {

@@ -5,7 +5,9 @@
 class_name PurrWebSimulation
 extends Object
 
-const EMBED_ABI := 55
+# <embed_api abi>
+const EMBED_ABI := 59
+# </embed_api>
 const INPUT_BYTES := 724 # sizeof(purr_embed_input): 212 + 16 * 32
 const TEXT_MAX := 32
 
@@ -98,6 +100,13 @@ const _JS_BRIDGE := """
 		close: function () {
 			if (this.started && window.Purr.dispose) window.Purr.dispose();
 			this.started = false;
+		},
+		// A call of plain values (purr/embed.h's, by its name there), null while the page's program loads
+		ask: function (name, values) {
+			var x = prog();
+			if (!x) return null;
+			var answer = x['purr_page_' + name].apply(null, values);
+			return answer === undefined ? 0 : answer;
 		},
 		ready: function () {
 			return prog() !== null;
@@ -206,10 +215,6 @@ const _JS_BRIDGE := """
 			x.purr_page_authenticates(on ? 1 : 0);
 			return true;
 		},
-		proofWanted: function () {
-			var x = prog();
-			return !!(x && x.purr_page_proof_wanted());
-		},
 		prove: function (b64) {
 			var x = prog();
 			if (!x) return;
@@ -233,34 +238,6 @@ const _JS_BRIDGE := """
 			var bytes = enc.encode(account);
 			return x.purr_page_check_answer(id, copyIn(x, bytes), bytes.length, 0) !== 0;
 		},
-		background: function (hidden) {
-			var x = prog();
-			if (x && x.purr_page_background) x.purr_page_background(hidden ? 1 : 0);
-		},
-		desyncCheck: function (on) {
-			var x = prog();
-			if (x && x.purr_page_desync_check) x.purr_page_desync_check(on ? 1 : 0);
-		},
-		travelKeep: function (seconds) {
-			var x = prog();
-			if (x && x.purr_page_travel_keep) x.purr_page_travel_keep(seconds);
-		},
-		pause: function (paused) {
-			var x = prog();
-			return !!(x && x.purr_page_pause && x.purr_page_pause(paused ? 1 : 0));
-		},
-		stepTick: function () {
-			var x = prog();
-			return !!(x && x.purr_page_step && x.purr_page_step());
-		},
-		showTick: function (tick) {
-			var x = prog();
-			return !!(x && x.purr_page_show && x.purr_page_show(tick >>> 0));
-		},
-		cont: function () {
-			var x = prog();
-			return !!(x && x.purr_page_continue && x.purr_page_continue());
-		},
 		recordingB64: function () {
 			var x = prog();
 			if (!x || !x.purr_page_recording) return '';
@@ -275,10 +252,6 @@ const _JS_BRIDGE := """
 			var ptr = bytes.length ? copyIn(x, bytes) : 0;
 			return !!(ptr && x.purr_page_replay(ptr, bytes.length));
 		},
-		replayEnd: function () {
-			var x = prog();
-			if (x && x.purr_page_replay_end) x.purr_page_replay_end();
-		},
 		checkpointSaveB64: function () {
 			var x = prog();
 			if (!x || !x.purr_page_checkpoint_save) return '';
@@ -292,6 +265,10 @@ const _JS_BRIDGE := """
 			var bytes = fromB64(b64);
 			var ptr = bytes.length ? copyIn(x, bytes) : 0;
 			return !!(ptr && x.purr_page_checkpoint_load(ptr, bytes.length));
+		},
+		travelB64: function () {
+			var x = prog();
+			return x ? toB64(x.purr_page_travel(), 336) : '';
 		},
 		inspectB64: function () {
 			var x = prog();
@@ -554,6 +531,9 @@ func frame(seconds: float, width: float, height: float) -> float:
 		_push_view_want()
 	if _authenticates_dirty and bool(JavaScriptBridge.eval("window.__purrGodot.authenticates(%s)" % ("true" if _authenticates else "false"), true)):
 		_authenticates_dirty = false
+	for name in _kept.keys():
+		if _ask(name, _kept[name]) != null:
+			_kept.erase(name)
 	var b64 := Marshalls.raw_to_base64(_input)
 	var js := "window.__purrGodot.frame(%s, %s, %s, %s)" % [JSON.stringify(b64), str(seconds), str(width), str(height)]
 	JavaScriptBridge.eval(js, true)
@@ -622,7 +602,7 @@ func authenticates(on: bool) -> void:
 
 
 func proof_wanted() -> bool:
-	return _running and _bridge_ready and _authenticates and bool(JavaScriptBridge.eval("window.__purrGodot.proofWanted()", true))
+	return _running and _bridge_ready and _authenticates and _ask("proof_wanted") == 1
 
 
 func prove(proof: PackedByteArray) -> void:
@@ -1202,11 +1182,6 @@ static func _work_number(said: String) -> int:
 	return int(said.get_slice(":", 0)) | (int(said.get_slice(":", 1)) << 32) if said != "" else 0
 
 
-func background(hidden: bool) -> void:
-	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.background(%s)" % ("true" if hidden else "false"), true)
-
-
 func profile(_on: bool) -> void:
 	pass
 
@@ -1215,34 +1190,68 @@ func profile_of() -> PackedByteArray:
 	return PackedByteArray()
 
 
+# Settings said before the page's program was there, each by its name: it has them with the first frame it runs
+var _kept := {}
+
+
+func _ask(called: String, values := "") -> Variant:
+	if not _running or not _bridge_ready:
+		return null
+	return JavaScriptBridge.eval("window.__purrGodot.ask('%s', [%s])" % [called, values], true)
+
+
+func _keep(called: String, values: String) -> void:
+	if _ask(called, values) == null:
+		_kept[called] = values
+	else:
+		_kept.erase(called)
+
+
+static func _number(value: float) -> String:
+	return "NaN" if is_nan(value) else ("Infinity" if value > 0 else "-Infinity") if is_inf(value) else String.num(value)
+
+
+# purr/embed.h's calls that take and give plain values, passed on as they are
+# <embed_api calls>
+func travel_keep(seconds: float) -> void:
+	_keep("travel_keep", _number(seconds))
+
+
+func pause(paused: bool) -> bool:
+	return _ask("pause", str(int(paused))) == 1
+
+
+func step_tick() -> bool:
+	return _ask("step") == 1
+
+
+func show_tick(tick: int) -> bool:
+	return _ask("show", str(tick)) == 1
+
+
+func continue_from_here() -> bool:
+	return _ask("continue") == 1
+
+
+func replay_end() -> void:
+	_ask("replay_end")
+
+
+func background(on: bool) -> void:
+	_keep("background", str(int(on)))
+
+
 func desync_check(on: bool) -> void:
-	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.desyncCheck(%s)" % ("true" if on else "false"), true)
+	_keep("desync_check", str(int(on)))
+
+
+func correction_smoothing(scale: float) -> void:
+	_keep("correction_smoothing", _number(scale))
+# </embed_api>
 
 
 func set_desync_check(on: bool) -> void:
 	desync_check(on)
-
-
-func travel_keep(seconds: float) -> void:
-	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.travelKeep(%s)" % str(seconds), true)
-
-
-func pause(paused: bool) -> bool:
-	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.pause(%s)" % ("true" if paused else "false"), true))
-
-
-func step_tick() -> bool:
-	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.stepTick()", true))
-
-
-func show_tick(tick: int) -> bool:
-	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.showTick(%d)" % tick, true))
-
-
-func continue_from_here() -> bool:
-	return _running and _bridge_ready and bool(JavaScriptBridge.eval("window.__purrGodot.cont()", true))
 
 
 func recording() -> PackedByteArray:
@@ -1259,11 +1268,6 @@ func replay(bytes: PackedByteArray) -> bool:
 	return bool(JavaScriptBridge.eval("window.__purrGodot.replay(%s)" % JSON.stringify(b64), true))
 
 
-func replay_end() -> void:
-	if _running and _bridge_ready:
-		JavaScriptBridge.eval("window.__purrGodot.replayEnd()", true)
-
-
 func save_checkpoint() -> PackedByteArray:
 	if not _running or not _bridge_ready:
 		return PackedByteArray()
@@ -1278,8 +1282,27 @@ func load_checkpoint(bytes: PackedByteArray) -> bool:
 	return bool(JavaScriptBridge.eval("window.__purrGodot.checkpointLoad(%s)" % JSON.stringify(b64), true))
 
 
+# purr_embed_travel (purr/embed.h), with the names purr_godot.c's m_travel_status gives its fields
 func travel_status() -> Dictionary:
-	return {}
+	if not _running or not _bridge_ready:
+		return {}
+	var t := Marshalls.base64_to_raw(str(JavaScriptBridge.eval("window.__purrGodot.travelB64()", true)))
+	return _travel_of(t) if t.size() == 336 else {}
+
+
+static func _travel_of(t: PackedByteArray) -> Dictionary:
+	var state := t.decode_u32(0)
+	var hex := func(at: int) -> String: return "%08x%08x" % [t.decode_u32(at + 4), t.decode_u32(at)]
+	return {
+		"state": state, "first": t.decode_u32(4), "kept": t.decode_u32(8), "last": t.decode_u32(12),
+		"shown": t.decode_u32(16), "tick_rate": t.decode_u32(20),
+		"paused": state == 3 or (state == 4 and t[36] == 0), "replaying": state == 4, "playing": t[36] != 0,
+		"checked": t.decode_u32(24), "differs": t.decode_u32(28), "unreadable": t.decode_u32(32),
+		"other_build": t[37], "background": t[38] != 0, "followed": t[39],
+		"hash": hex.call(40), "expected": hex.call(48), "got": hex.call(56),
+		"why": t.slice(64, 192).get_string_from_utf8(), "refused": t.slice(192, 320).get_string_from_utf8(),
+		"fields_reset": t.decode_u32(320), "entities_dropped": t.decode_u32(324), "tasks_dropped": t.decode_u32(328),
+	}
 
 
 func inspect_packet() -> PackedByteArray:

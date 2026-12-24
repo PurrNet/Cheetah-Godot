@@ -595,7 +595,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_view_events_code()
 	_time_scale_code()
 	if wheels_shown:
-		_emit(PurrLowerVehicle.SHOWN, "", 0)
+		_emit(PurrLowerVehicle.SHOWN.replace("\r", ""), "", 0)
 	if uses_chunks and physics:
 		if flat:
 			_emit("\n// Physics bodies carry Box2D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"

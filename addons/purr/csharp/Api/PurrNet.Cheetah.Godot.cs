@@ -434,6 +434,17 @@ namespace PurrNet.Cheetah
         /// </summary>
         public static bool SetInput<T>(T input) where T : struct, IInput => PurrGodotBridge.SetInput(input);
 
+        /// <summary>
+        /// How softly objects move to their right place after a wrong prediction. 1 adapts to the player's ping, 2 takes
+        /// twice as long, 0 jumps at once. Changes only what this machine shows. Starts as Project Settings &gt; Cheetah
+        /// &gt; Correction Smoothing.
+        /// </summary>
+        public static float CorrectionSmoothing
+        {
+            get => PurrGodotBridge.CorrectionSmoothing;
+            set => PurrGodotBridge.CorrectionSmoothing = value;
+        }
+
         public static void SetDesyncCheck(bool on) => PurrGodotBridge.SetDesyncCheck(on);
         public static byte[] SaveCheckpoint() => PurrGodotBridge.SaveCheckpoint();
         public static bool LoadCheckpoint(byte[] bytes) => PurrGodotBridge.LoadCheckpoint(bytes);

@@ -618,8 +618,8 @@ func replay_matches() -> bool:
 		and result.hash == played and played != "0000000000000000")
 ```
 
-In a native GDScript test, `root.get_node("Purr").travel()` returns this dictionary. The Godot web
-export currently returns an empty dictionary.
+In a GDScript test, `root.get_node("Purr").travel()` returns this dictionary. In a web export it's empty until the
+page has loaded the match.
 
 | `Purr.travel()` keys | Meaning |
 |---|---|

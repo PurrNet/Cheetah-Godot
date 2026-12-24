@@ -108,7 +108,8 @@ Use a floating-point number or vector for position, and a quaternion or an angle
 Rotations take the shorter arc. A field's name alone has no effect.
 
 When a prediction is wrong, the match corrects immediately. The next frame keeps the hook where you saw it
-and eases out the difference. Every 75 ms the remaining error halves. New motion still shows up as usual.
+and eases out the difference. How long that takes follows the connection: half the error is gone in about 0.7 of the time
+your machine runs ahead of the server, so some 30 ms at a ping of 10, and never more than 75 ms. New motion still shows up as usual.
 Read the marked fields directly each frame. Adding another smoothing step would make the hook lag.
 Unmarked floating-point fields still blend between ticks but can jump on a correction.
 
@@ -117,6 +118,22 @@ The first eligible position takes priority over the transform. Mark the entity's
 also track a local offset like the crane tip.
 
 For a teleport, call `Entity.Snap()` in the match to clear the error and show the new pose immediately.
+
+## Make corrections softer or sharper
+
+The **correction smoothing** says how softly an object moves to its right place after a wrong prediction: `1`, the default,
+adapts to the player's ping, `2` takes twice as long and `0` jumps at once. It covers everything the simulation smooths and
+changes only what this machine shows, so each player can have their own.
+
+```csharp
+public partial class SmoothingOption : Node
+{
+    // The value_changed signal of a slider in your options menu calls this
+    public void Set(double value) => Session.CorrectionSmoothing = (float)value;
+}
+```
+
+The value it starts with is **Project Settings > Cheetah > Correction Smoothing**.
 
 ## Reacting when a field changes
 

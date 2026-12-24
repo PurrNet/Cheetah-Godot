@@ -43,6 +43,14 @@ enum HostingMode {
 		bind_address = value
 		if _network:
 			_network.bind_address = value
+## How softly objects move to their right place after a wrong prediction. 1 adapts to the player's ping, 2 takes twice
+## as long, 0 jumps at once. Changes only what this machine shows. Starts as Project Settings > Cheetah > Correction
+## Smoothing.
+var correction_smoothing := float(ProjectSettings.get_setting(CORRECTION_SMOOTHING_SETTING, 1.0)):
+	set(value):
+		correction_smoothing = value
+		if simulation:
+			simulation.correction_smoothing(value)
 var _network: PurrUdpNetwork   # while godot_network is on: before_frame, after_frame, close
 
 ## Emitted every frame, after the match's state was read.
@@ -113,6 +121,8 @@ const REGION_SETTING := "cheetah/region"
 ## Project Settings > Cheetah > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
 ## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
 const DESYNC_CHECK_SETTING := "cheetah/debug/desync_check"
+## Project Settings > Cheetah > Correction Smoothing, which an exported game carries (notes/correction-smoothing.md)
+const CORRECTION_SMOOTHING_SETTING := "cheetah/correction_smoothing"
 const TIME_TRAVEL_SETTING := "cheetah/debug/time_travel_seconds"
 
 
@@ -221,6 +231,8 @@ func _open_match() -> void:
 		_monitors.add()
 	if OS.is_debug_build() and bool(ProjectSettings.get_setting(DESYNC_CHECK_SETTING, false)):
 		simulation.desync_check(true)
+	if correction_smoothing != 1.0:
+		simulation.correction_smoothing(correction_smoothing)
 	var keep_s := float(ProjectSettings.get_setting(TIME_TRAVEL_SETTING, 0.0))
 	if keep_s > 0.0:
 		simulation.travel_keep(keep_s)

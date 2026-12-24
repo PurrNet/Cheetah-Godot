@@ -43,6 +43,15 @@ Session.Leave();
 - **Exporting on a build machine**: set `PURR_CONSENSUS_PUBLISHER_TOKEN` to the token on your project's Relay page.
 - **Another build**: everyone in a room runs the same one. Export again after you change the simulation.
 
+## Watch a match again
+
+purrnet.dev can play a room's match again, on your project's **Relay** page. It needs the simulation of the build that was
+played, which is sent for you when you make a build with your project linked: the match's code and the data it reads,
+never your art, view code or source files. One build for any platform is enough. A match you play while developing can't
+be watched until you make a build of the same simulation.
+
+If the file can't be sent, a warning says why, and your build is still made. Build again to send it.
+
 ## What a room takes
 
 - 2 to 64 players, at 1 to 120 ticks a second.

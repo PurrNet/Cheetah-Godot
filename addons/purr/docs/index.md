@@ -19,6 +19,7 @@ account, and rooms work in it.
 | [Your first game](getting-started.md) | Install, a first script, press Play, play with someone |
 | [A whole small game](shooter.md) | An arena shooter: players who move and shoot, hits, a score, a HUD and effects |
 | [Installing and upgrading](upgrade.md) | The package and `purr` as a pair, and moving to a new version |
+| [Known limits](limits.md) | The systems a game runs on, and what isn't there yet in your engine |
 
 ## Simulated code
 

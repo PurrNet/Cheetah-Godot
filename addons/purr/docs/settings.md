@@ -16,7 +16,7 @@ the one every player uses.
 
 For a headless build, set `cheetah/max_players` in `project.godot` before building. For example, to allow eight
 players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host_migration`,
-`cheetah/max_rewind` (seconds), `cheetah/authenticator` and `cheetah/debug/desync_check`.
+`cheetah/max_rewind` (seconds), `cheetah/correction_smoothing`, `cheetah/authenticator` and `cheetah/debug/desync_check`.
 
 **Project Settings > Cheetah** (**Debug > Desync Check** shows with **Advanced Settings** on):
 
@@ -25,6 +25,7 @@ players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host
 | **Max Players** | Max players | `4` |
 | **Host Migration** | Host migration | off |
 | **Max Rewind** | Max rewind, in seconds | `0` |
+| **Correction Smoothing** | How softly objects move to their right place after a wrong prediction ([Softer or sharper corrections](views.md#make-corrections-softer-or-sharper)). Each machine's own: players can differ in it | `1` |
 | **Authenticator** | Who may join: the script of your `MatchAuthenticator` | anyone can join |
 | **Debug > Desync Check** | Runs each tick again to find what doesn't agree ([the desync check](testing.md#find-what-doesnt-agree-the-desync-check)) | off |
 

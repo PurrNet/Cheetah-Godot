@@ -54,11 +54,16 @@ func _register(session_id: int, project: String, build: String, players: int) ->
 const BUILDS := "res://addons/purrnet/purrnet_builds.gd"
 
 ## Registers a build with the PurrNet project a game's Consensus rooms are in. "" or why it couldn't be. It waits for
-## purrnet.dev
-static func register(project: String, build: String, players: int, platform := "", publisher := "") -> String:
+## purrnet.dev. An export's `offer` says whether it wants the build's replay file (PurrNetBuilds)
+static func register(project: String, build: String, players: int, platform := "", publisher := "", offer: Variant = null) -> String:
 	if not ResourceLoader.exists(BUILDS):
 		return "The PurrNet addon, which signs in and registers builds, isn't in this project. Copy addons/purrnet from the Cheetah release beside addons/purr."
-	return load(BUILDS).register(project, build, players, platform, publisher)
+	return load(BUILDS).register(project, build, players, platform, publisher, offer)
+
+
+## Sends the replay file an `offer` asked for. "" or why it couldn't be. It waits for purrnet.dev
+static func send_replay(offer: Dictionary, file: String) -> String:
+	return load(BUILDS).send_replay(offer, file)
 
 
 func _setup_session(session_id: int) -> void:

@@ -136,18 +136,18 @@ const WRITTEN_MAPS := {
 }
 
 
-# The Purr of `name` for the element type `purr`, written once
+# The Purr of `name` for the element type `purr`, written once (a checkout's line ends aren't the text's)
 static func _need(ctx: PurrLowerCtx, name: String, purr: String) -> String:
 	var fn := "%s_%s" % [name, PurrLowerCtx._mangle_type(purr)]
 	var text: bool = purr == "string"
-	ctx.lower._extra_helpers[fn] = WRITTEN[name].format({"T": purr, "N": PurrLowerCtx._mangle_type(purr),
+	ctx.lower._extra_helpers[fn] = WRITTEN[name].replace("\r", "").format({"T": purr, "N": PurrLowerCtx._mangle_type(purr),
 		"less": "a.CompareTo(b) < 0" if text else "a < b", "more": "a.CompareTo(b) > 0" if text else "a > b"})
 	return "Godot." + fn
 
 
 static func _need_map(ctx: PurrLowerCtx, name: String, key: String, value: String) -> String:
 	var both := "%s_%s" % [PurrLowerCtx._mangle_type(key), PurrLowerCtx._mangle_type(value)]
-	ctx.lower._extra_helpers["%s_%s" % [name, both]] = WRITTEN_MAPS[name].format({"K": key, "V": value, "N": both})
+	ctx.lower._extra_helpers["%s_%s" % [name, both]] = WRITTEN_MAPS[name].replace("\r", "").format({"K": key, "V": value, "N": both})
 	return "Godot.%s_%s" % [name, both]
 
 

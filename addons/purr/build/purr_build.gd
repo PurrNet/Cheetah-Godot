@@ -371,6 +371,16 @@ static func invoke_purr(exe: String, args: PackedStringArray) -> Dictionary:
 	return {"code": code, "output": "".join(lines)}
 
 
+## What makes the file a Consensus match of the game just built is watched with (`purr replay`): {purr, args}, to which go
+## which simulation it is and where the file goes. The same for every system.
+func replay_command(dev: bool) -> Dictionary:
+	var args: PackedStringArray = ["replay", ProjectSettings.globalize_path(SOURCE)]
+	args.append_array(shared.project_args())
+	if dev:
+		args.append("--dev")
+	return {"purr": purr_path, "args": args}
+
+
 ## Finishes a build on the main thread after `invoke_purr` completes, mapping diagnostics back to script lines.
 func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	var code: int = int(res.get("code", -1))
