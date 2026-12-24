@@ -50,6 +50,37 @@ func _process(_delta: float) -> void:                  # every frame
   `Simulated.local(signal, fn)` runs on this machine as it predicts the tick, and `Simulated.verified(signal, fn)` runs
   once the server confirmed it.
 
+## Show or hide an object
+
+Keep a field of the match that says which object is seen, and set both from it in a `_process`:
+
+```gdscript
+class_name Racket
+extends SimulatedIdentity
+
+var raised := false                      # the match's
+
+
+func _ready() -> void:
+	Simulated.command(lift).with_ownership()
+
+
+func lift(up: bool) -> void:
+	raised = up
+
+
+func _process(_delta: float) -> void:    # this machine, every frame
+	(get_node("RacketUp") as Node3D).visible = raised
+	(get_node("RacketDown") as Node3D).visible = not raised
+```
+
+Every frame shows the field as it is now: from this machine's first frame, for a player who joins later, and after a
+prediction the server didn't agree with. Code that runs once, when the field changes, misses all three. Keep that for what
+plays once, such as a sound.
+
+This only shows and hides. When another object has to feel it (a collider that should stop touching, simulated code that
+should stop), it's the match's to change, in your simulated code.
+
 ## Smooth corrections on a model you place yourself
 
 The simulation already smooths prediction errors on the position and rotation of simulated transforms and physics

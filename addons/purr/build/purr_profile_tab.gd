@@ -1,6 +1,7 @@
 ## The debugger's Cheetah tab: where the match's time goes while the game plays, each system of a tick and each view of a
 ## frame, slowest first, at the script line it came from. Record turns the game's profiler on (purr_profile.gd); the
-## numbers come four times a second and are shown over the last second, the last five, or since Clear.
+## numbers come four times a second and are shown over the last second, the last five, or since Clear. They stay while the
+## game is paused, with Record off and once it ended, until another one plays.
 ## notes/godot/profiler.md.
 @tool
 class_name PurrProfileTab
@@ -9,14 +10,26 @@ extends VBoxContainer
 const RECORD_SETTING := "cheetah/profiler/record"
 const ROW := &"row"   # an item's meta: the system or view it shows
 const PARTS := {"systems": "Systems (per tick)", "views": "Views (per frame)"}   # what a read lists, each under its heading
+const EVERY := PurrProfile.SECONDS
+const PAUSED := 2   # so many reads one after another with no tick are a pause
 const SPANS := [1.0, 5.0, 0.0]   # seconds; 0: since Clear
 
-var session: EditorDebuggerSession
+var session: EditorDebuggerSession:
+	set(value):
+		session = value
+		session.breaked.connect(func(_can_debug: bool) -> void: _hold())
+		session.continued.connect(_say_state)
+		session.stopped.connect(_say_state)
+var _state: Label   # which numbers these are, where they aren't the game's as it runs
 var _record: CheckButton
 var _span: OptionButton
 var _summary: Label
 var _tree: Tree
-var _reads: Array = []      # {at (seconds), profile}, oldest first, as far back as the longest span
+var _reads: Array = []      # {at (seconds the match was measured), profile}, oldest first, as far back as the longest span
+var _seen := 0.0            # when the last read came, by the editor's clock
+var _ticks_read := 0        # as the last read had them, kept or not
+var _still := 0             # reads one after another in which no tick ran
+var _held := false          # the game was stopped in the debugger, or Record turned off, since the last read
 var _cleared: Dictionary = {}   # the read Clear was pressed at: "since Clear" counts from it
 var _map: Dictionary = {}
 
@@ -27,7 +40,7 @@ func _init() -> void:
 	add_child(bar)
 	_record = CheckButton.new()
 	_record.text = "Record"
-	_record.tooltip_text = "Times each system and view while the game plays. Nothing is timed when this is off."
+	_record.tooltip_text = "Times each system and view while the game plays. Nothing is timed when this is off, and the numbers stay as they are."
 	_record.button_pressed = EditorInterface.get_editor_settings().get_setting(RECORD_SETTING) \
 		if EditorInterface.get_editor_settings().has_setting(RECORD_SETTING) else true
 	_record.toggled.connect(_recording)
@@ -40,12 +53,14 @@ func _init() -> void:
 	var clear := Button.new()
 	clear.text = "Clear"
 	clear.pressed.connect(func() -> void:
-		_cleared = _reads.back().profile if not _reads.is_empty() else {}
+		_cleared = _reads.back() if not _reads.is_empty() else {}
 		_show())
 	bar.add_child(clear)
+	_state = Label.new()
+	bar.add_child(_state)
 	_summary = Label.new()
-	_summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.add_child(_summary)
+	_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	add_child(_summary)
 	_tree = Tree.new()
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.hide_root = true
@@ -64,7 +79,10 @@ func _init() -> void:
 func started() -> void:
 	_reads.clear()
 	_cleared = {}
+	_still = 0
+	_held = false
 	_map = PurrProfile.read_map()
+	_say_state()
 	_tree.clear()
 	_summary.text = ""
 	if session:
@@ -77,12 +95,26 @@ func take(bytes: PackedByteArray) -> void:
 	if read.is_empty():
 		return
 	var now := Time.get_ticks_msec() / 1000.0
+	if not _reads.is_empty() and int(read.ticks) == _ticks_read:
+		_still += 1   # not kept: a pause pushes nothing out, and its time isn't the ticks'
+		if _still == PAUSED and _reads.size() > 2 and not is_same(_reads.back(), _cleared):   # the read it began in has some of its time
+			_reads.pop_back()
+			_show()
+		_say_state()
+		return
+	_ticks_read = int(read.ticks)
+	var took := EVERY if _held or _still >= PAUSED else now - _seen
+	_seen = now
+	_still = 0
+	_held = false
 	if not _reads.is_empty() and int(read.ticks) < int(_reads.back().profile.ticks):
 		_reads.clear()   # another match, from nothing
 		_cleared = {}
-	_reads.append({"at": now, "profile": read})
-	while _reads.size() > 2 and now - float(_reads[1].at) > 5.5:
+	var at: float = _reads.back().at + took if not _reads.is_empty() else 0.0
+	_reads.append({"at": at, "profile": read})
+	while _reads.size() > 2 and at - float(_reads[1].at) > 5.5:
 		_reads.pop_front()
+	_say_state()
 	if is_visible_in_tree():
 		_show()
 
@@ -91,6 +123,20 @@ func _recording(on: bool) -> void:
 	EditorInterface.get_editor_settings().set_setting(RECORD_SETTING, on)
 	if session and session.is_active():
 		session.toggle_profiler(PurrProfile.NAME, on)
+	_hold()
+
+
+# The time until the next read isn't the match's
+func _hold() -> void:
+	_held = true
+	_say_state()
+
+
+func _say_state() -> void:
+	_state.text = "" if _reads.is_empty() \
+		else "Last Play" if not session or not session.is_active() \
+		else "Record is off" if not _record.button_pressed \
+		else "Paused" if session.is_breaked() or _still >= PAUSED else ""
 
 
 # The read the span starts at: the first that far back (or Clear's), so a row is the difference of two
@@ -101,8 +147,8 @@ func _base() -> Dictionary:
 	var now: float = _reads.back().at
 	for r in _reads:
 		if now - float(r.at) <= span + 0.01:
-			return r.profile
-	return _reads.front().profile
+			return r
+	return _reads.front()
 
 
 func _show() -> void:
@@ -110,18 +156,24 @@ func _show() -> void:
 		_tree.clear()
 		return
 	var last: Dictionary = _reads.back().profile
-	var base := _base()
-	if base == last:
+	var from := _base()
+	var seconds: float = float(_reads.back().at) - float(from.get("at", 0.0))
+	var base: Dictionary = from.get("profile", {})
+	if base == last and _cleared.is_empty():   # the first read: all since the match started, whose time isn't known
 		base = {}
 	var ticks := int(last.ticks) - int(base.get("ticks", 0))
 	var systems := float(last.systems_ms) - float(base.get("systems_ms", 0.0))
 	var after := float(last.after_ms) - float(base.get("after_ms", 0.0))
-	_summary.text = "%d ticks: %.3f ms a tick, with %.3f in systems and %.3f after them (adds, removes, handlers, tasks). Parallel systems can add up to more than the tick." % [
-		ticks, (systems + after) / max(ticks, 1), systems / max(ticks, 1), after / max(ticks, 1)]
 	var again := int(last.get("ticks_again", 0)) - int(base.get("ticks_again", 0))
-	if again > 0:   # a client's rollbacks: ticks run again after a correction, among the ticks above
+	# A client's rollbacks are among the ticks, and said apart: the rest are as many a second as the match's rate
+	var count := "%.0f ticks a second" % ((ticks - again) / seconds) if seconds > 0.0 else "%d ticks" % (ticks - again)
+	_summary.text = "No tick ran." if ticks == 0 else "%s, %.3f ms a tick: systems %.3f, then %.3f for adds, removes, handlers and tasks. Parallel systems can add up to more than the tick." % [
+		count, (systems + after) / ticks, systems / ticks, after / ticks]
+	if again > 0:
 		var again_ms := float(last.get("again_ms", 0.0)) - float(base.get("again_ms", 0.0))
-		_summary.text += " %d of them were rerun after a correction: %.3f ms total, %.3f a tick." % [again, again_ms, again_ms / again]
+		_summary.text += "\nRun again after corrections: %s, %.3f ms each." % ["%.0f more ticks a second" % (again / seconds) if seconds > 0.0 else "%d ticks" % again, again_ms / again]
+		if seconds > 0.0:
+			_summary.text += " All ticks take %.1f ms a second." % ((systems + after) / seconds)
 	var heads := _heads()
 	for part: String in PARTS:
 		var rows := _rows(last.get(part, []), base.get(part, []), ticks)

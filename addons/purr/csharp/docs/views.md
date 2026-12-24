@@ -52,6 +52,35 @@ public partial class Knight : SimulatedIdentity
   simulated identity there gives PCS0543. For example, write `View(verified: true, () => flashes++)` for a
   `[Local] int flashes` field. Keep `[Local]` on the field. A plain helper cannot take that attribute.
 
+## Show or hide an object
+
+Keep a field of the match that says which object is seen, and set both from it in a `[View]` method (or unmarked `_Process`):
+
+```csharp
+public partial class Racket : SimulatedIdentity
+{
+    public bool Raised;                  // the match's
+    [Export] public Node3D RacketUp;     // two children, one for each pose
+    [Export] public Node3D RacketDown;
+
+    [Command, WithOwnership] public void Lift(bool up) => Raised = up;
+
+    [View]
+    void ShowPose()                      // this machine, every frame
+    {
+        RacketUp.Visible = Raised;
+        RacketDown.Visible = !Raised;
+    }
+}
+```
+
+Every frame shows the field as it is now: from this machine's first frame, for a player who joins later, and after a
+prediction the server didn't agree with. Code that runs once, when the field changes, misses all three. Keep that for what
+plays once, such as a sound.
+
+This only shows and hides. When another object has to feel it (a collider that should stop touching, simulated code that
+should stop), it's the match's to change, in your simulated code.
+
 ## Smooth corrections on a model you place yourself
 
 The simulation already smooths prediction errors on the position and rotation of simulated transforms and physics
@@ -151,7 +180,7 @@ public partial class Convoy : SimulatedIdentity
 
 In the match's code, a line that reaches Godot's nodes or plain C# (an `AnimationPlayer`, an `AudioStreamPlayer3D`, a `Control`, a plain script) is refused at its line.
 
-The error (PCS0548) says where it goes, with the wrap first among its fixes:
+The error (PCS0548) says where it goes:
 
 ```csharp
 [On<Damage>] void Hurt(Damage d)
