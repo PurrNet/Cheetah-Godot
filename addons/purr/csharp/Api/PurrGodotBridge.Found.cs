@@ -1,5 +1,5 @@
 // Match.FindAll of a simulated class: what a walk of the scene tree finds, in its order, kept until a node enters, leaves
-// or moves in the tree or the match gives or takes one. The extension says the order (_found_slots). notes/godot/frame.md
+// or moves in the tree or the match gives or takes one. The extension says the order (_found_slots).
 using System;
 using System.Collections.Generic;
 using Godot;

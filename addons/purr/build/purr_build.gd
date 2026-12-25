@@ -18,6 +18,8 @@ var cs_build: PurrBuildCSharp
 const HOST_MIGRATION := "cheetah/host_migration"
 ## Project Settings > Cheetah > Max Players: how many players a match holds (PurrLower.DEFAULT_MAX_PLAYERS by default)
 const MAX_PLAYERS := "cheetah/max_players"
+## Project Settings > Cheetah > Timeout: seconds a silent player stays in the match (PurrLower.DEFAULT_TIMEOUT by default)
+const TIMEOUT := "cheetah/timeout"
 ## Project Settings > Cheetah > Max Rewind: historical collider query window in seconds (0 disables history)
 const MAX_REWIND := "cheetah/max_rewind"
 ## The autoload that runs the game (PurrRunner), and its script
@@ -182,7 +184,6 @@ func publish_libraries(checked: bool) -> bool:
 ## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own.
 ## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
 ## folder holds its .simulation), for `system` ("linux" from any) or this one; Godot games join it with Purr.request(CONNECT, "<address>/0", port)
-## (notes/godot/server.md)
 func prepare(full: bool, release := false, server := "", system := "") -> Dictionary:
 	var begun := begin(full)
 	if waiting and waits:
@@ -486,15 +487,17 @@ func lower_project() -> PurrLower:
 	var title: String = ProjectSettings.get_setting("application/config/name", "Game")
 	var simulated := _simulated_paths(scripts)
 	lower.scene_reader = func(path: String) -> Dictionary: return _scene_root(path, simulated)
-	# A scene simulated code changes to: its nodes as the main scene's (notes/godot/scene-loads.md)
+	# A scene simulated code changes to: its nodes as the main scene's
 	lower.main_scene = ProjectSettings.get_setting("application/run/main_scene", "")
 	lower.level_reader = func(path: String): return _scene_nodes(path, simulated)
-	lower.levels_finder = func() -> Array: return _level_scenes(simulated)
+	var simulated_in := func(_root: Node) -> Dictionary: return simulated
+	lower.levels_finder = func() -> Array: return _level_scenes(simulated_in)
 	lower.gravity = gravity_3d()
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
 	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)), 1)
+	lower.timeout = int(ProjectSettings.get_setting(PurrBuild.TIMEOUT, PurrLower.DEFAULT_TIMEOUT))
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts(all)
 	if not _debug_inputs.is_empty():
@@ -511,7 +514,7 @@ func lower_project() -> PurrLower:
 			continue
 		var message: String = e.message
 		if e.code == "PGD0063":
-			var outside := outside_match(_level_scenes(simulated), lower.main_scene, lower.levels.map(func(l: Dictionary) -> String: return l.path))
+			var outside := outside_match(_level_scenes(simulated_in), lower.main_scene, lower.levels.map(func(l: Dictionary) -> String: return l.path))
 			if outside != "":
 				message = "The match has no scene with this class at its root. " + outside
 		diagnostics.append({"file": e.file, "line": e.line, "col": e.col, "severity": "error", "code": e.code,
@@ -536,7 +539,7 @@ func lower_project() -> PurrLower:
 		_general(unwritten)
 		return null
 	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
-	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
+	# VS Code) attached to Godot stops on the GDScript's lines
 	if not _write(SOURCE.path_join(GAME + ".map"), PurrLineMap.text(lower.lines, lower.host_names())):
 		return null
 	# purr adds the built-in packages the match names; an older version of the addon listed them here
@@ -820,9 +823,9 @@ static func outside_match(found: Array, main: String, levels: Array, change := "
 
 
 # The project's scenes a change to a path worked out as the game runs may load: each one with a node of the match whose
-# root isn't a simulated node (that's a scene code instantiates). Provisional: Godot has no list of a game's levels, as
-# Unity's Build Settings is one
-func _level_scenes(simulated: Dictionary) -> Array:
+# root isn't a simulated node (that's a scene code instantiates). Godot has no list of a game's levels, as
+# Unity's Build Settings is one. `simulated_in`: the simulated scripts of a scene's nodes, of its root
+func _level_scenes(simulated_in: Callable) -> Array:
 	var paths := []
 	_scene_files("res://", paths)
 	var out := []
@@ -831,6 +834,7 @@ func _level_scenes(simulated: Dictionary) -> Array:
 		if packed == null:
 			continue
 		var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+		var simulated: Dictionary = simulated_in.call(root)
 		var script := root.get_script() as Script
 		var plain := script == null or not simulated.has(script.resource_path)
 		var some := []
@@ -839,7 +843,7 @@ func _level_scenes(simulated: Dictionary) -> Array:
 			_walk(root, root, simulated, some)
 			diagnostics.resize(said)   # a stray component is said when the level is read for the build, not here too
 		free_instance(root)
-		if plain and some.any(func(n): return n.get("class", "") != ""):
+		if plain and some.any(func(n: Dictionary) -> bool: return n.get("class", "") != "" or not n.get("components", []).is_empty()):
 			out.append(path)
 	return out
 
@@ -908,22 +912,25 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 		var nested := []
 		for child in root.get_children():
 			_walk(root, child, simulated, nested, d)
-		if root is Node2D:
-			var to_root_2d := PurrBuild2D.from_root(root as Node2D)
-			for n in nested:
-				var at: Dictionary = n.get("joint", n)
-				if at.get("flat", false):
-					PurrBuild2D.put_from(to_root_2d, at)
-		else:
-			var to_root := (root as Node3D).transform.affine_inverse()
-			for n in nested:
-				var at: Dictionary = n.get("joint", n)
-				at.position = to_root * (at.position as Vector3)
-				at.rotation = to_root.basis.get_rotation_quaternion() * (at.rotation as Quaternion)
+		from_root(root, nested)
 		d["nested"] = nested
 		_record_unresolved_links(packed, [d] + nested)
 	free_instance(root)
 	return d
+
+
+## What is under a scene's root (nodes and joints as `describe` says them), put from the root's own place and turn, which
+## code that makes the scene sets. As far from it as they are shown: its scale is in that
+static func from_root(root: Node, nodes: Array) -> void:
+	for n: Dictionary in nodes:
+		var at: Dictionary = n.get("joint", n)
+		if at.get("flat", false):
+			if root is Node2D:
+				PurrBuild2D.put_from(PurrBuild2D.from_root(root as Node2D), at)
+		elif root is Node3D:
+			var turned := (root as Node3D).transform.basis.get_rotation_quaternion()
+			at.position = turned.inverse() * ((at.position as Vector3) - (root as Node3D).position)
+			at.rotation = turned.inverse() * (at.rotation as Quaternion)
 
 
 # A hand-written scene can store a NodePath but omit the node_paths entry Godot needs to resolve it.
@@ -1085,7 +1092,7 @@ static func _child_components(root: Node, node: Node, simulated: Dictionary) -> 
 
 ## The nodes a script's slots hold in the Inspector: {field: the node's path from the root, or an array of them, where
 ## an empty slot is "" (the null entity, so the others keep their index)}. A SimulatedComponent child is named by its
-## parent, whose entity it is on (notes/godot/components.md).
+## parent, whose entity it is on.
 static func links(root: Node, fields: Dictionary) -> Dictionary:
 	var out := {}
 	for name in fields:
@@ -1324,7 +1331,7 @@ static func _body(node: Node) -> Dictionary:
 		elif c.shape is ConvexPolygonShape3D:
 			s.merge({"kind": "Hull", "points": Array((c.shape as ConvexPolygonShape3D).points)})
 		elif c.shape is CylinderShape3D:
-			# Box3D has no cylinder: a hull of its two rims, 16 points each (Provisional)
+			# Box3D has no cylinder: a hull of its two rims, 16 points each
 			var cy := c.shape as CylinderShape3D
 			var points := []
 			for i in 16:

@@ -1,9 +1,8 @@
 ## One collision shape of a body, turned off and on by simulated code: `$CollisionShape3D.disabled = true`, a field that
-## holds the node (`@onready var door: CollisionShape3D = $Door`), and another object's by an exported field
-## (notes/godot/shapes.md). A shape code names is an entity of its own, a Part of its body, with a Godot.CollisionShape
+## holds the node (`@onready var door: CollisionShape3D = $Door`), and another object's by an exported field.
+## A shape code names is an entity of its own, a Part of its body, with a Godot.CollisionShape
 ## (packages/godot/shapes.purr); any other stays its body's. PurrLowerCtx asks here first of what a line reads, sets or
 ## calls of one; `ctx` is one and `lower` its PurrLower, neither named, as a cycle of names leaks the scripts at exit
-## (notes/godot/README.md, Rules).
 @tool
 class_name PurrLowerShape
 extends RefCounted
@@ -203,9 +202,10 @@ static func spawns(lower: RefCounted, n: Dictionary, body: String, names: Dictio
 		return []
 	var out := []
 	lower._shapes(n)   # which fills linked_shapes
+	var box := "Box2D" if n.get("flat", false) else "Box3D"
 	var pieces := {}   # node: [[shape, what it's spawned with]]
 	for one: Array in n.get("linked_shapes", []):
-		pieces.get_or_add(one[0].node, []).append([one[0], ", ".join(["%s.Part { of = %s }" % [lower.box(), body]] + one[1] + [PurrLowerLayers.part(n.body)])])
+		pieces.get_or_add(one[0].node, []).append([one[0], ", ".join(["%s.Part { of = %s }" % [box, body]] + one[1] + [PurrLowerLayers.part(n.body)])])
 	for one: Array in n.get("linked_fields", []):
 		pieces.get_or_add(one[0].node, []).append(one)
 	for s: Dictionary in n.body.shapes:   # In the scene's order

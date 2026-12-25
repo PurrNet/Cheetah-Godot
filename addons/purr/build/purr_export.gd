@@ -6,7 +6,6 @@
 ##   frameworks (`Security`, `CoreFoundation`), plus metadata and optional `pack` in `res://.purr-export/`.
 ## - Web: `purr-game.js` beside the exported `.html`, `<script src="purr-game.js"></script>` injected before `</head>`,
 ##   plus metadata in `res://.purr-export/`.
-## notes/godot/export.md.
 @tool
 class_name PurrExport
 extends EditorExportPlugin
@@ -139,7 +138,7 @@ func _export_end() -> void:
 	_ios_sources_dir = ""
 
 
-# This export's Consensus rooms take it once it's registered with the linked project (notes/standalone-consensus.md). A
+# This export's Consensus rooms take it once it's registered with the linked project. A
 # warning, not a failed export: the game may open no room at all
 func _register(built: String, platform: String, replay: Dictionary) -> void:
 	var project := PurrRunner.project_key()

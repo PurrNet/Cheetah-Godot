@@ -1,5 +1,5 @@
 // A field that is a list of numbers, vectors, colors or enums, written from the match's bytes. Any change of a component
-// brings its lists, which are seldom what changed, so one the node holds already is left alone. notes/godot/frame.md
+// brings its lists, which are seldom what changed, so one the node holds already is left alone.
 using System;
 using System.Collections.Generic;
 using System.Reflection;

@@ -253,7 +253,7 @@ static func send_command(fn: Callable, values: Array = []) -> bool:
 ## script), never in simulated code:
 ##   var heights: PackedFloat32Array = await Simulated.worker(build_heights, seed, 32)
 ##   var names: Array[String] = await Simulated.worker(Terrain.biome_names, seed)   # a `static func`, from any script
-## The function has only what it is passed, up to eight values, and returns one (notes/godot/workers.md).
+## The function has only what it is passed, up to eight values, and returns one.
 ## Without a match it uses an independent queue. Missing compiled code reports an error and returns null.
 static func worker(fn: Callable, ...values: Array) -> Variant:
 	var task := SimulatedTask.new()
@@ -365,7 +365,7 @@ static func _worker_host() -> Object:
 # What a parameter of `worker` holds when nothing was passed for it
 
 
-# The values a call was passed, up to eight (a worker's function has only what it is passed: notes/godot/workers.md).
+# The values a call was passed, up to eight (a worker's function has only what it is passed).
 # A variadic list rather than eight defaults: a default would be an object kept in a static var, which Godot never frees
 static func _passed(given: Array, starter: String) -> Array:
 	if given.size() > 8:

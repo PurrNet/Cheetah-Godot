@@ -42,6 +42,13 @@ namespace PurrNet.Cheetah
         public int maxPlayers;
 
         /// <summary>
+        /// How many seconds a player's machine can go silent before it's dropped from the match, and how long players
+        /// wait for a silent host, from 2 to 3600. Doesn't apply on a network that reports lost connections itself,
+        /// like PurrNet's transports: their own timeout does. Each machine uses its own value. Default: 5.
+        /// </summary>
+        public int timeout;
+
+        /// <summary>
         /// The app ID for Android and iOS, like <c>com.studio.game</c>. Keep it the same for every version. Android
         /// release builds need one. Default: dev.purrnet.&lt;the game's name&gt;.
         /// </summary>

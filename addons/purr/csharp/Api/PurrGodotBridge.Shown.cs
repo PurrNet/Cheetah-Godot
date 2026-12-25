@@ -1,7 +1,7 @@
 // What plain C# reads of one entity: GetComponent<T>(), TryGetComponent and HasComponent of a simulated node and of an
 // Entity. A class is the node that shows the entity, or a SimulatedComponent of it. A struct is its value as this frame
 // shows it, which the game sends from the first question about its type on. No match, no entity and an entity without
-// the component are all none: null, the default and false, as in Unity. notes/godot-csharp/plain-reads.md
+// the component are all none: null, the default and false, as in Unity.
 using System;
 using System.Collections.Generic;
 using Godot;

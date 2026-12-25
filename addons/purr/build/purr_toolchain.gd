@@ -4,7 +4,7 @@ extends RefCounted
 
 ## The addon's own purr: the one its release names (addons/purr/purr.json, written by tools/release.mjs), fetched once
 ## a machine, without asking, into the folder every engine's package keeps its own in. The extension fetches it, as
-## Unreal's plugin does (platform/editor/get_purr.h, notes/godot/purr-fetch.md). Play waits for it, with no error.
+## Unreal's plugin does (platform/editor/get_purr.h). Play waits for it, with no error.
 
 const RELEASE := "res://addons/purr/purr.json"
 const PLUGIN := "res://addons/purr/plugin.cfg"

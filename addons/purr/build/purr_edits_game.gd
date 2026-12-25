@@ -1,4 +1,4 @@
-## Edits in every editor of a match (notes/shared-play.md): the game's side of it, for a game the editor plays. The
+## Edits in every editor of a match: the game's side of it, for a game the editor plays. The
 ## match's lines (purr/embed.h) go to the editor over Godot's debugger (purr_edits.gd), and what the editor's tool
 ## answers goes into the match. No export has it.
 extends Node

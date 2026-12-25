@@ -1,4 +1,4 @@
-## Edits in every editor of a match (notes/shared-play.md): the editor's side of it. `purr edits` does the work, and
+## Edits in every editor of a match: the editor's side of it. `purr edits` does the work, and
 ## runs while a game this editor started plays: what the games' matches say (purr_edits_game.gd, over Godot's debugger)
 ## goes to it, and its answers go back. What it asks and tells the person is shown here.
 @tool
@@ -7,8 +7,6 @@ extends RefCounted
 const CAPTURE := "purr_edits"
 const FOLDER := "res://.godot/purr/play"
 const Said := preload("res://addons/purr/build/purr_said.gd")
-## What the last build was made of, apart: a check of a save writes the project's Purr again at any time, C#'s in two steps
-const SOURCES := "res://.godot/purr/built-src"
 ## There once the person answered Always: this project's on this machine, and in no commit
 const ALWAYS := "res://.godot/purr/take-host-edits"
 
@@ -83,15 +81,10 @@ func _init(debugger: EditorDebuggerPlugin, note: Callable) -> void:
 	_note = note
 
 
-## The project was built for the running game, from the Purr that's there now
+## The project was built for the running game
 func built(purr: String, project_args: PackedStringArray) -> void:
 	_purr = purr
-	_built = ""
-	var kept := _keep(PurrBuild.SOURCE, SOURCES)
-	if kept != "":
-		_error("the edits of this match's players aren't shared: %s. Check that the disk has room and that nothing else has the file open, then stop the game and play again." % kept)
-		return
-	_built = "\t".join(PackedStringArray(["", "built", ProjectSettings.globalize_path(SOURCES), ProjectSettings.globalize_path(PurrBuild.OUT)]) + project_args)
+	_built = "\t".join(PackedStringArray(["", "built", ProjectSettings.globalize_path(PurrBuild.SOURCE), ProjectSettings.globalize_path(PurrBuild.OUT)]) + project_args)
 	if _tool != null:
 		_tell(_built)
 	elif not _games.is_empty():
@@ -152,52 +145,8 @@ func _start() -> void:
 	if _tool == null:
 		_error("the edits of this match's players aren't shared: %s can't be started. Check that the file is there and can be run, stop the game and play again." % _purr)
 		return
-	_tell("\tfailed")   # no build is under way: what it's given is a copy, whole whenever it was written
 	if _built != "":
 		_tell(_built)
-
-
-## Makes `to` the folder `from` is, writing only what differs. "", or what couldn't be written
-static func _keep(from: String, to: String) -> String:
-	var made := DirAccess.make_dir_recursive_absolute(to)
-	if made != OK:
-		return "%s can't be made (%s)" % [ProjectSettings.globalize_path(to), error_string(made)]
-	var files := DirAccess.get_files_at(from)
-	for gone in DirAccess.get_files_at(to):
-		if not files.has(gone):
-			DirAccess.remove_absolute(to.path_join(gone))
-	for file in files:
-		var is_at := from.path_join(file)
-		var goes := to.path_join(file)
-		if FileAccess.file_exists(goes) and FileAccess.get_md5(goes) == FileAccess.get_md5(is_at):
-			continue
-		var into := FileAccess.open(goes, FileAccess.WRITE)
-		for _try in 50:   # a virus scanner has what was just written to itself for a moment
-			if into != null:
-				break
-			OS.delay_msec(20)
-			into = FileAccess.open(goes, FileAccess.WRITE)
-		if into == null or not into.store_buffer(FileAccess.get_file_as_bytes(is_at)):
-			var error := FileAccess.get_open_error() if into == null else into.get_error()
-			return "%s can't be written (%s)" % [ProjectSettings.globalize_path(goes), error_string(error)]
-		into.close()
-	var folders := DirAccess.get_directories_at(from)
-	for gone in DirAccess.get_directories_at(to):
-		if not folders.has(gone):
-			_remove(to.path_join(gone))
-	for inner in folders:
-		var why := _keep(from.path_join(inner), to.path_join(inner))
-		if why != "":
-			return why
-	return ""
-
-
-static func _remove(folder: String) -> void:
-	for inner in DirAccess.get_directories_at(folder):
-		_remove(folder.path_join(inner))
-	for file in DirAccess.get_files_at(folder):
-		DirAccess.remove_absolute(folder.path_join(file))
-	DirAccess.remove_absolute(folder)
 
 
 func _end() -> void:

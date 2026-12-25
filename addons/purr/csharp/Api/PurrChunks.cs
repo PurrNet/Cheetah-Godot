@@ -1,6 +1,5 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Endless worlds & chunk streaming in simulated code: lowers to packages/chunks.
-// notes/chunks.md, notes/csharp-surface.md (ah).
 
 #if GODOT
 using Godot;

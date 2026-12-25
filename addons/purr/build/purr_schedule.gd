@@ -1,6 +1,6 @@
 ## The game's schedule as purr writes it with each build and each check (res://.godot/purr/schedule.json), in the
 ## script's own names, each with its place: what the Schedule window lists, where the profiler's rows are, and the hints
-## of what a line costs its function. notes/godot/schedule.md, notes/language/schedule-text.md.
+## of what a line costs its function.
 class_name PurrSchedule
 extends RefCounted
 

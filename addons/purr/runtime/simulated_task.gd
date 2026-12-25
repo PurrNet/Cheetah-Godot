@@ -1,4 +1,4 @@
-## One start of a worker, which `Simulated.start_worker` gives (notes/godot/workers.md): what to await, and how to
+## One start of a worker, which `Simulated.start_worker` gives: what to await, and how to
 ## hurry or stop the work.
 ##   var task := Simulated.start_worker(build_heights, world_seed, 32)
 ##   task.priority = Simulated.URGENT      # this start; also moves work that still waits for a thread
@@ -195,6 +195,6 @@ func _end() -> void:
 
 
 ## Simulated, reached through its loaded script: Simulated names this class, and two scripts that name each other
-## are both leaked at exit (notes/godot/README.md)
+## are both leaked at exit
 static func _sim() -> Script:
 	return load("res://addons/purr/runtime/simulated.gd")

@@ -1,6 +1,5 @@
 ## Where the match's time goes: what the embed says of the last seconds (purr/embed.h, purr_embed_profile_window), read,
 ## and the profiler Godot's debugger turns on and off while the game plays (the Cheetah tab, purr_profile_tab.gd).
-## notes/godot/profiler.md.
 class_name PurrProfile
 extends RefCounted
 

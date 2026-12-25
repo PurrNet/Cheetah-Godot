@@ -1,7 +1,7 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Purr's language as C#, beside PurrNet.Cheetah.cs: queries, the World, results, tasks, parallel loops, commands and the
 // attributes that say what code is. The lowering reads these declarations and runs none of their bodies: plain C# that
-// calls one is told where the line belongs (PlainCSharp.Simulated; notes/csharp/plain-members.md).
+// calls one is told where the line belongs (PlainCSharp.Simulated).
 
 using System;
 using System.Collections;

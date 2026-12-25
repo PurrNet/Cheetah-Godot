@@ -1,4 +1,4 @@
-## A simulated node's `PurrAnimator` as authored content for purr (`animators.purrbake`, notes/frontends/authored-content.md):
+## A simulated node's `PurrAnimator` as authored content for purr (`animators.purrbake`):
 ## its `AnimationTree`'s state machine, its `Skeleton3D`'s bones and its `AnimationPlayer`'s clips, sampled. purr makes the
 ## rows of packages/animator from it, checks the names the scripts use and sends the clips' events. Shared by the
 ## GDScript (`PurrBuild`/`PurrLower`) and Godot C# (`PurrBuildCSharp`) front ends.

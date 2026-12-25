@@ -112,7 +112,7 @@ var _rays := {}          # a hit's local: {line (its cast's), read (whether a fi
 var _ahead: Array = []   # lines the statement being lowered needs written before it: {text, line} (block, _put_ahead)
 var screen_locals := {}  # a local given the camera, the viewport or what they work out: its value, read where it's used
 var _waits := false      # the function awaits: what the camera says is a tick's, so it isn't asked here
-var worker := false      # a function `Simulated.worker` or `Simulated.start_worker` starts: it has only what it is passed (notes/godot/workers.md)
+var worker := false      # a function `Simulated.worker` or `Simulated.start_worker` starts: it has only what it is passed
 var worker_call := "worker"   # ...the call that starts it, as the project writes it, for what is said of it
 var _worker_at := {}     # ...and the statement being lowered, where what it reaches for beyond that is said
 var _worker_said := false   # ...unless that statement's own problem was said already (a signal emitted)
@@ -1084,7 +1084,7 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 		needs.xf = maxi(needs.xf, 1)
 		ignore = "body"
 	if v.callee.name == "intersect_shape":
-		# Every body the shape overlaps or touches, this one passed by where it's excluded (Provisional: max_results isn't
+		# Every body the shape overlaps or touches, this one passed by where it's excluded (max_results isn't
 		# applied, every body is there)
 		locals[s.name] = "ShapeHits"
 		out.append({"text": "%s%s.Overlap(%s, %s, %s, out mut var %s, %s%s);" % [pad, receiver, q.shape, q.at, q.rot, s.name,
@@ -1095,7 +1095,7 @@ func _shape_var(s: Dictionary, pad: String, out: Array, rest: Array) -> bool:
 	if q.motion == "":
 		err(v, "PGD0089", "`cast_motion` needs a motion. Set `%s.motion` first." % v.args[0].id)
 		return true
-	# [safe, unsafe]: how far it moves before it meets something, 1 for all the way (Provisional: one fraction for both)
+	# [safe, unsafe]: how far it moves before it meets something, 1 for all the way (one fraction for both)
 	locals[s.name] = "Motion"
 	out.append({"text": "%sbool %s_hit = %s.Cast(%s, %s, %s, %s + %s, out var %s_cast, %s, %s%s%s);" % [pad, s.name, receiver,
 		q.shape, q.at, q.rot, q.at, q.motion, s.name, ignore, "true" if q.areas else "false", "" if lower.flat else ", true",
@@ -1236,8 +1236,6 @@ func _layer_set(e: Dictionary, field: String, op: String, value: int, pad: Strin
 	var text: String = {"set": v, "on": "layers.%s | %s" % [field, v], "off": "layers.%s & ~%s" % [field, v]}[op]
 	out.append({"text": "%slayers.%s = %s;" % [pad, field, text], "line": e.line})
 	out.append({"text": "%sGodot.SetFilter(filter, layers.layer, layers.mask, %s);" % [pad, "true" if area else "false"], "line": e.line})
-	if field == "mask" and info.base == "SimulatedVehicleBody3D":
-		lower.car_masks_set = true
 	if field == "mask" and info.base in ["SimulatedCharacterBody2D", "SimulatedCharacterBody3D"]:
 		if lower.flat:
 			needs.character = 2
@@ -1655,7 +1653,7 @@ func _await_helper_call(e: Dictionary) -> String:
 
 
 # ---------------------------------------------------------------------------
-# Workers: a function this machine's code starts with `await Simulated.worker(fn, ...)` (notes/godot/workers.md)
+# Workers: a function this machine's code starts with `await Simulated.worker(fn, ...)`
 
 ## What `Simulated` has for workers, each this machine's code's: a start that is awaited, one that gives a handle, and
 ## a worker's priority
@@ -1812,7 +1810,7 @@ func _spawn_start(s: Dictionary, cls: String, scene: String, rest: Array, pad: S
 
 # The node a spawned node of class `cls` is added under, `add_child(x)`, `other.add_child(x)` or `add_sibling(x)`: an
 # entity with a Transform, as the match names it, or "" for the world (a physics body is in the world, under nothing).
-# Provisional (2026-12-18, from the blind trial: a ball added with `add_child` on Course came out beside it): the
+# The
 # Godot node is where the script added it, as spawning.md says.
 func _added_under(e: Dictionary, how: String, cls: String) -> String:
 	if PurrLower.BASES.get(lower._classes[cls].base, "") != "":
@@ -1836,8 +1834,8 @@ func _added_under(e: Dictionary, how: String, cls: String) -> String:
 
 # The fields of the node a find_all loop's `row` names that its body changes (`row.strokes += 1`), "*" for all of them
 # where it hands the node to a call (`park(row)`, `row.reset()`): what the loop reads of them it reads through the
-# World, where the change is. Provisional (2026-12-18, from the blind trial: `ball.strokes += 1` then `ball.strokes`
-# read the value the row had when the loop came to it)
+# World, where the change is. So `ball.strokes += 1` then `ball.strokes`
+# reads the new value
 func _written_of(row: String, body: Array) -> Dictionary:
 	var written := {}
 	for pair in _all_stmts(body):
@@ -2617,8 +2615,7 @@ func _edited(component: String, entity: String, change: String, values: Array) -
 # What another node's rigid body has beside its place, by Godot's name: [the Body's field, its type], [] for anything
 # else. A field the class itself declares by that name isn't there to mix up: Godot refuses the script.
 ## [its field in the component, Godot's type, the component, the Purr type when it's a 2D value kept in a 3D one]
-## Provisional (2026-12-18, from the blind trial: `other.velocity.x = 0.0` and `other.scale` were refused as "no
-## simulated field"): a CharacterBody's `velocity` and a node's `scale` are Godot's properties of any node, so another
+## A CharacterBody's `velocity` and a node's `scale` are Godot's properties of any node, so another
 ## node's are read and set as its own are, whole or one axis.
 func _other_body(type: String, name: String) -> Array:
 	if not type.begins_with("Entity:") or not lower._classes.has(type.substr(7)):
@@ -2802,7 +2799,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 			err(e, "PGD0090", "Set `collision_%s` on its own line (`collision_%s = 4`) or call `set_collision_%s_value(3, true)`." % [layer, layer, layer])
 			return ["", ""]
 		_layers_read(false)
-		return ["int(layers.%s)" % layer, "int"]   # Provisional: layer 32 doesn't fit a simulated int (Purr's is 32-bit)
+		return ["int(layers.%s)" % layer, "int"]   # Layer 32 doesn't fit a simulated int (Purr's is 32-bit)
 	var xf := _transform(id, e, target)
 	if not xf.is_empty():
 		return xf
@@ -2948,8 +2945,7 @@ const PLACES_2D := {"position": ["LocalPositionOf2D", false], "global_position":
 
 
 # Whether another node, of the lowering's type `type`, is a 2D one: by its class, or the game's for a node of none.
-# Provisional (2026-12-18, from the blind trial: a SimulatedIdentity2D's `position` was a Vector2 on itself and a Vector3
-# on another node): a node's place is its own class's, wherever it's read.
+# A node's place is its own class's, wherever it's read.
 func _flat_node(type: String) -> bool:
 	if type.begins_with("Entity:") and lower._classes.has(type.substr(7)):
 		return PurrLower.put_flat(lower._classes[type.substr(7)].base)
@@ -3211,7 +3207,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 	if obj.k == "name" and (str(locals.get(obj.id, "")).begins_with("Input:") or (obj.id == "self" and input_self != "")):
 		var held := _name(obj, false)
 		return _input_field(e, held[0], name, target) if held[0] != "" else held
-	# Which scene the match has: get_tree().current_scene's path and name (notes/godot/scene-loads.md)
+	# Which scene the match has: get_tree().current_scene's path and name
 	if obj.k == "attr" and obj.name == "current_scene" and is_get_tree(obj.obj):
 		return _scene_read(e, name, target)
 	if name == "current_scene" and is_get_tree(obj):
@@ -3589,7 +3585,7 @@ const VECTOR_METHODS := {"length": ["Length", "float"], "length_squared": ["Leng
 	"move_toward": ["MoveTowards", ""], "abs": ["Abs", ""], "floor": ["Floor", ""], "ceil": ["Ceil", ""], "bounce": ["Reflect", ""]}
 
 
-## SceneTree's calls that change the scene: in simulated code the match's (notes/godot/scene-loads.md)
+## SceneTree's calls that change the scene: in simulated code the match's
 const SCENE_CHANGES := ["change_scene_to_file", "change_scene_to_packed", "reload_current_scene"]
 
 
@@ -3845,7 +3841,7 @@ func _call(e: Dictionary) -> Array:
 	# Chunks.chunk_at / set_viewer / remove_viewer / attach
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Chunks" and not locals.has("Chunks"):
 		return _chunks_call(e, callee.name)
-	# PlayerCamera.of(player): the player's camera, as their input says (notes/player-camera.md)
+	# PlayerCamera.of(player): the player's camera, as their input says
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PlayerCamera" and not locals.has("PlayerCamera"):
 		return _player_camera_call(e, callee.name)
 	# Audience.only / from
@@ -4181,8 +4177,7 @@ func _call(e: Dictionary) -> Array:
 					return ["", ""]
 				return ["Godot.Euler(%s)" % [o[0]], "Vector3"]
 	if o[1].begins_with("Query:") and name in ["size", "is_empty"]:
-		# How many nodes of the class the match has, as Array.size() of what find_all gives. Provisional (the owner,
-		# 2026-12-18, approved `Simulated.find_all(T).size()` / `.is_empty()`): counted through its rows; is_empty
+		# How many nodes of the class the match has, as Array.size() of what find_all gives. Counted through its rows; is_empty
 		# stops at the first
 		if not args.is_empty():
 			return _bad_arity(e, "Simulated.find_all(...).%s" % name, 0)
@@ -4686,8 +4681,8 @@ static func is_tree_root(e: Dictionary) -> bool:
 	return e.get("k", "") == "attr" and e.name == "root" and is_get_tree(e.obj)
 
 
-# `reparent(get_tree().root)`: Godot's way to keep a node when the scene changes, which in simulated code is the match's
-# (the owner, 2026-12-18): the node's entity, with what is under it, leaves its scene, as Unity's DontDestroyOnLoad.
+# `reparent(get_tree().root)`: Godot's way to keep a node when the scene changes, which in simulated code is the match's:
+# the node's entity, with what is under it, leaves its scene, as Unity's DontDestroyOnLoad.
 # Where the scene file shows the node isn't at its scene's top the build says so (PurrLower._keeps_nested); where only
 # the running match knows (made under another node), the match says these words once, and the node stays in its scene
 func _keep_call(e: Dictionary, target_expr: String, target_type: String, is_self: bool) -> Array:
@@ -5800,7 +5795,7 @@ func _str_call(e: Dictionary) -> Array:
 
 
 # "%.2f / %d" % [a, b]: GDScript's format, its places read when the game is built, each value written as the match
-# writes text (`notes/csharp/text.md`): `%.2f` is Purr's `F2`, `%d` a whole number (a float's cut toward zero, as
+# writes text: `%.2f` is Purr's `F2`, `%d` a whole number (a float's cut toward zero, as
 # Godot's), `%x` hex with a `-` before a negative's (as Godot's), `%v` a vector's parts as `%f`. A width, `0`, `-` and
 # `+` are Godot's: the sign counted in the width, zeros after it (Godot.Pad).
 func _format(e: Dictionary) -> Array:
@@ -6715,7 +6710,7 @@ func _audience_method(e: Dictionary, recv: String, name: String, args: Array) ->
 
 func _set_visibility_group(entity: String, group: String) -> Array:
 	needs.world = 2
-	lower._extra_helpers["VisSetGroup"] = "    void VisSetGroup(mut World world, Entity e, VisibilityGroup g)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.group = g; }\n        }\n        else\n        {\n            e.PatchVisibility(Visibility { group = g });\n        }\n    }"
+	lower._extra_helpers["VisSetGroup"] = "    void VisSetGroup(mut World world, Entity e, VisibilityGroup g)\n    {\n        Expected(e);\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.group = g; }\n        }\n        else\n        {\n            e.PatchVisibility(Visibility { group = g });\n        }\n    }"
 	return ["Godot.VisSetGroup(world, %s, %s)" % [entity, group], "void"]
 
 
@@ -6777,7 +6772,7 @@ func _visibility_call(e: Dictionary, name: String) -> Array:
 			needs.world = 2
 			var suffix := "Aud" if val[1] == "Audience" else "Grp"
 			var hname := "VisSetComp_%s_%s" % [cls, suffix]
-			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e, %s val)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Set<%s>(val); }\n        }\n        else\n        {\n            mut Visibility v = default;\n            v.Set<%s>(val);\n            e.PatchVisibility<%s>(v);\n        }\n    }" % [hname, val[1], cls, cls, cls]
+			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e, %s val)\n    {\n        Expected(e);\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Set<%s>(val); }\n        }\n        else\n        {\n            mut Visibility v = default;\n            v.Set<%s>(val);\n            e.PatchVisibility<%s>(v);\n        }\n    }" % [hname, val[1], cls, cls, cls]
 			return ["Godot.%s(world, %s, %s)" % [hname, target_e[0], val[0]], "void"]
 		"reset_component":
 			if e.args.size() != 2:
@@ -6791,7 +6786,7 @@ func _visibility_call(e: Dictionary, name: String) -> Array:
 				return ["", ""]
 			needs.world = 2
 			var hname := "VisResetComp_%s" % cls
-			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e)\n    {\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Reset<%s>(); }\n        }\n        else\n        {\n            e.PatchVisibility<%s>(Visibility);\n        }\n    }" % [hname, cls, cls]
+			lower._extra_helpers[hname] = "    void %s(mut World world, Entity e)\n    {\n        Expected(e);\n        if (world.Has<Visibility>(e))\n        {\n            world.Edit<Visibility>(e, v) { v.Reset<%s>(); }\n        }\n        else\n        {\n            e.PatchVisibility<%s>(Visibility);\n        }\n    }" % [hname, cls, cls]
 			return ["Godot.%s(world, %s)" % [hname, target_e[0]], "void"]
 	err(e, "PGD0022", "`Visibility` has no method `%s`. Use `create_group`, `update_group`, `destroy_group`, `set_group`, `set_component` or `reset_component`." % name)
 	return ["", ""]
@@ -6828,7 +6823,7 @@ func _reset_other(bti: Dictionary, node: Dictionary) -> Array:
 	return [_edited(bti.cls, o[0], "edited.%s.Reset();" % bti.place, []), "void"]
 
 
-# A state machine's run, restart or ticks_in on this node (notes/state-machines.md)
+# A state machine's run, restart or ticks_in on this node
 func _state_machine_call(e: Dictionary, key: String, name: String) -> Array:
 	var smi: Dictionary = lower._state_machines[key]
 	if smi.bad:   # said where it's declared
@@ -7153,7 +7148,7 @@ func _animator_method(e: Dictionary, a: String, name: String, sys_pid: String) -
 
 
 # ---------------------------------------------------------------------------
-# The player's camera and screen (notes/godot/screen.md), as Unity's `Camera.main` in simulated code is
+# The player's camera and screen, as Unity's `Camera.main` in simulated code is
 #
 #     var mouse := get_viewport().get_mouse_position()                 (nothing: a name for what it's given)
 #     var cam := get_viewport().get_camera_3d()                        (nothing)
@@ -7444,7 +7439,7 @@ func _screen_root(e: Dictionary) -> Array:
 	if not firsts.has("screen"):
 		firsts["screen"] = {"line": e.line, "col": e.col}
 	var sent := _camera_sent(e)
-	if sent != "":   # the camera every input carries already (notes/player-camera.md): not sent twice
+	if sent != "":   # the camera every input carries already: not sent twice
 		lower.camera_read = true
 		return [sent % "playerInput.purrCamera", "float"]
 	if not _emitting():
@@ -7453,10 +7448,10 @@ func _screen_root(e: Dictionary) -> Array:
 	return ["playerInput." + name, w.type]
 
 
-# The camera's own numbers that every input carries (PurrCameraNow, written by the runner: notes/player-camera.md), as
+# The camera's own numbers that every input carries (PurrCameraNow, written by the runner), as
 # the read of them in the input (a format for the input): `cam.near`, `cam.far`, `cam.fov`, `cam.size`, a local given
 # one. "" for anything else. The input's are a camera kept by its height, Godot's default: `fov` vertical, and `size`
-# the whole height where the input sends half of it (notes/godot/screen.md)
+# the whole height where the input sends half of it
 const _CAMERA_SENT := {"near": "PurrCameraNear(%s)", "far": "PurrCameraFar(%s)", "fov": "PurrCameraFieldOfView(%s)",
 	"size": "(PurrCameraSize(%s) * 2.0)"}
 
@@ -7506,7 +7501,7 @@ func _player_camera_attr(e: Dictionary, cam: String, name: String, target: bool)
 	if target:
 		err(e, "PGD0022", "`PlayerCamera.%s` is what the player's input says, so it can't be set. Keep what you work out of it in a variable." % name)
 		return ["", ""]
-	# The input's camera by Unity's convention (notes/player-camera.md), read with Godot's meanings: a camera that looks
+	# The input's camera by Unity's convention, read with Godot's meanings: a camera that looks
 	# along its -z, and `size` the whole height
 	if name == "rotation":
 		return ["PurrCameraLookingBack(%s.rotation)" % cam, "Quaternion"]

@@ -1,7 +1,6 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Deterministic navigation mesh (`Navigation.NavMesh`, `Navigation.PathStatus`) in simulated code:
 // lowers to packages/navigation (`Navigation.NavMesh`, `Navigation.PathStatus`).
-// notes/navigation.md.
 
 using System.Collections.Generic;
 #if GODOT

@@ -3,7 +3,7 @@
 ## SimulatedArea3D, and their 2D counterparts) is a component (its typed fields) and the code that runs in the match
 ## (functions bound in `_ready` with `Simulated.on(...)` and `Simulated.command(...)`, plus its helpers); the main
 ## scene's nodes that carry one, and its static bodies, are the match's entities as the scene places them. What it can't
-## lower is an error at the script's own line that says what to write instead. notes/godot/gdscript.md says what's taken.
+## lower is an error at the script's own line that says what to write instead.
 @tool
 class_name PurrLower
 extends RefCounted
@@ -28,7 +28,7 @@ const SYSTEM_BODY_BASES := {
 	"SimulatedArea2D": "SimulatedArea2D", "Area2D": "SimulatedArea2D",
 }
 ## What Box2D is told a meter is, in Godot's 2D units (pixels): its tolerances, sleep and speeds are a meter's, and a
-## Godot game's bodies are tens of pixels (Provisional: notes/godot/physics2d.md)
+## Godot game's bodies are tens of pixels
 const PIXELS_PER_METER := 100.0
 
 ## [{file, line, col, code, message}]: what's wrong, at the scripts' lines (1-based)
@@ -52,8 +52,6 @@ var uses_chunks := false
 var uses_vehicles := false
 ## Whether a scene of the match has a wheel for the runner to show (GodotWheel)
 var wheels_shown := false
-## Simulated code sets a car's Collision Mask, which its wheels meet (PurrLowerVehicle.FOLLOW_MASK)
-var car_masks_set := false
 ## What a scene has that does nothing, said beside the errors and stopping nothing: [{file, line, col, code, message}]
 var warnings: Array[Dictionary] = []
 ## Whether the game uses direct Visibility state hiding (`Visibility.*`)
@@ -98,6 +96,9 @@ var host_migration := false
 ## engine's default is purrc's own (compiler/src/builtins.c; tools/frontends.mjs holds them to it)
 const DEFAULT_MAX_PLAYERS := 16
 var max_players := DEFAULT_MAX_PLAYERS
+## Seconds a silent player stays in a match (Project Settings > Cheetah > Timeout), and what it is until the project says
+const DEFAULT_TIMEOUT := 5
+var timeout := DEFAULT_TIMEOUT
 ## Historical collider query window in seconds (Project Settings > Cheetah > Max Rewind; 0 disables history)
 var max_rewind := 0.0
 ## Compiled view lambdas for godot.json: {"Godot.Views.V0": {fn, params, body, verified}}
@@ -108,7 +109,7 @@ var system_views := []
 ## it out with), written (the script's text), file, line}, in the order met. godot.json's `screen` is made of it
 var screen_fields: Array = []
 ## The code reads the camera every input carries (`cam.near`: PurrCameraNear(playerInput.purrCamera)), so a function
-## of the match is handed the input though no field of GodotScreen is asked (notes/player-camera.md)
+## of the match is handed the input though no field of GodotScreen is asked
 var camera_read := false
 ## The events autoloads, scripts that extend SimulatedEvents: [{path, text, autoload}], `autoload` the name Project
 ## Settings gives it ("" where it isn't one). Their signals are events of the whole match. The build sets it.
@@ -196,7 +197,7 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 	var ok := _lower(scripts, scene, actions, title)
 	# An `int` slot (field, static, local, parameter, return, signal, or container key/value/element) that's given a
 	# player holds one: the game is lowered again with it a PlayerID (or container of PlayerID), which views read as the
-	# same int (index + 1, 0 for none). Owner decision (2026-12-18).
+	# same int (index + 1, 0 for none). Owner decision.
 	for again in 8:
 		var next := _player_types.duplicate()
 		var changed := false
@@ -493,10 +494,11 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_cur_class = ""
 	_find_workers(scripts, ordered, system_scripts)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
-	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s }" % [_escape(title),
+	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s%s }" % [_escape(title),
 		tick_rate(),
 		maxi(max_players, 1),
 		" hostMigration = true;" if host_migration else "",
+		(" timeout = %d;" % clampi(timeout, 2, 3600)) if timeout != DEFAULT_TIMEOUT else "",
 		(" maxRewind = %s;" % _float(max_rewind)) if max_rewind > 0.0 else ""], "", 0)
 	_emit("scene Main { }", "", 0)
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
@@ -560,8 +562,6 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_view_events_code()
 	if wheels_shown:
 		_emit(PurrLowerVehicle.SHOWN.replace("\r", ""), "", 0)
-		if car_masks_set:
-			_emit(PurrLowerVehicle.FOLLOW_MASK.replace("\r", ""), "", 0)
 	_heard_taps()
 	_godot_helpers()
 	_actions()
@@ -627,8 +627,8 @@ func _error(line: int, col: int, code: String, message: String) -> void:
 		errors.append(e)
 
 
-## What purr calls each function the scripts became, as GDScript has it, in game.purr.map's `name` lines
-## (notes/language/lines-map.md): `_step` of Pusher is `Pusher__step` there, the reader of its property `half` is
+## What purr calls each function the scripts became, as GDScript has it, in game.purr.map's `name` lines:
+## `_step` of Pusher is `Pusher__step` there, the reader of its property `half` is
 ## `Pusher_get_half__value`, a handler every node hears is two functions (`_Each`), one bound twice `Pusher__step_1`, and
 ## one a child calls with `super` is written again (`_Super`)
 func host_names() -> Dictionary:
@@ -809,7 +809,7 @@ func _overrides(chain: Array, name: String) -> void:
 
 # A helper a child writes again (`heal`): each function of an ancestor's that reaches it, through its helpers, is
 # copied as the child's, lowered with the child's chain, where `heal` is the child's; the ancestor's own runs `without`
-# the child. Provisional: a copy a class, chosen as the build lowers, costs nothing at run time where a check of the
+# the child. A copy a class, chosen as the build lowers, costs nothing at run time where a check of the
 # entity's class in each call would
 func _plan_copies(parsed: Array) -> void:
 	# The helpers each function calls, by name: of the classes others extend, which are the ones asked about
@@ -1395,7 +1395,7 @@ func _mark_correction(info: Dictionary, b: Dictionary) -> void:
 
 
 # `Simulated.match_result(winner, scores)`: the static variables that say what a match came to, each a field of the
-# class's singleton with Purr's [MatchResult] (notes/godot/match-result.md)
+# class's singleton with Purr's [MatchResult]
 func _mark_result(info: Dictionary, b: Dictionary) -> void:
 	if b.args.is_empty() or not b.chain.is_empty() or b.args.any(func(a: Dictionary) -> bool: return a.k != "name"):
 		_error(b.line, b.col, "PGD0122", "Name the static variables that say what the match came to: `Simulated.match_result(winner, scores)`.")
@@ -2147,7 +2147,7 @@ func check_name(at: Dictionary) -> void:
 		_error(at.line, at.col, "PGD0102", "`%s` is reserved in simulated code. Rename it, for example to `my_%s`." % [at.name, at.name])
 
 
-# ---- Names that are Purr's words (notes/spec.md) ----
+# ---- Names that are Purr's words ----
 # `system`, `parallel`, `fail`: such a name is `@system` where Purr declares it or has it alone, and as it is after a
 # `.`. A function's parameters and locals are renamed so in its tree, as it's parsed; the others where they're written.
 
@@ -2610,7 +2610,7 @@ static func _statics_name(of: String) -> String:
 
 
 # A PurrLowerCtx, and its Needs, made by the script loaded here: this class doesn't name PurrLowerCtx, which names it, as
-# a cycle of names leaks both scripts at exit (notes/godot/README.md, Rules)
+# a cycle of names leaks both scripts at exit
 func _ctx_of(info: Dictionary, kind: String) -> RefCounted:
 	return _ctx_script.new(self, info, kind)
 
@@ -2738,7 +2738,7 @@ func _emit_body(ctx: RefCounted, f: Dictionary, file: String, head: String, pre:
 
 
 # A tick is a `[Tick]`, which purrc puts on its side of the physics and the animators' steps by what it does, as for
-# every engine (notes/godot/gdscript.md); `Stages.TICK` makes it the first or the last of them. The rest is what the
+# every engine; `Stages.TICK` makes it the first or the last of them. The rest is what the
 # script orders
 func _order_attrs(info: Dictionary, binding: Dictionary) -> String:
 	var befores := []
@@ -3379,7 +3379,7 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 	return false
 
 
-# The scenes simulated code changes to (notes/godot/scene-loads.md): each one's nodes, filled as the main scene's are
+# The scenes simulated code changes to: each one's nodes, filled as the main scene's are
 # when the match loads it, and the change, sent to the world and done at the end of the tick: every scene the match has
 # goes, the new one comes, a fresh copy, and each player joins it again (Scene.JoinAgain), so a spawner that gave each
 # player a body gives them one there. What isn't in a scene (a node code made in no scene's code) stays.
@@ -3405,7 +3405,7 @@ func _levels() -> void:
 
 
 ## What the engine's names of its scenes are to the match, shared by both languages' builds (a C# game's too:
-## PurrBuildCSharp): Godot.Levels, which gives SceneLoads (purrc's own, notes/language/scene-loads.md: it opens the
+## PurrBuildCSharp): Godot.Levels, which gives SceneLoads (purrc's own: it opens the
 ## scene, keeps which the match has and has each player join it again) the number of the scene code names. `paths`: the
 ## levels by number, the main scene first; `named` and `packed` whether code changes to a path or a PackedScene worked out
 ## as the game runs, `packed_cases` the lines of OfScene (`if (scene == <PackedScene's number>) return <level>;`); `built`
@@ -3525,7 +3525,7 @@ func _on_a_body(n: Dictionary, scene_file: String) -> void:
 
 
 # A node of a scene whose code keeps it when the scene changes, where the scene file shows it isn't at the top: an error
-# naming the node, the node at the top it's under, the line that keeps it and the fix (owner, 2026-12-18: an error, as
+# naming the node, the node at the top it's under, the line that keeps it and the fix (an error, as
 # Unity's DontDestroyOnLoad of an object under another is). `top`: the node it's under at its scene's top, "" for a
 # scene code instantiates, whose root it is under
 func _keeps_nested(n: Dictionary, scene_file: String, instanced := false) -> void:
@@ -3554,140 +3554,76 @@ func _scene(scene: Array, level := 0) -> void:
 		_on_a_body(n, scene_file)
 		_check_unresolved_links(n, scene_file)
 	var main := level == 0
-	var params := "with Main" if main else "with GodotLevel%d" % level
+	var params := "with Main"
 	if physics and main:
 		params += ", mut %s.Physics physics" % box()
 	if main and scene.any(func(n): return not n.has("joint")):
 		params += ", mut GodotBuilt built"
 		_has_built = true
-	if not main:
-		_emit("\n[SceneNumber(%d)] scene GodotLevel%d { } // %s, which simulated code changes to" % [level, level, levels[level].path], "", 0)
 	if physics and flat and main:
-		# Box2D in Godot's units: a meter is PIXELS_PER_METER of them, told before every step (not in FillMain: a start
-		# that calls C is refused a Consensus room), and the world's speeds Box2D's own a meter (Godot's gravity is
-		# already in pixels)
-		_emit("\n// Box2D's world in Godot's 2D units: a meter is %s pixels, told before each step (a machine that joins from a\n// snapshot never had FillMain)\n[Before(Box2D.PhysicsStages.Step)]\nsystem Godot_Pixels()\n{\n    Box2D.UseLengthUnits(%s);\n}" % [_float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
-	_emit("\nevent(EarlySpawned) %s(%s)\n{" % ["FillMain" if main else "FillGodotLevel%d" % level, params], "", 0)
+		_emit("\n" + PurrLowerScene.pixels(self), "", 0)
+	_emit("\n%s\n{" % ("event(EarlySpawned) FillMain(%s)" % params if main else PurrLowerScene.level(level, levels[level].path)), "", 0)
 	if levels_used:
-		_emit("    this.Add(GodotSource { node = %d }); // the runner shows the scene this stands for" % (-2 - level), "", 0)
-	if physics and flat and main:
-		_emit("    physics.gravity = %s;" % _float2(gravity_2d), "", 0)
-		_emit("    physics.contactSpeed = %s;\n    physics.bounceSpeed = %s;\n    physics.hitSpeed = %s;" % [
-			_float(3.0 * PIXELS_PER_METER), _float(PIXELS_PER_METER), _float(PIXELS_PER_METER)], "", 0)
-	elif physics and main:
-		_emit("    physics.gravity = %s;" % _float3(gravity), "", 0)
-	var joints := []
-	var joined := {}   # the paths of bodies a joint names, or with wheels
-	for n in scene:
-		if n.has("joint"):
-			joints.append(n)
-			joined[n.joint.a] = true
-			joined[n.joint.b] = true
-		elif n.has("wheel"):
-			joined[n.wheel.car] = true
-	var above := {}   # the paths of simulated nodes another is nested under
-	for n in scene:
-		if n.get("parent", "") != "":
-			above[n.parent] = true
-	var linked := {}   # the paths of nodes in another's slot in the Inspector, or with one in a slot of theirs
-	for n in scene:
-		for l in _linked(n):
-			linked[n.path] = true
-			linked[l] = true
-		if n.has("bone"):
-			linked[n.bone.animator] = true
-	var names := {}    # path: its entity's variable, of those
-	var bodies := {}   # path: {name (its entity's variable), node}
-	var spawned := {}  # path: {name, node (its index in nodes)} of a node another is nested under
-	for i in scene.size():
-		var n: Dictionary = scene[i]
-		if n.has("joint"):
-			continue
-		var id := _node_id(n.path if main else "%s::%s" % [levels[level].path, n.path])
-		var shown: Array = nodes if main else levels[level].nodes
-		var comps_shown: Array = components if main else levels[level].components
-		if n.has("wheel"):
-			if names.has(n.wheel.car):   # A Part of its car's body, spawned after it: the scene has a wheel under its car
-				var its := PurrLowerVehicle.parts(self, n, names[n.wheel.car])
-				its.append_array(_component_values(n, comps_shown, {"owner_id": id}))
-				its.append("GodotSource { node = %d }" % id)
-				shown.append({"path": n.path, "class": "", "parent": -1, "id": id})
-				if linked.has(n.path):
-					names[n.path] = "wheel_%d" % i
-				_emit("    %sSpawn(%s); // %s" % ["var wheel_%d = " % i if linked.has(n.path) else "", ", ".join(its), n.path], "", 0)
-				if main:
-					_listed.append({"id": id, "lines": []})
-			continue
-		var cls: String = n.get("class", "")
-		if not _shapes_held(n):
-			continue
-		var parts := _place(n, _float2(n.position), _float(n.angle)) if n.get("flat", false) else _place(n, _float3(n.position), _quat(n.rotation))
-		if parts.is_empty():
-			continue
-		if not n.get("flat", false):
-			_height_fields(n)
-		# A body a simulated node is nested under has a Transform too, for it to be under: where the body is after
-		# each step (Godot_FollowBody)
-		if above.has(n.path) and not n.get("body", {}).is_empty():
-			parts.insert(1, _carried_at(n, _float2(n.position), _float(n.angle)) if n.get("flat", false) else _carried_at(n, _float3(n.position), _quat(n.rotation)))
-			_carries = true
-		if cls != "":
-			if not _classes.has(cls):
-				continue
-			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
-		var on_bone: bool = n.has("bone") and names.has(n.bone.animator)   # (above it in the scene, so spawned before)
-		if on_bone:
-			parts.append("Animator.OnBone { animated = %s, %s }" % [names[n.bone.animator], n.bone.on])
-		var up: Dictionary = spawned.get(n.get("parent", ""), {})
-		var node_comps: Array = n.get("components", [])
-		parts.append_array(_component_values(n, comps_shown, {"owner_id": id}))
-		if cls != "" or not node_comps.is_empty() or n.body.type != "Static":
-			# A body that moves is shown by its node, with a script or none; a nested node by its place under its parent's
-			parts.append("GodotSource { node = %d }" % id)
-			shown.append(_scaled({"path": n.path, "class": cls, "parent": up.get("node", -1), "id": id}, n))
-		elif main:
-			parts.append("GodotFixed { node = %d }" % id)   # not shown: there for Godot_Refill to find
-		var extra := _parts(n)
-		var name := ""
-		if not n.get("body", {}).is_empty() and (not extra.is_empty() or PurrLowerShape.any(n) or joined.has(n.path)):
-			name = "body_%d" % i
-			bodies[n.path] = {"name": name, "node": n}
-		elif above.has(n.path) or not up.is_empty() or linked.has(n.path):
-			name = "node_%d" % i
-		if name != "":
-			names[n.path] = name
-		if above.has(n.path):
-			spawned[n.path] = {"name": name, "node": shown.size() - 1}
-		var lines := ["%sSpawn(%s); // %s" % ["var %s = " % name if name != "" else "", ", ".join(parts), n.path]]
-		for p in extra:
-			lines.append("Spawn(%s.Part { of = %s }, %s);" % [box(), name, ", ".join(p)])
-		lines.append_array(PurrLowerShape.spawns(self, n, name, names, func(path: String) -> String:
-			var its := _node_id(path if main else "%s::%s" % [levels[level].path, path])
-			shown.append({"path": path, "class": "Godot.CollisionShape", "parent": -1, "id": its})
+		_emit("    " + PurrLowerScene.stands_for(level), "", 0)
+	if physics and main:
+		for line in PurrLowerScene.world(self, gravity_2d if flat else gravity):
+			_emit("    " + line, "", 0)
+	var shown: Array = nodes if main else levels[level].nodes
+	var comps_shown: Array = components if main else levels[level].components
+	var at := {}   # a shown node's path: its place in `shown`
+	var number := func(path: String) -> int: return _node_id(path if main else "%s::%s" % [levels[level].path, path])
+	for n: Dictionary in scene:
+		if not n.has("joint"):
+			n["id"] = number.call(n.path)
+	for line in PurrLowerScene.lines(self, scene, {
+		"held": func(n: Dictionary) -> bool: return _held(n),
+		"values": func(n: Dictionary) -> Array: return _own_values(n) + _component_values(n, comps_shown, {"owner_id": n.id}),
+		"node_of": func(n: Dictionary) -> String:
+			if _still(n):
+				return "GodotFixed { node = %d }" % n.id if main else ""   # not shown: there for Godot_Refill to find
+			at[n.path] = shown.size()
+			shown.append(_scaled({"path": n.path, "class": n.get("class", ""), "parent": at.get(n.get("parent", ""), -1), "id": n.id}, n))
+			return "GodotSource { node = %d }" % n.id,
+		"shape_of": func(path: String) -> String:
+			if path == "":
+				return ""
+			var id: int = number.call(path)
+			shown.append({"path": path, "class": "Godot.CollisionShape", "parent": -1, "id": id})
 			if main:
-				_listed.append({"id": its, "lines": []})
-			return "GodotSource { node = %d }" % its))
-		for l in lines:
-			_emit("    " + l, "", 0)
-		if not up.is_empty():
-			_emit("    %s.SetParent(%s); // where it is, under %s" % [name, up.name, n.parent], "", 0)
+				_listed.append({"id": id, "lines": []})
+			return "GodotSource { node = %d }" % id,
+		"fields": _linked,
+		"links": func(n: Dictionary, names: Dictionary) -> Array: return _links(n, names),
+		"joint": func(j: Dictionary, bodies: Dictionary) -> Array: return _joint(j, bodies),
 		# One a build while the game plays adds is spawned then, where it's alone: no parent, nothing under it, no joint
-		var alone: bool = up.is_empty() and not on_bone and not above.has(n.path) and not joined.has(n.path) and not linked.has(n.path) and \
-			not PurrLowerShape.any(n) and not n.get("body", {}).get("shapes", []).any(func(s): return s.kind == "HeightField")
-		if main:
-			_listed.append({"id": id, "lines": lines if alone else []})
-	for n in scene:
-		if names.has(n.path):
-			for l in _links(n, names):
-				_emit("    " + l, "", 0)
-	for j in joints:
-		_joint(j, bodies)
+		"done": func(n: Dictionary, its: Array, alone: bool) -> void:
+			if main:
+				_listed.append({"id": n.id, "lines": its if alone else []}),
+	}):
+		_emit("    " + line, "", 0)
 	if params.contains("GodotBuilt"):
 		_emit("    built.nodes = %d;" % _listed_hash(), "", 0)
 		_emit("}", "", 0)
 		_refill()
 	else:
 		_emit("}", "", 0)
+
+
+# Whether the match has a scene's node (what it can't have of it is said), `scene` the one code makes that it is in
+func _held(n: Dictionary, scene := "") -> bool:
+	if n.has("wheel"):
+		return true
+	return _shapes_held(n, scene) and (n.get("class", "") == "" or _classes.has(n["class"]))
+
+
+# The components of a node's own class and its bases'
+func _own_values(n: Dictionary) -> Array:
+	return [] if n.get("class", "") == "" else _chain_values(n["class"], n.fields, n.get("animator", {}))
+
+
+# Whether a node is scenery, which nothing moves and no code of the match's is on: the runner has nothing to show of it
+static func _still(n: Dictionary) -> bool:
+	return not n.has("wheel") and n.get("class", "") == "" and n.get("components", []).is_empty() and n.body.get("type", "") == "Static"
 
 
 # The components of a node's SimulatedComponent children, which go on its entity, with the Inspector's values; each is
@@ -3837,19 +3773,13 @@ func _refill() -> void:
 	_emit("}", "", 0)
 
 
-# A joint of the main scene, or of a scene code instantiates (`scene` its path), whose lines `out` takes with `pad` before
-# each: `bodies` and the joint are placed in its root's frame there, and what is spawned is under `root`, for it to go
-# when the root does (PurrLowerJoints)
-func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad := "    ") -> void:
+# The lines of a joint of the main scene, or of a scene code instantiates (`scene` its path): `bodies` and the joint are
+# placed in its root's frame there, and what is spawned is under `root`, for it to go when the root does (PurrLowerJoints)
+func _joint(j: Dictionary, bodies: Dictionary, scene := "") -> PackedStringArray:
 	_file = scene if scene != "" else _scene_file()
 	var made := PurrLowerJoints.lines(self, j, bodies, "" if scene == "" else "root")
 	_file = ""
-	for line in made:
-		if scene == "":
-			_emit("    " + line, "", 0)
-		else:
-			_parted = true
-			out.append(pad + line)
+	return made
 
 
 ## A shown node's entry in godot.json, with a body's scale where it has one: the runner places the node with it, as
@@ -3883,7 +3813,7 @@ func _place(n: Dictionary, position: String, rotation: String) -> Array:
 func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 	var body: Dictionary = n.get("body", {})
 	if body.is_empty():
-		# No class of its own: a plain Node3D is an entity only where it carries components (notes/godot/components.md)
+		# No class of its own: a plain Node3D is an entity only where it carries components
 		if n.get("class", "") == "" and n.get("components", []).is_empty():
 			return []
 		return ["Transform { localPosition = %s, localRotation = %s, localScale = %s }" % [position, rotation, _float3(n.scale)]]
@@ -4303,7 +4233,8 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 
 # A HeightMapShape3D: a static body of its own, as Box3D's height field has no offset and starts at its body's origin
 # where Godot's is centered on its node: the body is put at the grid's corner (one unit a cell, as Godot's)
-func _height_fields(n: Dictionary) -> void:
+func _height_fields(n: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
 	var fields := []   # those code can reach, which PurrLowerShape.spawns writes
 	var scale: Vector3 = n.get("scale", Vector3.ONE)
 	var at: Vector3 = n.position
@@ -4338,8 +4269,9 @@ func _height_fields(n: Dictionary) -> void:
 		if s.has("linked"):
 			fields.append([s, its])
 		else:
-			_emit("    Spawn(%s); // %s's height map" % [its, n.path], "", 0)
+			out.append("Spawn(%s); // %s's height map" % [its, n.path])
 	n["linked_fields"] = fields
+	return out
 
 
 ## The shapes of a node's body past its first of a kind, each the components of a Box3D.Part's entity but its `Part`
@@ -4365,7 +4297,7 @@ func _file_of(called: String, bytes: PackedByteArray, extension: String) -> Stri
 	return name
 
 
-# A height map as its collider has it: a file, as Unity's export writes a terrain (notes/unity/terrain-export.md), but
+# A height map as its collider has it: a file, as Unity's export writes a terrain, but
 # saying its squares are cut Godot's way (2). A height that isn't a number is Godot's way to cut a hole: every square it's
 # a corner of is one. `mirrored`: its points the other way along x, so its squares are cut the other way (1).
 func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array, mirrored := false) -> String:
@@ -4404,8 +4336,8 @@ func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array, mirrored 
 	return "baked = %s, minimumHeight = %s, maximumHeight = %s" % [_file_of("GodotTerrain", bytes, ".terrain"), _float(low), _float(high)]
 
 
-# A mesh's triangles as its collider has them: written there, or a big one's file, as Unity's export writes one
-# (notes/unity/mesh-export.md), which no number of is text for the compiler to read.
+# A mesh's triangles as its collider has them: written there, or a big one's file, as Unity's export writes one,
+# which no number of is text for the compiler to read.
 # Godot's faces are clockwise from the front, Box3D's counterclockwise: each triangle turned over. Godot has three points a
 # triangle, and Box3D takes an edge for an inner one, which nothing catches on, by the points its two triangles share:
 # each place is one point (-0.0 is 0.0's, by the sum)
@@ -4682,115 +4614,40 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 	if nested.is_empty() and _linked(info).is_empty() and not PurrLowerShape.any(info):
 		return []
 	var path: String = scenes[i].path
-	var pad := "        "
-	var out := []
-	var shown := []   # the runner's, by GodotPart.node: {path, class, parent (its index here, -1 for the root)}
-	var joints := []
-	var joined := {}
-	var above := {}
-	for n in nested:
-		if n.has("joint"):
-			joints.append(n)
-			joined[n.joint.a] = true
-			joined[n.joint.b] = true
-		elif n.get("parent", "") != "":
-			above[n.parent] = true
-	var linked := {}
-	for n in [info] + nested:
-		for l in _linked(n):
-			linked[l] = true
-	var bodies := {}   # path: {name, node}, in the root's frame
 	var flat: bool = info.get("flat", false)
-	if not info.get("body", {}).is_empty():
-		bodies["."] = {"name": "root", "node": {"position": Vector2.ZERO, "angle": 0.0, "body": info.body} if flat
-			else {"position": Vector3.ZERO, "rotation": Quaternion.IDENTITY}}
+	var out := []
 	if flat and not nested.is_empty():
-		out.append("%svar across = float2(Math.Cos(rotation), Math.Sin(rotation));" % pad)
-		out.append("%svar down = float2(-across.y, across.x);" % pad)
-	var names := {".": "root"}
-	var index := {}
-	var shape_node := func(at: String) -> String:   # The components that give a shape its node ("": one with none)
-		if at == "":
-			return "GodotPart { root = root, node = -1 }"
-		_parted = true
-		shown.append({"path": at, "class": "Godot.CollisionShape", "parent": -1})
-		return "GodotPart { root = root, node = %d }" % (shown.size() - 1)
-	for l in PurrLowerShape.spawns(self, info, "root", names, shape_node):
-		out.append(pad + l)
-	for k in nested.size():
-		var n: Dictionary = nested[k]
-		if n.has("wheel"):
-			if names.has(n.wheel.car):
-				var its := PurrLowerVehicle.parts(self, n, names[n.wheel.car])
-				its.append_array(_component_values(n, scene_comps, {"part_node": shown.size()}))
-				its.append("GodotPart { root = root, node = %d }" % shown.size())
-				shown.append({"path": n.path, "class": "", "parent": -1})
-				names[n.path] = "part_%d" % k
-				_parted = true
-				out.append("%s%sSpawn(%s); // %s" % [pad, "var part_%d = " % k if linked.has(n.path) else "", ", ".join(its), n.path])
-			continue
-		if n.has("joint") or not _shapes_held(n, path):
-			continue
-		var cls: String = n.get("class", "")
-		var at := _under_root_2d(n.position) if flat else "position + rotation * %s" % _float3(n.position)
-		var turn := "rotation + %s" % _float(n.angle) if flat else "rotation * %s" % _quat(n.rotation)
-		var parts := _place(n, at, turn)
-		if parts.is_empty():
-			continue
-		if above.has(n.path) and not n.get("body", {}).is_empty():
-			parts.insert(1, _carried_at(n, at, turn))
-			_carries = true
-		if cls != "":
-			if not _classes.has(cls):
-				continue
-			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
-		if n.has("bone") and names.has(n.bone.animator):
-			parts.append("Animator.OnBone { animated = %s, %s }" % [names[n.bone.animator], n.bone.on])
-		var up: String = n.get("parent", "")
-		var part_idx := shown.size()
-		var n_comps: Array = n.get("components", [])
-		parts.append_array(_component_values(n, scene_comps, {"part_node": part_idx}))
-		if cls != "" or not n_comps.is_empty() or n.body.type != "Static":
-			parts.append("GodotPart { root = root, node = %d }" % shown.size())
-			index[n.path] = shown.size()
-			shown.append(_scaled({"path": n.path, "class": cls, "parent": index.get(up, -1)}, n))
-		else:
-			parts.append("GodotPart { root = root, node = -1 }")   # not shown; it goes with the root (Godot_PartsGo)
-		var name := "part_%d" % k
-		names[n.path] = name
-		if not n.get("body", {}).is_empty() and (not _parts(n).is_empty() or PurrLowerShape.any(n) or joined.has(n.path)):
-			bodies[n.path] = {"name": name, "node": n}
-		_parted = true
-		out.append("%svar %s = Spawn(%s); // %s" % [pad, name, ", ".join(parts), n.path])
-		if n.get("body", {}).is_empty():
-			# Placed under its parent, the root or the simulated node it's nested under (a body is placed in the world)
-			out.append("%s%s.SetParent(%s);" % [pad, name, names.get(up, "root")])
-		if cls != "":
-			out.append("%sif (owned) %s.Add(Owner { player = owner });" % [pad, name])
-		for p in _parts(n):
-			out.append("%sSpawn(%s.Part { of = %s }, %s, GodotPart { root = root, node = -1 });" % [pad, box(), name, ", ".join(p)])
-		for l in PurrLowerShape.spawns(self, n, name, names, shape_node):
-			out.append(pad + l)
-	for l in _links(info, names, path):
-		out.append(pad + l)
-	for n in nested:
-		if names.has(n.path):
-			for l in _links(n, names, path):
-				out.append(pad + l)
-	for j in joints:
-		_joint(j, bodies, path, out, pad)
+		out.append_array(PurrLowerScene.AXES)
+	var shown := []   # the runner's, by GodotPart.node: {path, class, parent (its index here, -1 for the root)}
+	var at := {}      # a shown node's path: its place there
+	_parted = _parted or not nested.is_empty() or PurrLowerShape.any(info)
+	var part := func(node: int) -> String: return "GodotPart { root = root, node = %d }" % node
+	out.append_array(PurrLowerScene.lines(self, nested, {
+		"held": func(n: Dictionary) -> bool: return _held(n, path),
+		"values": func(n: Dictionary) -> Array: return _own_values(n) + _component_values(n, scene_comps, {"part_node": shown.size()}),
+		"node_of": func(n: Dictionary) -> String:
+			if _still(n):
+				return part.call(-1)   # not shown; it goes with the root (Godot_PartsGo)
+			at[n.path] = shown.size()
+			shown.append(_scaled({"path": n.path, "class": n.get("class", ""), "parent": at.get(n.get("parent", ""), -1)}, n))
+			return part.call(shown.size() - 1),
+		"shape_of": func(shape: String) -> String:
+			if shape == "":
+				return part.call(-1)
+			shown.append({"path": shape, "class": "Godot.CollisionShape", "parent": -1})
+			return part.call(shown.size() - 1),
+		"fields": _linked,
+		"links": func(n: Dictionary, names: Dictionary) -> Array: return _links(n, names, path),
+		"joint": func(j: Dictionary, bodies: Dictionary) -> Array: return _joint(j, bodies, path),
+		"owned": func(n: Dictionary) -> bool: return n.get("class", "") != "",
+	}, {"name": "root", "node": info.merged({"path": "."}, true), "owner": "owner"}))
 	scenes[i]["parts"] = shown
-	return out
+	return out.map(func(line: String) -> String: return "        " + line)
 
 
 ## Whether code that makes a node of this base puts it in 2D: at a float2, turned by an angle
 static func put_flat(base: String) -> bool:
 	return base in FLAT_BASES or base == "SimulatedIdentity2D"
-
-
-# Where a 2D node under a made scene's root goes, by the axes _nest works out of where the root is put
-static func _under_root_2d(at: Vector2) -> String:
-	return "position + across * %s + down * %s" % [_float(at.x), _float(at.y)]
 
 
 # A node's Transform where it's put, a body's too where a simulated node is nested under it (Godot_FollowBody): a 2D
@@ -4938,7 +4795,7 @@ func _godot_helpers() -> void:
 		if tag != "Area":   # which is packages/godot's
 			_emit("    component %s { }" % tag, "", 0)
 	# `Expected(e);` is for a helper that would stay silent of a node that isn't there: purrc says so at the script's line,
-	# where nothing tested it (notes/language/untested.md)
+	# where nothing tested it
 	if _helpers_used.has("OwnerOf"):
 		_emit("    PlayerID OwnerOf(World world, Entity e)\n    {\n        Expected(e);\n        if (world.TryGet<Owner>(e, out var o)) return o.player;\n        return default;\n    }", "", 0)
 	if _helpers_used.has("IsPhysicsBody"):
@@ -5071,10 +4928,10 @@ static func _float(f: float) -> String:
 
 
 # ---------------------------------------------------------------------------
-# The player's camera and screen (notes/godot/screen.md): what simulated code asks of them is worked out on the
+# The player's camera and screen: what simulated code asks of them is worked out on the
 # player's machine each frame by the runner's sampler, kept in the local singleton GodotScreen and sent as a field of
 # the player's input, GodotInput, which the code reads (`playerInput.screen0`): the owner's for an owned node, the
-# host's for one nobody owns, as the devices are. Unity's `Camera.main` (notes/csharp/screen.md), in Godot's words.
+# host's for one nobody owns, as the devices are. Unity's `Camera.main`, in Godot's words.
 
 const SCREEN_INPUT := "GodotInput"
 const SCREEN_SINGLETON := "GodotScreen"
@@ -5104,7 +4961,7 @@ func _screen_types() -> void:
 			return
 	elif screen_fields.is_empty():
 		if camera_read:   # the input the code reads the camera of, which every input carries (purrCamera)
-			_emit("\n// The player's input, made for the camera every input carries (notes/player-camera.md).\ninput %s\n{\n}" % SCREEN_INPUT, "", 0)
+			_emit("\n// The player's input, made for the camera every input carries.\ninput %s\n{\n}" % SCREEN_INPUT, "", 0)
 		return
 	var fields := PackedStringArray()
 	if own:
@@ -5123,7 +4980,7 @@ func _screen_types() -> void:
 
 
 # ---------------------------------------------------------------------------
-# The player's input a plain script sets (`extends SimulatedInput`, `Purr.set_input`; notes/csharp/set-input.md)
+# The player's input a plain script sets (`extends SimulatedInput`, `Purr.set_input`)
 
 func is_input(t: String) -> bool:
 	return t != "" and t == _input.get("name", "")
@@ -5164,7 +5021,7 @@ func _declare_input(c: Dictionary) -> void:
 			elif t.begins_with("Enum:"):
 				f.type = t.substr(5)
 		_input.fields[f.name] = f
-	# What a late player's guessed input does with a field, said in `_init` (notes/language/input-prediction.md)
+	# What a late player's guessed input does with a field, said in `_init`
 	for fn in c.funcs:
 		for m in guess_marks(fn.get("view_tokens", fn.get("guess_tokens", []))):
 			_guess_mark(c, fn, m)
@@ -5738,7 +5595,7 @@ func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
 
 # ---------------------------------------------------------------------------
 # Workers: a function `await Simulated.worker(fn, ...)` or `Simulated.start_worker(fn, ...)` starts on a worker thread
-# of this machine (notes/godot/workers.md)
+# of this machine
 
 ## Whether `f`, a function `cls` has (its own, or an ancestor's copied for it), is a worker
 func is_worker(f: Dictionary, cls: String) -> bool:
@@ -6127,7 +5984,7 @@ func _emit_bt_node(bti: Dictionary, node: Dictionary, pad: String) -> void:
 
 
 # ---------------------------------------------------------------------------
-# StateMachine declarations (notes/state-machines.md): a static var built by `StateMachine.of(func(g): return g.<field>)`
+# StateMachine declarations: a static var built by `StateMachine.of(func(g): return g.<field>)`
 # and a `.state(value, enter, simulate, exit)` per state, each a lambda that calls a function of the class or `null`
 
 static func _is_sm_expr(e) -> bool:

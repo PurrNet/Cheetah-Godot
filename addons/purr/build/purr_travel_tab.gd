@@ -1,6 +1,6 @@
 ## The debugger's Time Travel tab: pause the match, step it a tick at a time, drag through the ticks kept, go on from
 ## one, and save or open a recording, as Unity's Time Travel window does. The game does it (purr_travel.gd); other
-## players' machines never stop for it. notes/godot/time-travel.md.
+## players' machines never stop for it.
 @tool
 class_name PurrTravelTab
 extends VBoxContainer

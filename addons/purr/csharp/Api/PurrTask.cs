@@ -5,7 +5,7 @@
 // and on from there on the engine's main thread. A [Worker]'s call starts the game's native worker, and its task is
 // done in the frame the result comes back in. In Unity the package writes that start at the top of the method
 // (IdentityWeave.Works); in Godot an interceptor routes the call to Workers.Start (Generator.GodotWorkers.cs).
-// notes/csharp/workers.md, notes/godot-csharp/workers.md. What each engine has of its own is at the end.
+// What each engine has of its own is at the end.
 //
 // Everything of a task happens on the engine's main thread, so nothing here is locked.
 

@@ -1,7 +1,7 @@
 ## Registers a build of a simulation with the project's PurrNet project, by `purr register`, which every engine's builds
 ## are registered by: Consensus rooms take only registered builds. purr is handed the key of the account signed in here
 ## (PurrNetAuth) on its input, where no other program of the machine reads it. On a build machine it takes the publisher
-## token from its environment itself. notes/standalone-consensus.md, notes/godot/consensus.md.
+## token from its environment itself.
 @tool
 class_name PurrRegistration
 extends RefCounted

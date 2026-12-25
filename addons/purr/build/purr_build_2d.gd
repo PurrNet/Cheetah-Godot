@@ -1,7 +1,7 @@
 ## What the match has of Godot's 2D physics nodes, for the lowering (PurrLower, its 2D half): a body's kind and settings
 ## and its shapes as Box2D's, already in the body's own frame (its place and turn, no scale), a TileMapLayer's tiles as
 ## a static body's shapes (full square tiles merged into boxes), and a Joint2D's ends and settings. Box2D's world is in
-## Godot's own units, pixels (PurrLower.PIXELS_PER_METER is what Box2D is told a meter is). notes/godot/physics2d.md.
+## Godot's own units, pixels (PurrLower.PIXELS_PER_METER is what Box2D is told a meter is).
 @tool
 class_name PurrBuild2D
 extends RefCounted

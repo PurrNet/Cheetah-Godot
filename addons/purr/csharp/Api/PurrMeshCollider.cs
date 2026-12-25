@@ -1,7 +1,6 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Runtime procedural triangle-mesh collider for simulated code: lowers to Box3D.MeshCollider.
 // Add it to a GameObject or a node, or spawn it in simulated code, then call Set(mesh) or Set(vertices, indices).
-// notes/geometry.md, notes/csharp-surface.md (ag).
 
 using System.Collections.Generic;
 #if GODOT

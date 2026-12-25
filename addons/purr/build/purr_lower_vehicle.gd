@@ -1,8 +1,8 @@
 ## Cars in simulated GDScript: a SimulatedVehicleBody3D, and the VehicleWheel3D nodes under one, which simulated code
-## drives, steers, brakes and reads by Godot's own names (notes/godot/vehicles.md). In the match a car's body has a
+## drives, steers, brakes and reads by Godot's own names. In the match a car's body has a
 ## Vehicles.Vehicle, and each wheel is an entity of its own, a Box3D.Part of the body with a Vehicles.VehicleWheel
 ## (packages/vehicles). PurrLowerCtx asks here first of what a line reads, sets or calls; `ctx` is one and `lower` its
-## PurrLower, neither named, as a cycle of names leaks the scripts at exit (notes/godot/README.md, Rules).
+## PurrLower, neither named, as a cycle of names leaks the scripts at exit.
 @tool
 class_name PurrLowerVehicle
 extends RefCounted
@@ -281,19 +281,6 @@ view Godot_ShowWheel(Box3D.Wheel wheel, mut GodotWheel shown)
     Box3D.WheelPose(wheel, float3(0.0, 0.0, 0.0), quaternion.identity, out var at, out var turned);
     shown.position = at / shown.scale;
     shown.rotation = turned;
-}"""
-
-
-## In a game whose code sets a car's Collision Mask: each of its wheels meets what it includes from the next step on, as
-## Godot's does (a wheel's mask is its car's, and its category all: packages/godot/filters.purr)
-const FOLLOW_MASK := """
-// A car's wheels meet what its Collision Mask includes, which code sets
-[Before(Box3D.PhysicsStages.Step)]
-system Godot_WheelsMeet(with GodotWheel, Box3D.Part part, mut Box3D.Wheel wheel, World world)
-{
-    if (!world.TryGet<Godot.Layers>(part.of, out var layers) || wheel.mask == layers.mask) return;
-    wheel.category = -1;
-    wheel.mask = layers.mask;
 }"""
 
 

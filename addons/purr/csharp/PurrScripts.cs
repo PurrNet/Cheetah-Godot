@@ -2,7 +2,7 @@
 // assembly only, and the bases are in the API's. A base without one gets a second script each time the editor loads the
 // rebuilt game, and Godot logs "An item with the same key has already been added" for it.
 // Compiled into the game's assembly, whose first method to run runs this: before Godot asks for any base's script.
-// Only the editor loads an assembly again, as a collectible one. notes/godot/editor.md
+// Only the editor loads an assembly again, as a collectible one.
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Godot.Bridge;

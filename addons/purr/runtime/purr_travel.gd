@@ -1,6 +1,5 @@
 ## Time travel for the debugger's Time Travel tab (purr_travel_tab.gd), the game's side: what the tab says is done to
 ## the match through the runner, and what the match's ticks are goes back ten times a second while any are kept.
-## notes/godot/time-travel.md.
 class_name PurrTravel
 extends Node
 

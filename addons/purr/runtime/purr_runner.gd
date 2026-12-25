@@ -121,7 +121,7 @@ var clock := {"time_scale": 1.0, "lost": 0.0, "missed": 0, "level_at": 0.0}
 
 const DEFAULT_FOLDER := "res://.godot/purr"
 ## The PurrNet project rooms on PurrLay are counted for, as Project > Tools > PurrNet > Link Free Project keeps it:
-## project settings, so an exported game carries them. notes/purrlay.md.
+## project settings, so an exported game carries them.
 const PROJECT_KEY_SETTING := "purrnet/project/public_key"
 const PROJECT_ID_SETTING := "purrnet/project/id"
 const PROJECT_NAME_SETTING := "purrnet/project/name"
@@ -130,9 +130,9 @@ const PROJECT_NAME_SETTING := "purrnet/project/name"
 const HOSTING_SETTING := "cheetah/hosting_mode"
 const REGION_SETTING := "cheetah/region"
 ## Project Settings > Cheetah > Debug > Desync Check: each tick run again in a debug run, a tick that comes out otherwise
-## said as an error with the fields where it differs (notes/godot/desync.md); off in exported release builds
+## said as an error with the fields where it differs; off in exported release builds
 const DESYNC_CHECK_SETTING := "cheetah/debug/desync_check"
-## Project Settings > Cheetah > Correction Smoothing, which an exported game carries (notes/correction-smoothing.md)
+## Project Settings > Cheetah > Correction Smoothing, which an exported game carries
 const CORRECTION_SMOOTHING_SETTING := "cheetah/correction_smoothing"
 const TIME_TRAVEL_SETTING := "cheetah/debug/time_travel_seconds"
 
@@ -237,7 +237,7 @@ func _open_match() -> void:
 		PurrConsensus.new().follow(self)
 	elif OS.has_feature("editor") and project_key() == "":
 		simulation.consensus_registers(true)   # With no project there's nothing to register, and any run with the editor's program has rooms
-	# Edits in every editor of a match (notes/shared-play.md): the editor's own Play of the project's build
+	# Edits in every editor of a match: the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
 	if OS.is_debug_build() and _monitors == null:
@@ -401,13 +401,13 @@ var _views_script: GDScript
 var _shown_unplayed := {}
 ## Extra event names from godot.json (e.g. C# [On<T>, Local] events) that view_want should deliver
 var _extra_events: Array = []
-## What the simulation's code asks of the player's camera and screen (godot.json's `screen`, notes/godot/screen.md):
+## What the simulation's code asks of the player's camera and screen (godot.json's `screen`):
 ## the sampler worked out each frame, the local singleton it fills, its numbers, and whether the missing camera was said
 var _screen_script: GDScript
 var _screen_singleton := ""
 var _screen_numbers := PackedFloat32Array()
 var _screen_said := 0
-## Whether the game's inputs carry the player's camera (notes/player-camera.md), and the schema that was looked up in
+## Whether the game's inputs carry the player's camera, and the schema that was looked up in
 var _camera_schema: PurrSchema
 var _camera_sent := false
 ## Simulated scripts by class name (for syncing static simulated vars from `<Class>Statics` singletons)
@@ -433,8 +433,8 @@ var _slot_strayed := PackedByteArray()
 var _owner_of := {}      # slot: player id
 var _last_me := -1
 var _slot_under := PackedByteArray()   # a body's node is under another node of the match
-## The extension places the nodes and writes the GDScript fields itself, from the packet (_show_here,
-## notes/godot/frame.md). The web's adapter has no extension: it hands every row out, and _apply_step shows them.
+## The extension places the nodes and writes the GDScript fields itself, from the packet (_show_here).
+## The web's adapter has no extension: it hands every row out, and _apply_step shows them.
 var _shown_here := false
 
 # Call the engine transform methods directly. Property access can cross the C# script
@@ -484,7 +484,7 @@ var _want_all_last := true
 ## as they are
 var _object_props := {}
 var _scene_root: Node
-## The scenes simulated code changes to (godot.json's `levels`, notes/godot/scene-loads.md): how many, the one shown by
+## The scenes simulated code changes to (godot.json's `levels`): how many, the one shown by
 ## its number in Godot.Levels (0: the main scene), and the entity of the match's copy shown ("" before the first)
 var _levels: Array = []
 var _level := 0
@@ -744,7 +744,7 @@ func _load_screen(screen: Dictionary) -> void:
 	_screen_numbers.resize(int(screen.get("numbers", 0)))
 
 
-# Each frame before the match's: this machine's current Camera3D, which every input carries (notes/player-camera.md), as
+# Each frame before the match's: this machine's current Camera3D, which every input carries, as
 # the platform wants one said on every engine: metres, and the degrees its turn has in YXZ order as one looking along its
 # +z (Godot's looks along its -z: its basis times half a turn about its own y); the vertical field of view and half the
 # orthogonal view's height, converted where the camera keeps its width. With no current camera the last one's is kept
@@ -1695,7 +1695,7 @@ func _apply_step(step: Array) -> void:
 							first_view = false
 
 
-# Each VehicleWheel3D on its body: hung, steered and rolled (GodotWheel, notes/godot/vehicles.md). Before anything is
+# Each VehicleWheel3D on its body: hung, steered and rolled (GodotWheel). Before anything is
 # placed in the world, as what is under a wheel is put where the match has it after
 func _place_wheels(slots: PackedInt32Array, vals: PackedFloat32Array) -> void:
 	var j := 0
@@ -2749,7 +2749,7 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 	return true
 
 
-# The player's input a script of this machine sets (C#'s Session.SetInput, notes/csharp/set-input.md): its struct's name
+# The player's input a script of this machine sets (C#'s Session.SetInput): its struct's name
 # and its fields. The last one set is every tick's: kept here for a game still starting, and by the game itself after that,
 # over a build swapped in too
 var _given_input := []   # [name, fields], or none set yet
@@ -2896,7 +2896,7 @@ static func other_copies() -> String:
 # ---------------------------------------------------------------------------
 # Workers: the game's `[Embed] local worker`s, long work on its worker threads that this machine's code waits for.
 # GDScript's `Simulated.worker` and `Simulated.start_worker` (runtime/simulated_task.gd) and C#'s `[Worker]` methods
-# start one here (notes/godot/workers.md).
+# start one here.
 
 const WorkerQueue = _WorkerQueue
 class _WorkerQueue extends RefCounted:

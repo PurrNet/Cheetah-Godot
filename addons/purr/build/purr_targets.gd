@@ -1,4 +1,4 @@
-## Written by tools/targets.mjs from notes/frontends/targets.json: change the list, and run it.
+## Written by tools/targets.mjs from frontends/targets.json: change the list, and run it.
 ## What purr builds games for, and from which systems: the one list every engine's package has.
 @tool
 class_name PurrTargets

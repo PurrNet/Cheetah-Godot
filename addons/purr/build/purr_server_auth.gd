@@ -4,7 +4,6 @@
 ## (platform/src/authenticator.h). A GDScript's is this Godot, with no window, and what the script reaches of the project
 ## (runtime/purr_authenticator_server.gd runs there). A server for Linux built elsewhere has Linux' own Godot or .NET of
 ## this one's version, which `purr runtime` fetches once a machine. A C# one's is csharp/Authenticator/purr-auth.dll's to publish.
-## notes/authentication.md
 @tool
 class_name PurrServerAuth
 extends RefCounted

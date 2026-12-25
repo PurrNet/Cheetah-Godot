@@ -1,6 +1,6 @@
 // The game's C# authenticator, [assembly: Settings(authenticator = typeof(SteamAuth))], as the runner's GDScript asks it
 // (runtime/purr_authentication.gd). Compiled into the game's own assembly, as a script of its project, so the runner can
-// load it by its path. notes/authentication.md
+// load it by its path.
 #nullable enable
 using System;
 using System.Collections.Generic;

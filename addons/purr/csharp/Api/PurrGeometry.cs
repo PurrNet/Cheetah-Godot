@@ -1,7 +1,6 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Procedural geometry in simulated code: lowers to packages/geometry (`Geometry.Mesh`, `Geometry.Bounds`).
 // Deterministic on every machine so procedural meshes built from the match's seed match bit-for-bit.
-// notes/geometry.md, notes/csharp-surface.md (ag).
 
 using System.Collections.Generic;
 #if GODOT

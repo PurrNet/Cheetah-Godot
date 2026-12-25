@@ -1,6 +1,6 @@
 // The events a frame's C# nodes hear, read where they lie. The extension packs a run of them whole
 // (godot/extension/purr_godot.c, pack_event) and the runner hands it on (_PurrHear): no Dictionary an event, no boxed
-// event and no reflection a call. notes/godot/events.md
+// event and no reflection a call.
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;

@@ -25,7 +25,7 @@ const AXIS_TO_X := [Quaternion.IDENTITY, Quaternion(Vector3.BACK, PI / 2.0), Qua
 ## The lines that spawn the joint `j` ({path, joint}, as PurrBuild._joint and PurrBuild2D._joint read it), each a whole
 ## statement; [] for one that joins nothing, and for one `lower` (a PurrLower, which writes the numbers) said an error of.
 ## `bodies`: the variable each body is spawned in and what it is, by its path, {name, node: {position and rotation, or in
-## 2D position (or position_2d) and angle (or angle_2d), body}}. `root`: the variable of the root of the scene code makes
+## 2D position and angle, body}}. `root`: the variable of the root of the scene code makes
 ## that the joint is in, "" in a scene of the game's own. There the lines have `position` and `rotation`, where the root
 ## was put, and in 2D its axes `across` and `down`, and what they spawn goes with the root.
 static func lines(lower, j: Dictionary, bodies: Dictionary, root := "") -> PackedStringArray:
@@ -128,7 +128,7 @@ static func _lines_2d(lower, j: Dictionary, ends: Array, root: String) -> Packed
 					return []
 				settings.append("enableLimit = true, lowerAngle = %s, upperAngle = %s" % [lower._float(d.lower), lower._float(d.upper)])
 			if d.motor:
-				# Provisional: Godot's pin motor has no greatest torque; the match's is one no body here reaches
+				# Godot's pin motor has no greatest torque; the match's is one no body here reaches
 				settings.append("enableMotor = true, motorSpeed = %s, maxMotorTorque = 1e12" % lower._float(d.speed))
 		"Groove":
 			# Box2D's wheel moves along its frame's x: the frame turned so x is the joint's y
@@ -151,11 +151,11 @@ static func _lines_2d(lower, j: Dictionary, ends: Array, root: String) -> Packed
 		var e: Dictionary = ends[k]
 		var p: Vector2 = anchors[k]
 		if e.is_empty():
-			names.append(_world(j, out, "Box2D", lower._float2(p) if root == "" else lower._under_root_2d(p) + ", angle = rotation", root))
+			names.append(_world(j, out, "Box2D", lower._float2(p) if root == "" else PurrLowerScene.under_2d(lower, p) + ", angle = rotation", root))
 			frames.append("anchor%s = float2(0.0, 0.0), angle%s = %s" % ["AB"[k], "AB"[k], lower._float(turn)])
 			continue
-		var place: Vector2 = e.node.get("position_2d", e.node.position)
-		var angle: float = e.node.get("angle_2d", e.node.get("angle", 0.0))
+		var place: Vector2 = e.node.position
+		var angle: float = e.node.get("angle", 0.0)
 		names.append(e.name)
 		frames.append("anchor%s = %s, angle%s = %s" % ["AB"[k], lower._float2((p - place).rotated(-angle)), "AB"[k], lower._float(wrapf(turn - angle, -PI, PI))])
 	_joint(j, out, "Box2D", names, frames, KINDS_2D[d.kind], settings, [], root)

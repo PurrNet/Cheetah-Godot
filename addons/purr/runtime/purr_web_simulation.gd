@@ -1,7 +1,6 @@
 ## A web export's simulation: Purr's own program in the page (`purr-game.js`, built by `purr unity --web`), as
 ## `PurrSimulation` is the extension's on desktop, Android and iOS, so `PurrRunner` drives either. The page has the
 ## program as `Purr.host` (platform/web/purr.js): what's here copies bytes to and from it, and reads them.
-## notes/godot/export.md.
 class_name PurrWebSimulation
 extends Object
 
@@ -975,7 +974,7 @@ func _local_value(type_id: int, value: PackedByteArray) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Long work on the game's worker threads, as PurrSimulation has it (notes/godot/extension.md): the match's, or those of
+# Long work on the game's worker threads, as PurrSimulation has it: the match's, or those of
 # a page with no match (open_workers).
 
 func _work(call: String) -> String:
@@ -1115,6 +1114,14 @@ func desync_check(on: bool) -> void:
 
 func correction_smoothing(scale: float) -> void:
 	_keep("correction_smoothing", _number(scale))
+
+
+func timeout(seconds: int) -> void:
+	_keep("timeout", str(seconds))
+
+
+func network_says_lost(says: bool) -> void:
+	_keep("network_says_lost", str(int(says)))
 # </embed_api>
 
 

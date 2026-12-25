@@ -273,7 +273,7 @@ static func quick_bound_names(source: String, known := {}) -> Dictionary:
 
 ## Each `Simulated.worker(<first argument>, ...)`, `Simulated.start_worker(<it>, ...)` and
 ## `Simulated.worker_priority(<it>, ...)` written in a script, of any kind: this machine's code isn't parsed, and it is
-## where a worker is started (notes/godot/workers.md). [{kind, line, col, names, text}]: `kind` the call's name
+## where a worker is started. [{kind, line, col, names, text}]: `kind` the call's name
 ## (`worker`, `start_worker`, `worker_priority`), `names` the first argument's dotted names (`build_heights`;
 ## `Terrain`, `build_heights`), none where it is anything else, and `text` as it is written. Text and comments aren't
 ## code.
@@ -476,7 +476,7 @@ func _parse_ready_body(c: Dictionary) -> void:
 			continue
 		if depth == 1 and _is_worker_priority(_i):
 			# `Simulated.worker_priority(build, Simulated.BACKGROUND)`: this machine's, and no binding. It may stand
-			# among them; `worker_refs` reads the function it names (notes/godot/workers.md)
+			# among them; `worker_refs` reads the function it names
 			_i += 3
 			_skip_parens()
 			_end_line()

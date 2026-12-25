@@ -1,5 +1,5 @@
 ## game.purr.map: where each line of the lowered game came from in the scripts, written beside game.purr. purr reads it
-## for all it says itself (notes/language/lines-map.md); this writes the GDScript lowering's, and reads one for a problem
+## for all it says itself; this writes the GDScript lowering's, and reads one for a problem
 ## the addon finds in the lowered game on its own.
 class_name PurrLineMap
 extends RefCounted

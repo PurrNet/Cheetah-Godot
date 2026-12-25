@@ -1,6 +1,6 @@
 ## The editor's side of Purr: builds the game before Play (a problem stops Play, and is listed at its script's line),
 ## checks the simulated scripts as each is saved, and runs the game through an autoload, PurrRunner, so a scene needs
-## nothing added. notes/godot/editor.md.
+## nothing added.
 @tool
 extends EditorPlugin
 
@@ -11,7 +11,7 @@ var _dock: PurrDock
 var _schedule: PurrScheduleWindow
 var _tints := PurrLineTints.new()
 var _checking := false
-var _edits: RefCounted   # the host's edits in every editor of its match (notes/shared-play.md)
+var _edits: RefCounted   # the host's edits in every editor of its match
 
 
 func _enter_tree() -> void:
@@ -46,6 +46,11 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)
 	ProjectSettings.set_as_basic(PurrBuild.MAX_PLAYERS, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.MAX_PLAYERS, "type": TYPE_INT, "hint": PROPERTY_HINT_RANGE, "hint_string": "1,256,1,or_greater"})
+	if not ProjectSettings.has_setting(PurrBuild.TIMEOUT):
+		ProjectSettings.set_setting(PurrBuild.TIMEOUT, PurrLower.DEFAULT_TIMEOUT)
+	ProjectSettings.set_initial_value(PurrBuild.TIMEOUT, PurrLower.DEFAULT_TIMEOUT)
+	ProjectSettings.set_as_basic(PurrBuild.TIMEOUT, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.TIMEOUT, "type": TYPE_INT, "hint": PROPERTY_HINT_RANGE, "hint_string": "2,3600,1,suffix:s"})
 	# Consensus unless one was picked (opens_consensus reads the same where nothing is saved)
 	if not ProjectSettings.has_setting(PurrRunner.HOSTING_SETTING):
 		ProjectSettings.set_setting(PurrRunner.HOSTING_SETTING, 1)
@@ -248,11 +253,11 @@ func _build() -> bool:
 			print(PurrDock.line_of(hint))
 		_libraries = build.shared.watch
 		if built:
-			_built(build)   # a headless editor's Play too: its games take the host's edits (notes/shared-play.md)
+			_built(build)   # a headless editor's Play too: its games take the host's edits
 		return built
 	_play_when_fetched = false
 	var ok := _run(true)
-	# The addon's own purr on its way: no error; the main scene plays when it's here (Provisional: Godot doesn't say
+	# The addon's own purr on its way: no error; the main scene plays when it's here (Godot doesn't say
 	# which Play was pressed)
 	_play_when_fetched = not ok and _last_waiting
 	return ok
@@ -268,7 +273,7 @@ func _check_now() -> void:
 	_run(false)
 
 
-# A dedicated server of the match, built by purr alone, where the developer picks (notes/godot/server.md)
+# A dedicated server of the match, built by purr alone, where the developer picks
 func _build_server() -> void:
 	var dialog := EditorFileDialog.new()
 	dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE

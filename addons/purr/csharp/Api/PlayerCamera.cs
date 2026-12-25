@@ -1,5 +1,5 @@
 // What each player's camera sees, as their input says: the runner sends this machine's current Camera3D in every
-// input, whatever the game reads, so simulated code reads any player's (notes/player-camera.md). The simulation's
+// input, whatever the game reads, so simulated code reads any player's. The simulation's
 // PurrPlayerCamera, by Godot's names.
 
 using System;

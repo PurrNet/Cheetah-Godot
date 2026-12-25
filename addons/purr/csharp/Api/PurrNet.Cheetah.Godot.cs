@@ -608,7 +608,7 @@ namespace PurrNet.Cheetah
         public double Double(int i) => At(i) is double v ? v : Convert.ToDouble(At(i) ?? 0.0);
         public bool Bool(int i) => At(i) is bool v ? v : Convert.ToBoolean(At(i) ?? false);
         public char Char(int i) => At(i) is char v ? v : Letter(Convert.ToInt64(At(i) ?? 0L));
-        // C#'s character of a letter's code (notes/language/shapes.md): '\uFFFD' for one past what a C# char holds
+        // C#'s character of a letter's code: '\uFFFD' for one past what a C# char holds
         internal static char Letter(long code) => code is >= 0 and <= 0xFFFF ? (char)code : '\uFFFD';
         public string Text(int i) => At(i)?.ToString() ?? ""; // Text, as the line that sent it had it
         public Vector2 Vector2(int i) => At(i) is Vector2 v ? v : default;

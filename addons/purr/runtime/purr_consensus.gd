@@ -1,4 +1,4 @@
-## A Consensus room opened from the editor's Play with a build its project doesn't know (notes/standalone-consensus.md):
+## A Consensus room opened from the editor's Play with a build its project doesn't know:
 ## the editor registers it with the account signed in there, asked over the debugger, so the game never has the
 ## account's key. The editor's side is build/purr_debugger.gd.
 class_name PurrConsensus

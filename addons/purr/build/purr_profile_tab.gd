@@ -3,7 +3,6 @@
 ## rows and the sentences are the match's own (purr/profile_window.h), sent four times a second for the last second, the
 ## last five, and since Clear. They stay while the game is paused, with Record off and once it ended, until another one
 ## plays.
-## notes/godot/profiler.md.
 @tool
 class_name PurrProfileTab
 extends VBoxContainer

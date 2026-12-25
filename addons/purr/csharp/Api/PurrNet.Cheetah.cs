@@ -1,6 +1,6 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 // Purr as C#: what game code compiles against. The lowering reads these declarations and runs none of their bodies: plain
-// C# that calls one is told where the line belongs (PlainCSharp.Simulated; notes/csharp/plain-members.md).
+// C# that calls one is told where the line belongs (PlainCSharp.Simulated).
 
 using System;
 
@@ -165,7 +165,6 @@ namespace PurrNet.Cheetah
 
     // A player of a match is a PlayerID (`using PurrNet;`). Plain C# sees the match place on Cheetah's own
     // network and the corresponding PurrNet player on a NetworkManager
-    // (notes/csharp/players.md).
 
     // What match code does to the world: `using static PurrNet.Cheetah.Match;`. A component is a struct that implements
     // IComponent, or a simulated identity (a class, whose `new` here is the component's value).

@@ -1,5 +1,5 @@
 ## Project > Tools > Cheetah: Schedule...: the order a tick's systems run in, and why, as Unity's Schedule window shows it.
-## A double-click opens a system's script at its line. It's read again after each build. notes/godot/schedule.md.
+## A double-click opens a system's script at its line. It's read again after each build.
 @tool
 class_name PurrScheduleWindow
 extends Window

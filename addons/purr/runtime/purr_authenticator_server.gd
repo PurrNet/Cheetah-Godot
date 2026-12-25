@@ -1,7 +1,7 @@
 ## The project's authenticator beside a dedicated server, which has no Godot in it: what the server starts
 ## (`godot --headless --path <its folder> --script` this file), with the project's autoloads and no scene. A proof a
 ## line on its input, an answer a line on its output (platform/src/authenticator.h), until its input ends.
-## build/purr_server_auth.gd puts it there. notes/authentication.md
+## build/purr_server_auth.gd puts it there.
 class_name PurrAuthenticatorServer
 extends SceneTree
 

@@ -1,7 +1,7 @@
 ## Who joins, where the game names an authenticator: the match asks this machine for a proof as it joins, and for a check
 ## of each proof as it hosts (purr/embed.h, "Who the players are"), and the game's script answers both over as many
 ## frames as it takes: a MatchAuthenticator the project's settings name, or a C# one its assembly does
-## (csharp/PurrCSharpAuthenticator.cs). With none named nothing here runs. notes/authentication.md
+## (csharp/PurrCSharpAuthenticator.cs). With none named nothing here runs.
 class_name PurrAuthentication
 extends RefCounted
 

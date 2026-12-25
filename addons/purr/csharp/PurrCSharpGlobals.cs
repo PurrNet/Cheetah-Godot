@@ -1,7 +1,7 @@
 // What the runner's GDScript asks of the game's C# that is no node's (runtime/purr_runner.gd, _csharp_globals): an
 // event of the match no entity is named in, a static [ViewCall], and the statics the match keeps. Compiled into the
 // game's own assembly, as a script of its project, so the runner can load it by its path; a game with no simulated
-// C# node alive hears them all the same. notes/godot-csharp/addon-and-runner.md
+// C# node alive hears them all the same.
 using Godot;
 using System.Reflection;
 

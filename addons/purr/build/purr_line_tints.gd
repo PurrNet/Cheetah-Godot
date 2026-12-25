@@ -1,5 +1,5 @@
 ## The problems' lines in the script editor: each is tinted in the scripts open there, an error red, a warning or a hint
-## amber, where the script's text is still the one that was checked. notes/godot/editor.md.
+## amber, where the script's text is still the one that was checked.
 @tool
 class_name PurrLineTints
 extends RefCounted

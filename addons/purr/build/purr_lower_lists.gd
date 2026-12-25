@@ -1,7 +1,7 @@
 ## GDScript's array and dictionary methods in the match beyond Purr's own (PurrLowerCtx has those): the ones that take
 ## no function are written in Purr once a type, in the game's `namespace Godot`, with Godot's answers
 ## (core/variant/array.cpp); the ones that take one (`tags.filter(func(t): return t > 3)`) are Purr's methods that take a
-## block, `tags.Where(t) { return t > 3; }`, so nothing is called through a pointer (notes/language/list-blocks.md).
+## block, `tags.Where(t) { return t > 3; }`, so nothing is called through a pointer.
 @tool
 class_name PurrLowerLists
 extends RefCounted

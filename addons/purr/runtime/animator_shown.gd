@@ -1,6 +1,6 @@
 ## What the match shows of its animators, for this machine's own code that asks one: a PurrAnimator's reads, in GDScript
 ## (purr_animator.gd) and C# (csharp/Api/PurrAnimator.cs) alike, which the runner's one of these answers. A field is read
-## from the frame's view where it's first asked, and kept until the next frame. notes/godot/animator-reads.md
+## from the frame's view where it's first asked, and kept until the next frame.
 extends RefCounted
 
 const TYPE := "Animator.Animated"

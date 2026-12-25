@@ -1,5 +1,5 @@
 ## What purr says, run by the addon: purr and purr-cs write what they find as JSON, one object a line
-## (`--messages json`, notes/messages.md), so no text of theirs is read for its words.
+## (`--messages json`), so no text of theirs is read for its words.
 @tool
 extends RefCounted
 

@@ -1,5 +1,5 @@
-## The debugger's side of Purr: two tabs in each session, Purr (purr_profile_tab.gd, notes/godot/profiler.md), which
-## hears the game's profiler, and Time Travel (purr_travel_tab.gd, notes/godot/time-travel.md). A played game's host's
+## The debugger's side of Purr: two tabs in each session, Purr (purr_profile_tab.gd), which
+## hears the game's profiler, and Time Travel (purr_travel_tab.gd). A played game's host's
 ## edits (purr_edits.gd) come over it too.
 @tool
 class_name PurrDebugger
