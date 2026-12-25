@@ -11,6 +11,8 @@
 class_name StateMachine
 extends RefCounted
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 
 static func of(_state: Callable) -> StateMachine:
 	return new()
@@ -21,13 +23,13 @@ func state(_value: int, _enter = null, _simulate = null, _exit = null) -> StateM
 
 
 func run(_agent: Object = null) -> void:
-	push_error("Purr: StateMachine.run only works in simulated code.")
+	_Only.say("StateMachine.run")
 
 
 func restart(_agent: Object = null) -> void:
-	push_error("Purr: StateMachine.restart only works in simulated code.")
+	_Only.say("StateMachine.restart")
 
 
 func ticks_in(_agent: Object = null) -> int:
-	push_error("Purr: StateMachine.ticks_in only works in simulated code.")
+	_Only.say("StateMachine.ticks_in")
 	return 0

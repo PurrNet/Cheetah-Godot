@@ -66,6 +66,8 @@ namespace PurrNet.Cheetah
 
         private void _PurrLoseFound() => PurrGlobals.LoseFound();
 
+        private void _PurrLoseTypes() => PurrGlobals.LoseTypes();
+
         private void _PurrDispatchAllViews() => presentation.DispatchAllViews();
     }
 }

@@ -4,11 +4,14 @@
 class_name PurrRunner
 extends Node
 
-## What a frame's game said, by purr/embed.h's PURR_EMBED_LOG_*
-## (PLACE: where the GAME line before it was said, `<file>:<line>`, which isn't a line of its own)
-enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, PLACE = 6 }
+# <embed_api enums>
+## What a frame's game said (purr_embed_log_kind)
+enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, GAME_ERROR = 6 }
+## ...and how it's shown (purr_embed_weight)
+enum _Weight { LINE = 0, WARNING = 1, ERROR = 2, QUIET = 3 }
 ## purr_session_request_kind
 enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6, KICK = 7, KICK_ALL = 8, END = 9, BAN = 13, UNBAN = 14 }
+# </embed_api>
 
 ## How others join a match opened with no port. Consensus: no player hosts, so the match goes on when any of them
 ## leaves. Player Hosted: the player who opens the match runs it for everyone.
@@ -75,13 +78,21 @@ var hosts_found: Array[String]:
 		return rooms
 
 var _authentication := PurrAuthentication.new()
+## What a PurrAnimator answers this machine's own code, GDScript's and C#'s
+var _animators := preload("res://addons/purr/runtime/animator_shown.gd").new(self)
 var _guest_frame_us := -1
 var _disconnects := 0   # The status' count, as last heard
 var _finder := PurrLanFinder.new()
 var _monitors: PurrProfile._Monitors   # a debug build's Debugger > Monitors (purr_profile.gd)
 
-var simulation: Object
-var schema: PurrSchema
+var simulation: Object:
+	set(value):
+		simulation = value
+		_lose_csharp_types()
+var schema: PurrSchema:
+	set(value):
+		schema = value
+		_lose_csharp_types()
 var packet: PurrPacket
 var _joined_room := ""   # Some transports only report the code on the host
 var _status_dirty := true
@@ -103,10 +114,10 @@ var status: Dictionary:
 		_status_dirty = false
 ## Why the game isn't running, or "" while it is.
 var error := ""
-## The match's clock as the game last said it (Godot.MatchTime), which Match reads: scaled is whether the game set
-## Match.time_scale, and so says its times itself; `level_at`, the match's time at its last scene change
-## (GodotLevelsStatics.loadedAt, where simulated code reads Match.time_since_level_load)
-var clock := {"scaled": false, "time_scale": 1.0, "delta_time": 0.0, "time": 0.0, "fixed_time": 0.0, "level_at": 0.0}
+## What the match last said of its clock, which Match reads: its time scale, the ticks and the fixed steps it has lost to
+## it (Purr's Time.Scale, in a game that sets Match.time_scale), and `level_at`, the match's time at its last scene
+## change (SceneLoads.Scenes.loadedAt, of a game whose simulated code changes the scene or reads which the match has)
+var clock := {"time_scale": 1.0, "lost": 0.0, "missed": 0, "level_at": 0.0}
 
 const DEFAULT_FOLDER := "res://.godot/purr"
 ## The PurrNet project rooms on PurrLay are counted for, as Project > Tools > PurrNet > Link Free Project keeps it:
@@ -169,6 +180,7 @@ func _after_build_frame() -> void:
 
 
 func _open_match() -> void:
+	_animators.next_game()
 	var copies := other_copies()
 	if copies != "":
 		push_error(copies)
@@ -213,7 +225,9 @@ func _open_match() -> void:
 	Input.joy_connection_changed.connect(func(device: int, connected: bool) -> void: _pad_connection(device, connected))
 	# The debugger's Cheetah tab times the match while it records (purr_profile.gd): only a run with the editor's debugger
 	if EngineDebugger.is_active() and not EngineDebugger.has_profiler(PurrProfile.NAME):
-		EngineDebugger.register_profiler(PurrProfile.NAME, PurrProfile._Profiler.new(self))
+		var profiler := PurrProfile._Profiler.new(self)
+		EngineDebugger.register_profiler(PurrProfile.NAME, profiler)
+		EngineDebugger.register_message_capture(PurrProfile.NAME, profiler.hear)
 		EngineDebugger.send_message(PurrProfile.NAME + ":ready", [])   # the tab answers with its Record
 	# ...and its Time Travel tab pauses, shows and records it (purr_travel.gd)
 	if EngineDebugger.is_active() and not EngineDebugger.has_capture(PurrTravel.NAME):
@@ -223,7 +237,7 @@ func _open_match() -> void:
 		PurrConsensus.new().follow(self)
 	elif OS.has_feature("editor") and project_key() == "":
 		simulation.consensus_registers(true)   # With no project there's nothing to register, and any run with the editor's program has rooms
-	# The host's edits in every editor of its match (notes/shared-play.md): the editor's own Play of the project's build
+	# Edits in every editor of a match (notes/shared-play.md): the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
 	if OS.is_debug_build() and _monitors == null:
@@ -304,7 +318,7 @@ func _built_scene() -> String:
 		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
 		_built_scene_path = str(data.get("scene", "")) if data is Dictionary else ""
 	return _built_scene_path
-## Where a match that takes only its host's edits has its build (purr_edits_game.gd), "" for the project's
+## Where a match whose edits its editors share has its build (purr_edits_game.gd), "" for the project's
 var held_folder := ""
 
 
@@ -368,6 +382,7 @@ var _cs_slots := {}
 var _gd_view_slots := {}
 var _non_cs_slot := {}
 var _cs_has_leaving := false
+var _of_csharp := false   # The game's simulated code is C#
 var _csharp_batch := false
 var _csharp_hears := false   # ...and takes a frame's events whole (_PurrHear)
 # What Simulated.find_all found, kept until a node enters, leaves or moves in the tree, or the match gives or takes one:
@@ -392,10 +407,7 @@ var _screen_script: GDScript
 var _screen_singleton := ""
 var _screen_numbers := PackedFloat32Array()
 var _screen_said := 0
-## The player's camera every input carries (notes/player-camera.md): PurrCameraNow's numbers as the input sends them,
-## kept from frame to frame (the angles unwrapped from the last, the last camera where there is none), and the schema
-## they were looked up in, whether the game has the singleton
-var _camera := PackedInt32Array()
+## Whether the game's inputs carry the player's camera (notes/player-camera.md), and the schema that was looked up in
 var _camera_schema: PurrSchema
 var _camera_sent := false
 ## Simulated scripts by class name (for syncing static simulated vars from `<Class>Statics` singletons)
@@ -524,8 +536,7 @@ func _find_nodes(folder: String, changing_level := false) -> void:
 	_views_meta.clear()
 	_views_script = null
 	for ev in data.get("events", []):
-		if not _extra_events.has(ev):
-			_extra_events.append(ev)
+		_hear_also(ev)
 	_index_level(scene, data)
 	if changing_level:
 		_index_survivors(old_classes, old_parents, old_components)
@@ -560,6 +571,7 @@ func _find_nodes(folder: String, changing_level := false) -> void:
 		else:
 			_system_views.append(plan)
 	_load_views(data.get("views", {}))
+	_of_csharp = data.get("host", "") == "godot-csharp"
 	_load_screen(data.get("screen", {}))
 	_collect_watched_classes()
 
@@ -732,66 +744,33 @@ func _load_screen(screen: Dictionary) -> void:
 	_screen_numbers.resize(int(screen.get("numbers", 0)))
 
 
-# Each frame before the match's: this machine's current Camera3D into PurrCameraNow, which every input copies, quantized
-# as it is sent (compiler/src/compile.c, add_player_camera) and by Unity's convention, the same on every engine
-# (notes/player-camera.md): the place in tenths of a millimetre; pitch, yaw and roll in YXZ order of the camera's turn
-# as one looking along its +z (Godot's looks along its -z: its basis times half a turn about its own y), in
-# 1/16777216 of a turn, each kept unwrapped (the representative nearest the last), so passing 360 degrees is a small
-# change; the vertical field of view in hundredths of a degree and half the orthogonal view's height in millimetres,
-# converted where the camera keeps its width; 1/10000 of the viewport's aspect; the clip planes in millimetres. No
-# current camera keeps the last numbers and says nothing (the game may read none of it)
+# Each frame before the match's: this machine's current Camera3D, which every input carries (notes/player-camera.md), as
+# the platform wants one said on every engine: metres, and the degrees its turn has in YXZ order as one looking along its
+# +z (Godot's looks along its -z: its basis times half a turn about its own y); the vertical field of view and half the
+# orthogonal view's height, converted where the camera keeps its width. With no current camera the last one's is kept
 func _sample_camera(viewport: Viewport, size: Vector2) -> void:
 	if schema != _camera_schema:
 		_camera_schema = schema
 		_camera_sent = schema != null and schema.type_named("PurrCameraNow") >= 0
-	if not _camera_sent or not simulation.has_method("local_singleton_ints"):
+	if not _camera_sent:
 		return
-	if _camera.is_empty():
-		_camera.resize(12)
 	var cam := viewport.get_camera_3d()
-	if cam != null:
-		var p := cam.global_position
-		_camera[0] = _tenths(p.x)
-		_camera[1] = _tenths(p.y)
-		_camera[2] = _tenths(p.z)
-		var turned := (cam.global_transform.basis.orthonormalized() * _HALF_TURN).get_euler(EULER_ORDER_YXZ)
-		var roll := rad_to_deg(turned.z)
-		_camera[3] = _unwrapped(_camera[3], rad_to_deg(turned.x))
-		_camera[4] = _unwrapped(_camera[4], rad_to_deg(turned.y))
-		# A camera that doesn't roll keeps its roll at exactly 0, as Unity's runner does (ScreenSampling.Angles)
-		_camera[5] = _unwrapped(_camera[5], 0.0 if absf(roll) < 0.001 else roll)
-		var aspect := size.x / size.y if size.y > 0.0 else 1.0
-		var fov := cam.fov
-		var height := cam.size * 0.5
-		if cam.keep_aspect == Camera3D.KEEP_WIDTH and aspect > 0.0:
-			fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(fov) * 0.5) / aspect))
-			height = height / aspect
-		_camera[6] = roundi(clampf(fov, 0.0, 180.0) * 100.0)
-		_camera[7] = roundi(clampf(aspect, 0.0, 100000.0) * 10000.0)
-		_camera[8] = _millimetres(cam.near)
-		_camera[9] = _millimetres(cam.far)
-		_camera[10] = _millimetres(height)
-		_camera[11] = 1 if cam.projection == Camera3D.PROJECTION_ORTHOGONAL else 0
-	simulation.local_singleton_ints("PurrCameraNow", _camera)
+	if cam == null:
+		return
+	var p := cam.global_position
+	var turned := (cam.global_transform.basis.orthonormalized() * _HALF_TURN).get_euler(EULER_ORDER_YXZ)
+	var aspect := size.x / size.y if size.y > 0.0 else 1.0
+	var fov := cam.fov
+	var height := cam.size * 0.5
+	if cam.keep_aspect == Camera3D.KEEP_WIDTH and aspect > 0.0:
+		fov = rad_to_deg(2.0 * atan(tan(deg_to_rad(fov) * 0.5) / aspect))
+		height = height / aspect
+	simulation.player_camera(p.x, p.y, p.z, rad_to_deg(turned.x), rad_to_deg(turned.y), rad_to_deg(turned.z), fov, aspect,
+			cam.near, cam.far, height, cam.projection == Camera3D.PROJECTION_ORTHOGONAL)
 
 
 # Half a turn about y: a camera looking along its -z as one looking along its +z, up still its +y
 const _HALF_TURN := Basis(Vector3(-1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.0, 0.0, -1.0))
-
-
-static func _tenths(metres: float) -> int:
-	return roundi(clampf(metres * 10000.0, -2.0e9, 2.0e9))
-
-
-static func _millimetres(metres: float) -> int:
-	return roundi(clampf(metres * 1000.0, -2.0e9, 2.0e9))
-
-
-# An angle in degrees as a turn's 16777216ths, moved from `last` by the shortest way round, kept in 32 bits
-static func _unwrapped(last: int, degrees: float) -> int:
-	var now := roundi(degrees * (16777216.0 / 360.0)) & 0xFFFFFF
-	var change := ((now - (last & 0xFFFFFF) + 8388608) & 0xFFFFFF) - 8388608
-	return ((last + change + 2147483648) & 0xFFFFFFFF) - 2147483648
 
 
 # Each frame before the match's, on every machine with a player: what the code asks of this machine's camera and
@@ -866,9 +845,16 @@ func _add_script_chain(script: Script) -> void:
 func want_event(event_name: String) -> void:
 	if event_name == "":
 		return
-	if not _extra_events.has(event_name):
-		_extra_events.append(event_name)
+	_hear_also(event_name)
 	_sync_view_want()
+
+
+# An event some class hears, by the match's own name for it: C# says Events.Hit2D by its type's
+func _hear_also(event_name: String) -> void:
+	var physics = CSHARP_CONTACTS.find_key(event_name.trim_prefix("PurrNet.Cheetah.Events+")) if event_name.begins_with("PurrNet.Cheetah.Events+") else null
+	var heard: String = physics if physics != null else event_name
+	if not _extra_events.has(heard):
+		_extra_events.append(heard)
 
 
 ## One component in the current blended frame. A read gets packed rows and their stride in bytes.
@@ -1041,6 +1027,24 @@ func _lose_found() -> void:
 		_csharp_globals.call(&"_PurrLoseFound")
 
 
+# The number of C#'s struct or class in the game's schema, by which its reads ask `simulation` themselves
+# (PurrGodotBridge.Shown.cs), and whether C# lays it out as the match does: [-1, 0] for one the match hasn't, and nothing
+# before a match. Kept there until the match or its build is another (_lose_csharp_types).
+func _csharp_type(qualified: String, simple: String, layout: String) -> PackedInt32Array:
+	if schema == null or simulation == null or _csharp() == null:
+		return PackedInt32Array()
+	# A class the match keeps nothing of has no component. A struct it hasn't is find_all's error, once
+	if layout == "class" and schema.type_named(qualified) < 0 and schema.type_named(simple) < 0:
+		return PackedInt32Array([-1, 0])
+	var rows := find_all(qualified if schema.type_named(qualified) >= 0 else simple)
+	return PackedInt32Array([rows._id, 1 if rows._layout == layout else 0])
+
+
+func _lose_csharp_types() -> void:
+	if _csharp_globals != null:
+		_csharp_globals.call(&"_PurrLoseTypes")
+
+
 func _component_bytes(qualified: String, simple: String, layout: String) -> PackedByteArray:
 	if schema == null:
 		return PackedByteArray()
@@ -1200,6 +1204,8 @@ func _bind_place(s: int) -> void:
 	if node == null or not is_instance_valid(node):
 		simulation._bind_node(s, 0, 0, 0, 0, 0, Vector3.INF)
 		return
+	if node is CollisionObject3D and _on_bone(node):   # where the match has it: its BoneAttachment3D goes there later in the frame
+		(node as Node3D).top_level = true
 	var space := 3 if _slot_is_3d[s] != 0 else 2 if _slot_is_2d[s] != 0 else 0
 	var part := _slot_part_node[s]
 	var at := _slot_source_at[s]
@@ -1227,6 +1233,15 @@ func _bind_place(s: int) -> void:
 	simulation._bind_node(s, node.get_instance_id(), space, how, parent, part - 0x40000000 if part >= 0 else at, scale)
 
 
+static func _on_bone(node: Node) -> bool:
+	var up := node.get_parent()
+	while up is Node3D and not up is Skeleton3D:
+		if up is BoneAttachment3D:
+			return true
+		up = up.get_parent()
+	return false
+
+
 # Whose GDScript the extension writes the slot's fields in: its node's, and each SimulatedComponent child's by class
 func _bind_script(s: int, node: Node) -> void:
 	if not _shown_here:
@@ -1244,7 +1259,8 @@ func _bind_script(s: int, node: Node) -> void:
 # Keep the original per-node path for GDScript and for hosts without the C# helper.
 func _register_views(s: int, node: Node, birth: int, lineage: int) -> void:
 	var script := node.get_script() as Script
-	var has_cs := _is_cs_script(script)
+	# A collision shape code can reach has no script, and its `disabled` comes with the C# nodes' fields
+	var has_cs := _is_cs_script(script) or (_of_csharp and (node is CollisionShape3D or node is CollisionShape2D or node is CollisionPolygon2D))
 	var has_gd := script != null and not has_cs
 	var has_views := node.has_method(&"_PurrDispatchViews")
 	var comps = _slot_comp_nodes[s]
@@ -1318,6 +1334,7 @@ func _apply_step(step: Array) -> void:
 					_system_signals[sig].erase(s)
 				_slot_skeleton.erase(s)
 				_slot_bone_map.erase(s)
+				_slot_bone_names.erase(s)
 				var gone_comps = _slot_comp_nodes[s]
 				_slot_components[s] = null
 				_slot_comp_nodes[s] = null
@@ -1623,16 +1640,15 @@ func _apply_step(step: Array) -> void:
 			var fname: StringName = sc_arr[si + 1]
 			var val = sc_arr[si + 2]
 			si += 3
-			if tname == "Godot.MatchTime" or tname == "UnityEngine.MatchTime":
-				clock.scaled = true
+			if tname == "Time.Scale":
 				match fname:
-					&"timeScale": clock.time_scale = float(val)
-					&"deltaTime": clock.delta_time = float(val)
-					&"time": clock.time = float(val)
-					&"fixedTime": clock.fixed_time = float(val)
-			elif tname.ends_with("Statics"):
-				if tname == "GodotLevelsStatics" and fname == &"loadedAt":
+					&"value": clock.time_scale = float(val)
+					&"lost": clock.lost = float(val)
+					&"missed": clock.missed = int(val)
+			elif tname == "SceneLoads.Scenes":
+				if fname == &"loadedAt":
 					clock.level_at = float(val)
+			elif tname.ends_with("Statics"):
 				var cls_name := tname.substr(0, tname.length() - 7)
 				var sc: Script = _class_scripts.get(cls_name)
 				if sc is GDScript:
@@ -2109,6 +2125,7 @@ func _restore_authored_nodes() -> void:
 
 var _slot_skeleton := {}   # slot -> Skeleton3D (or null when searched and absent)
 var _slot_bone_map := {}   # slot -> PackedInt32Array (controller bone i -> Skeleton3D bone idx)
+var _slot_bone_names := {}   # slot -> the Array of names that map is of, one for each controller
 
 
 func _find_slot_skeleton(node: Node) -> Skeleton3D:
@@ -2126,7 +2143,7 @@ func _apply_animator_poses(poses: Array) -> void:
 	var n := poses.size()
 	while i + 2 < n:
 		var s := int(poses[i])
-		var bnames = poses[i + 1]
+		var bnames: Array = poses[i + 1]
 		var floats: PackedFloat32Array = poses[i + 2]
 		i += 3
 		if s < 0 or s >= _slot_node.size():
@@ -2144,17 +2161,18 @@ func _apply_animator_poses(poses: Array) -> void:
 		if skel == null:
 			skel = _find_slot_skeleton(raw as Node)
 			_slot_skeleton[s] = skel
-			_slot_bone_map.erase(s)
+			_slot_bone_names.erase(s)
 		if skel == null:
 			continue
 		var bcount := floats.size() / 10
 		var bmap: PackedInt32Array = _slot_bone_map.get(s, PackedInt32Array())
-		if bmap.size() != bcount and bnames is Array:
+		if not is_same(_slot_bone_names.get(s), bnames):   # a new skeleton, another controller or another build
 			bmap = PackedInt32Array()
 			bmap.resize(bcount)
 			for bi in bcount:
 				bmap[bi] = skel.find_bone(str(bnames[bi])) if bi < bnames.size() else -1
 			_slot_bone_map[s] = bmap
+			_slot_bone_names[s] = bnames
 		for bi in bcount:
 			var si := bmap[bi] if bi < bmap.size() else -1
 			if si < 0:
@@ -2242,8 +2260,9 @@ const SIGNALS := "Godot.Signals."
 const VIEWS := "Godot.Views."
 const BODY_SIGNALS := {"Box3D.Touched": "body_entered", "Box3D.Parted": "body_exited", "Box3D.JointBroke": "joint_broke",
 	"Box2D.Touched": "body_entered", "Box2D.Parted": "body_exited"}
-const CSHARP_CONTACTS := {"Box2D.Touched": "Touched2D", "Box2D.Parted": "Parted2D",
-	"Box3D.Touched": "Touched", "Box3D.Parted": "Parted"}
+# ...and C#'s names of the physics' events. A Hit is C#'s alone, and shown only where a class hears one
+const CSHARP_CONTACTS := {"Box2D.Touched": "Touched2D", "Box2D.Parted": "Parted2D", "Box2D.Hit": "Hit2D",
+	"Box3D.Touched": "Touched", "Box3D.Parted": "Parted", "Box3D.Hit": "Hit"}
 const WORLD_SIGNALS := {"PlayerJoined": "player_joined", "PlayerLeft": "player_left"}   # Simulated's
 const ENTITY_SIGNALS := {"Spawned": "spawned", "Destroyed": "destroyed", "Shown": "shown", "Hidden": "hidden"}   # the simulated bases'
 
@@ -2310,7 +2329,10 @@ func _raise_step(events: Array) -> void:
 			_hear_systems(ename, target, [_convert_val(fields.get("old")), _convert_val(fields.get("value"))], predicted, verified)
 		if WORLD_SIGNALS.has(ename):
 			if birth == 0 and lineage == 0:
-				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], [int(fields.get("player", 0))], predicted, verified)
+				var who := [int(fields.get("player", 0))]
+				if ename == "PlayerJoined":
+					who.append(bool(fields.get("rejoined", false)))
+				_emit_heard(Simulated._World.hub(), WORLD_SIGNALS[ename], who, predicted, verified)
 				_dispatch_csharp_global(ename, fields, predicted, verified)
 			continue
 		if birth == 0 and lineage == 0:
@@ -2352,10 +2374,13 @@ func _raise_step(events: Array) -> void:
 		var dispatch := node.has_method(&"_PurrDispatchEvent")
 		var cs_name := ename
 		var cs_fields := fields
-		# Both packages call these Touched and Parted. Resolve Other once for C# and the Godot signal.
-		if body_signal != "" and (dispatch or comps != null) and CSHARP_CONTACTS.has(ename):
+		# Both packages call these Touched, Parted and Hit. Resolve Other once for C# and the Godot signal.
+		if (dispatch or comps != null) and CSHARP_CONTACTS.has(ename):
 			cs_name = CSHARP_CONTACTS[ename]
-			cs_fields = {"Other": other, "Trigger": fields.get("sensor", false)}
+			if body_signal != "":
+				cs_fields = {"Other": other, "Trigger": fields.get("sensor", false)}
+			else:
+				cs_fields = {"Other": _node_of(fields.get("other", {})), "Point": fields.get("point"), "Normal": fields.get("normal"), "Speed": fields.get("speed")}
 		if dispatch:
 			node.call(&"_PurrDispatchEvent", cs_name, cs_fields, predicted, verified)
 		# ...and on its C# SimulatedComponent children, whose entity it is
@@ -2580,17 +2605,19 @@ func _hear_systems(sig: String, on: Object, args: Array, predicted: bool, verifi
 	var slots: Dictionary = _system_signals[sig]
 	if on != null:
 		if slots.has(on):
-			_call_systems(slots[on], args, predicted, verified)
+			_call_systems(slots[on], args, predicted, verified, sig.begins_with("Changed<"))
 	else:
 		for slot in slots:
 			if slot is int:
-				_call_systems(slots[slot], args, predicted, verified)
+				_call_systems(slots[slot], args, predicted, verified, sig.begins_with("Changed<"))
 
 
-func _call_systems(handlers: Array, args: Array, predicted: bool, verified: bool) -> void:
+# Each with as many of the event's values as it takes: the first of them, or of a change the last, what the field became
+func _call_systems(handlers: Array, args: Array, predicted: bool, verified: bool, changed: bool) -> void:
 	for handler in handlers:
 		if (verified if handler[1] else predicted):
-			handler[0].callv(args if handler[2] == args.size() else args.slice(args.size() - int(handler[2])))
+			var count := int(handler[2])
+			handler[0].callv(args if count == args.size() else args.slice(args.size() - count) if changed else args.slice(0, count))
 
 
 func _emit_heard(on: Object, sig: String, args: Array, predicted: bool, verified: bool) -> void:
@@ -2723,7 +2750,8 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 
 
 # The player's input a script of this machine sets (C#'s Session.SetInput, notes/csharp/set-input.md): its struct's name
-# and its fields. The last one set is every tick's, so it's kept for a game still starting, and for a build swapped in
+# and its fields. The last one set is every tick's: kept here for a game still starting, and by the game itself after that,
+# over a build swapped in too
 var _given_input := []   # [name, fields], or none set yet
 var _input_names := {}   # An input's script: [its name in the game, its fields']
 var _input_waits := false
@@ -2845,7 +2873,7 @@ func _encode_cmd_val(v, cls: String, method: StringName):
 
 func _reset_clock() -> void:
 	_guest_frame_us = -1
-	clock = {"scaled": false, "time_scale": 1.0, "delta_time": 0.0, "time": 0.0, "fixed_time": 0.0, "level_at": 0.0}
+	clock = {"time_scale": 1.0, "lost": 0.0, "missed": 0, "level_at": 0.0}
 
 
 # What to delete when the project holds the addon's extension more than once (a copy unpacked into
@@ -2904,8 +2932,8 @@ class _WorkerQueue extends RefCounted:
 	## Starts the worker `worker` at `priority` (0 normal, 1 urgent, 2 background) with `values`, one for each of its
 	## parameters in their order: the work's number, or 0 where the game has no such worker, or didn't take the values
 	## (an error says which and why). `done.call(state, value)` is called once, in the frame the work stops being pending, after
-	## that frame's ticks and before its views and handlers: 2 with what the worker returned, 3 for values the game's build
-	## refused, 4 for work the game dropped (it stopped, or another build of it was loaded). The work is ended by then.
+	## that frame's ticks and before its views and handlers: 2 with what the worker returned, 3 with why the game refused
+	## it, 4 where the game stopped (one built again starts it again). The work is ended by then.
 	## `lists` is what a list it returned is given as: packed (-1; -2, C#'s, with a struct's lists of bools as bytes), an
 	## Array (0), or an Array of that type.
 	func work_start(worker: String, priority: int, values: Array, done: Callable, lists := -1) -> int:
@@ -2950,7 +2978,7 @@ class _WorkerQueue extends RefCounted:
 			var state := int(result[0])
 			var done: Callable = waits[0]
 			if done.is_valid():   # what waited may be gone with its node
-				done.call(state if state == 2 or state == 3 else 4, result[1] if state == 2 else null)
+				done.call(state if state == 2 or state == 3 else 4, result[1])
 
 
 	# The game stopped: what still waits hears that its work was dropped
@@ -3024,7 +3052,9 @@ func _process(delta: float) -> void:
 		simulation.input_mouse(0, 0, 0, false)
 		simulation.input_gamepad(false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0)
 	else:
-		simulation.input_mouse(mouse.x, mouse.y, Input.get_mouse_button_mask(), Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
+		var held := int(Input.get_mouse_button_mask())
+		_mouse_let_go &= held
+		simulation.input_mouse(mouse.x, mouse.y, held & ~_mouse_let_go, Input.mouse_mode == Input.MOUSE_MODE_CAPTURED)
 		if _screen_script != null:
 			_sample_screen(viewport, mouse)
 		_send_gamepad()
@@ -3042,6 +3072,7 @@ func _process(delta: float) -> void:
 	_authentication.frame()
 	_status_dirty = true
 	var step: Array = simulation.view_step()
+	_animators.next_frame()
 	if step.is_empty() or not bool(step[0]):
 		_fail(simulation.last_error())
 		simulation.close()
@@ -3074,19 +3105,14 @@ func _process(delta: float) -> void:
 		get_tree().quit()
 
 
-# Each match gone from since the last frame (one left for another it started or joined isn't counted). One that
-# ended in a frame where another began (a leave, then a start) is heard as left.
-# A refused open reports DENIED while the same solo match keeps running.
+# Each match gone from since the last frame, with its own reason (purr_embed_disconnect_next)
 func _hear_disconnects(count: int) -> void:
-	for left in count - _disconnects - 1:
-		disconnected.emit(Session.Reason.LEFT, "")
 	_disconnects = count
-	if count > 0:
-		var now := status
-		if now.state == 0 or (now.server and not now.open and now.reason == Session.Reason.DENIED):
-			disconnected.emit(now.reason, now.message)
-		else:
-			disconnected.emit(Session.Reason.LEFT, "")
+	while simulation != null:   # What hears one may end the runner
+		var gone: Array = simulation.next_disconnect()
+		if gone.is_empty():
+			return
+		disconnected.emit(gone[0], gone[1])
 
 
 # The gamepad the match has: the first device Godot's joypad events came from, its axes raw (an action's deadzone is
@@ -3098,6 +3124,8 @@ var _pad_buttons := 0
 var _pad_sent := false
 # The keys the match was told are down: Godot sends no release for a key let go in another window
 var _keys_down := {}
+# ...and the mouse's buttons that were held as the game lost the focus (Godot's mask), let go till they're pressed again
+var _mouse_let_go := 0
 
 
 func _send_gamepad() -> void:
@@ -3123,6 +3151,8 @@ func _joypad(event: InputEvent) -> bool:
 		_pad_axes[motion.axis] = motion.axis_value
 	elif button and button.button_index >= 0 and button.button_index < 32:
 		if button.pressed:
+			if not _pad_buttons & 1 << button.button_index:
+				simulation.input_pad_press(button.button_index)
 			_pad_buttons |= 1 << button.button_index
 		else:
 			_pad_buttons &= ~(1 << button.button_index)
@@ -3192,15 +3222,20 @@ func _input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN: simulation.input_motion(0, 0, 0, -(button.factor if button.factor > 0 else 1.0))
 			MOUSE_BUTTON_WHEEL_LEFT: simulation.input_motion(0, 0, -(button.factor if button.factor > 0 else 1.0), 0)
 			MOUSE_BUTTON_WHEEL_RIGHT: simulation.input_motion(0, 0, button.factor if button.factor > 0 else 1.0, 0)
+			_:
+				_mouse_let_go &= ~(1 << (button.button_index - 1))
+				simulation.input_mouse_press(button.button_index)
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		# A key let go in another window never sends its release here: let go of every key the match holds
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT: # A web page sends the second
+		# What is let go in another window never says so here: let go of every key and button the match holds
 		if simulation != null:
 			for key: Array in _keys_down:
 				simulation.input_key(key[0], key[1], false)
 		_keys_down.clear()
+		_mouse_let_go = Input.get_mouse_button_mask()
+		_pad_buttons = 0
 	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_RESUMED:
 		if simulation != null:
 			simulation.background(what == NOTIFICATION_APPLICATION_PAUSED)
@@ -3212,6 +3247,7 @@ func _notification(what: int) -> void:
 		_restore_authored_nodes()
 		if EngineDebugger.has_profiler(PurrProfile.NAME):
 			EngineDebugger.unregister_profiler(PurrProfile.NAME)
+			EngineDebugger.unregister_message_capture(PurrProfile.NAME)
 		if _monitors:
 			_monitors.remove()
 		_finder.stop()
@@ -3239,10 +3275,13 @@ func match_clock_value(which: String) -> Variant:
 	return 0.0
 
 
-## A request of local code's Session: start, join a room, open the match to others, leave
+## A request of local code's Session: start, join a room, open the match to others, leave. False where it does nothing,
+## which the match says itself, as a warning with what to do
 func request(kind: Request, text := "", number := 0) -> bool:
-	if simulation == null or not simulation.request(kind, text, number):
-		push_error(simulation.last_error() if simulation else "Purr: the game isn't running")
+	if simulation == null or not simulation.is_running():
+		push_error("Purr: the game isn't running, so this did nothing: %s" % (error if error != "" else "it hasn't started yet"))
+		return false
+	if not simulation.request(kind, text, number):
 		return false
 	if kind == Request.JOIN:
 		_joined_room = text
@@ -3261,12 +3300,22 @@ func set_desync_check(on: bool) -> void:
 
 ## Saves the host's world in memory, including solo play. Returns an empty array on a guest or on failure.
 func save_checkpoint() -> PackedByteArray:
-	return simulation.save_checkpoint() if simulation != null else PackedByteArray()
+	if simulation == null:
+		return PackedByteArray()
+	var saved: PackedByteArray = simulation.save_checkpoint()
+	if saved.is_empty():
+		push_warning(simulation.last_error())
+	return saved
 
 
 ## Restores the match from the bytes of `save_checkpoint()`. Works after code changes too.
 func load_checkpoint(bytes: PackedByteArray) -> bool:
-	return simulation != null and not bytes.is_empty() and simulation.load_checkpoint(bytes)
+	if simulation == null:
+		return false
+	var loaded: bool = simulation.load_checkpoint(bytes)
+	if not loaded:
+		push_warning(simulation.last_error())
+	return loaded
 
 
 ## Keeps the last `seconds` of ticks for time travel and recording. 0 turns it off.
@@ -3338,6 +3387,18 @@ func inspect_packet() -> PackedByteArray:
 	return simulation.inspect_packet() if simulation != null else PackedByteArray()
 
 
+# An error of the game's code, said at its line in the scripts, which Godot's Errors opens: with no place where the
+# build's map says nothing of it (an export's), or a package's own code said it
+func _error_of(record: Dictionary, says: String) -> void:
+	var at := {}
+	if (record.file as String).ends_with("game.purr"):
+		at = PurrLineMap.read(PurrLineMap.res_path(record.file) + ".map").at(record.line)
+	if at.is_empty():
+		push_error(says)
+	else:
+		simulation._error_at(says, at.file, at.line)
+
+
 func _drain_log() -> void:
 	_drain_log_records(simulation.take_log())
 
@@ -3346,13 +3407,11 @@ func _drain_log_records(records: Array) -> void:
 	for record in records:
 		var kind: int = record.kind
 		var text: String = record.text
-		if kind == Log.PLACE:
-			continue
-		match kind:
-			Log.GAME: print(text)
-			Log.PROBLEM: push_error("Purr: " + text)
-			Log.NOTICE: push_warning("Purr: " + text)
-			_: pass   # a reload, or a match started over by one: nothing to fix, so nothing said
+		var says := text if kind == Log.GAME or kind == Log.GAME_ERROR else "Purr: " + text
+		match int(record.weight):
+			_Weight.LINE: print(says)
+			_Weight.WARNING: push_warning(says)
+			_Weight.ERROR: _error_of(record, says)
 		if kind == Log.RELOADED or kind == Log.STARTED_OVER:
 			_reset_clock()
 			_jobs._worker_places.clear()   # another build numbers its workers anew
@@ -3361,8 +3420,8 @@ func _drain_log_records(records: Array) -> void:
 			var again := PurrSchema.parse(simulation.schema())
 			if again != null:
 				schema = again
+			_slot_bone_map.clear()   # its rigs may have as many bones, others or in another order
 			_input_said.clear()
-			_input_waits = not _given_input.is_empty()
 			# ...and its list of the main scene's nodes, which a save of the scene changes (Godot_Refill spawns the nodes
 			# added, and destroys those removed)
 			if _scene_root != null:

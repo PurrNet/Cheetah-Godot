@@ -86,6 +86,10 @@ func _ready() -> void:
 
 
 func _join(player: int) -> void:
+	for theirs: Mover in Simulated.find_all(Mover):
+		if theirs.owner_id == player:
+			return                                   # they came back, and still have it
+
 	var body := player_scene.instantiate() as Mover
 	body.give_ownership(player)                      # their input moves it
 	add_sibling(body)
@@ -143,13 +147,16 @@ func _aim(_delta: float) -> void:
 | You write | The match reads |
 |---|---|
 | `Input.is_action_pressed("fire")`, `is_action_just_pressed`, `is_action_just_released` | the action held, going down this tick, going up this tick |
-| `Input.get_action_strength("fire")` | how far the action is pressed, `0` to `1`, past its deadzone |
+| `Input.get_action_strength("fire")`, `get_action_raw_strength` | how far the action is pressed, `0` to `1`, past its deadzone (raw: without it) |
 | `Input.get_axis("left", "right")`, `Input.get_vector("left", "right", "up", "down")` | as Godot's: two actions' strengths as a number; four as a vector with one round deadzone, the one given or the four actions' average |
-| `Input.is_key_pressed(KEY_W)`, `Input.is_physical_key_pressed(KEY_W)` | that key held |
+| `Input.is_key_pressed(KEY_W)`, `Input.is_physical_key_pressed(KEY_W)` | that key held; `KEY_SHIFT`, `KEY_CTRL` and `KEY_ALT` are either side's |
+| `Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)` | that mouse button held: `LEFT`, `RIGHT`, `MIDDLE`, `XBUTTON1` or `XBUTTON2` |
 
 An action is named with a string written there, `Input.is_action_pressed("jump")`, and one the Input Map doesn't have
-is refused (`PGD0027`), with where to add it. A key is a `KEY_` constant written there. Another `Input` method is
-refused (`PGD0025`): read an action, an axis, a vector or a key instead.
+is refused (`PGD0027`), with where to add it. So is one bound only to what the match can't read (the mouse wheel), and
+`is_action_just_pressed` or `is_action_just_released` of one bound only to a stick or trigger, which has no tick it goes
+down in. A key or a mouse button is Godot's constant written there (`PGD0024`). Another `Input` method is refused
+(`PGD0025`): read an action, an axis, a vector or a key instead.
 
 ## The camera and the pointer
 
@@ -282,6 +289,9 @@ to a helper. The input's own functions can be called too, if all they read is it
 
 - **The last value you set is what every tick sends**, until you set another. So set totals (the yaw), not what the
   mouse moved this frame: a tick can cover several frames, or a frame several ticks.
+- **A bool that belongs to a number needs care.** The bool stays true until it's sampled and the number is the last
+  you set, so `place = true` with `slot = 2` in one frame and `slot = 5` in the next sends the tap with slot 5. Send
+  the two together as a [command](commands.md), or change the number only once the tap has been sampled.
 - **During a match, a bool stays true until sampled locally.** A sample belongs to a tick. If your
   player object spawns later, it cannot read that earlier sample. To accept a tap during loading,
   keep it in your local controls until your own player object is ready, then submit it once.
@@ -304,5 +314,7 @@ to a helper. The input's own functions can be called too, if all they read is it
 
 - **A tick, not a frame.** A key going down is true for one tick. A tap between ticks reaches the next local sample.
 - **Whose input.** In your engine, input is this machine's. In simulated code it is the owner's, on every machine.
+- **Losing the focus lets go.** When the game's window loses the focus, every key, mouse button and pad button that is
+  held goes up, and stays up until the player presses it again.
 
 - **One pad a machine.** A second gamepad on one machine isn't read.

@@ -10,6 +10,8 @@
     <LangVersion>12.0</LangVersion>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- Some of Api's files are Unity's too, with Godot's part under #if GODOT (Godot.NET.Sdk's own name for it) -->
+    <DefineConstants>$(DefineConstants);GODOT</DefineConstants>
     <GodotSharpVersion Condition="'$(GodotSharpVersion)' == ''">4.4.0</GodotSharpVersion>
     <!-- The game's folder, which holds addons/purr/csharp: a simulated base's script path is counted from it. -->
     <GodotProjectDir Condition="'$(GodotProjectDir)' == ''">$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)/../../..'))</GodotProjectDir>

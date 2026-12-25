@@ -11,17 +11,19 @@ extends Object
 ## Why this machine is no longer in a match, as `disconnected` gives it
 ## (purr_disconnect_reason, which C# has as DisconnectReason)
 enum Reason {
-	LEFT = 0,          ## This machine left
-	TIMED_OUT = 1,     ## The host stopped answering, or never did
-	WRONG_BUILD = 2,   ## The host runs another build of the game: the message says what differs
-	SERVER_LEFT = 3,   ## The host's machine left, which ended the match
-	FAILED = 4,        ## It couldn't start: no network, a port in use, a room nobody has
-	ENDED = 5,         ## The match ended
-	KICKED = 6,        ## The host sent this machine away
-	BANNED = 7,        ## ...and keeps it out for the rest of the match
-	FULL = 8,          ## No player's place is left
-	CLOSED = 9,        ## The host closed the match to new players
-	DENIED = 10,       ## Who this player is wasn't accepted (MatchAuthenticator)
+	# <embed_api reasons>
+	LEFT = 0, ## This machine left
+	TIMED_OUT = 1, ## The host stopped answering, or never did
+	WRONG_BUILD = 2, ## The host runs another build of the game: the message says what differs
+	SERVER_LEFT = 3, ## The host's machine left, which ended the match
+	FAILED = 4, ## It couldn't start: no network, a port in use, an address that isn't one, a room nobody has
+	ENDED = 5, ## The match ended: its last scene unloaded
+	KICKED = 6, ## The host sent it away, with a message
+	BANNED = 7, ## ...and keeps it out for the rest of the match, with a message
+	FULL = 8, ## The match, or the server it's on, has no room left
+	CLOSED = 9, ## The match takes no new players
+	DENIED = 10, ## Who this player is wasn't accepted
+	# </embed_api>
 }
 
 ## Emitted when this machine leaves a match, is removed from it, or can't join it. `message` is "" if there is nothing to add.

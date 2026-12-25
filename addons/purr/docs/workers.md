@@ -58,6 +58,8 @@ func _process(_delta: float) -> void:
   the line.
 - **A worker returns what it made**, and only that comes back.
 - **What a worker and the match both need** goes in a plain helper both call. A worker itself is only awaited.
+- **If the game is built again while a worker runs**, the new build starts it again with the same values, and the
+  `await` goes on with its result.
 
 - **A worker takes and returns values**: `bool`, `int`, `float`, `String`, enums, vectors, `Quaternion`, `Color`,
   packed arrays, `Array[T]` and `Dictionary[K, V]` of those. It takes up to 8.

@@ -7,9 +7,6 @@ extends RefCounted
 
 const SETTING := "cheetah/authenticator"
 const CSHARP := "res://addons/purr/csharp/PurrCSharpAuthenticator.cs"
-## What a player reads whose check broke: what broke is the host's to read, in its Output
-const BROKE := "The host couldn't check this player. Try again."
-const NOTHING := "This machine couldn't identify its player. Try again."
 
 var simulation: Object
 var _script: MatchAuthenticator
@@ -88,7 +85,10 @@ func frame() -> void:
 		else:
 			simulation.prove(proven[0])
 	for answer: Array in _csharp.call(&"Checked"):
-		simulation.check_answer(answer[0], answer[1], answer[2])
+		if answer[2] == null:
+			simulation.check_failed(answer[0])
+		else:
+			simulation.check_answer(answer[0], answer[1], answer[2])
 
 
 func _prove() -> void:
@@ -96,7 +96,7 @@ func _prove() -> void:
 		_csharp.call(&"Prove")
 		return
 	if _script == null:
-		simulation.prove_failed(NOTHING)
+		simulation.prove_failed("")   # which the embed has words for
 		return
 	_proof += 1
 	var mine := _proof
@@ -105,7 +105,7 @@ func _prove() -> void:
 	if mine != _proof or not simulation.is_running():
 		return   # It went on to another join, or the game ended
 	if typeof(payload) != TYPE_STRING or payload == "":
-		simulation.prove_failed(_script.error if _script.error != "" else NOTHING)
+		simulation.prove_failed(_script.error)
 	else:
 		simulation.prove((payload as String).to_utf8_buffer())
 
@@ -119,6 +119,7 @@ func _check(id: int, proof: PackedByteArray) -> void:
 		result = await _script.validate_client_payload(proof.get_string_from_utf8())
 	if not simulation.is_running():
 		return
-	if result == null:
-		result = AuthenticationResult.deny(BROKE)
-	simulation.check_answer(id, result.account if result.accepted else "", result.message)
+	if result == null or result._broke:   # what broke is in the Output: the player is told that it did
+		simulation.check_failed(id)
+	else:
+		simulation.check_answer(id, result.account if result.accepted else "", result.message)

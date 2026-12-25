@@ -142,6 +142,6 @@ match: the build warns of it (PGD0119). Set them in code, or on each `VehicleWhe
 - **What your code sets counts in that tick.** Godot's own takes it one step later.
 - **A wheel's node stands on the road** by its radius. Godot's own draws it a little way in.
 - **A wheel is a ray down to the ground.** Nothing touches it, and no raycast finds it. It meets what the car's Collision
-  Mask includes, as the scene has it.
+  Mask includes, one your code sets as the match runs too.
 - **A car driven the same way ends in nearly the same place as Godot's**: within 10 cm after 20 m of engine, a turn and the
   brakes.

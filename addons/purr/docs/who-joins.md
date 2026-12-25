@@ -72,12 +72,12 @@ room, if player 3 leaves and a fourth account joins, that account can become pla
 The old cookie no longer identifies that slot.
 
 - On leave, release the player's reservations and remove private inventory and permissions attached to
-  the player number. On join, create a fresh player record. Keep shared progress, like the ferry's
+  the player number. The fourth account's join has `rejoined`, the second parameter of a `player_joined` handler, false, so create a fresh player record
+  there ([A player who comes back](events.md#a-player-who-comes-back)). Keep shared progress, like the ferry's
   cargo and route, on the match.
 - For progress that belongs to a person across connections, use trusted storage keyed by a verified
-  account. The join event gives the simulation a player number. That number alone cannot tell it
-  whether the same account returned. Neither a shared password nor a token stored in public match
-  state proves ownership.
+  account. The join tells the simulation a player number, and whether its player was in this match before,
+  but not their account. Neither a shared password nor a token stored in public match state proves ownership.
 
 ## When the same account joins twice
 
@@ -146,6 +146,9 @@ my-server.authenticator    names it
 
 A server built for Linux has Linux' own program beside it, whatever system you build on: the first build downloads it
 once. On the Linux machine, `chmod +x my-server` is still all you do.
+
+The build starts your check once and waits until it can answer. One that can't start fails the build and says why, so read
+what only the server's own machine has (a secret, for example) in the check itself, not in your class's constructor.
 
 Environment variables you give the server reach your check. A server built without an authenticator says so and stops,
 unless you start the executable with `--anonymous` to let anyone in.

@@ -263,6 +263,10 @@ func _ready() -> void:
 
 
 func _on_player_joined(player: int) -> void:
+	for theirs: Hider in Simulated.find_all(Hider):
+		if theirs.owner_id == player:
+			return   # they came back, and still have it
+
 	var body := hider_scene.instantiate() as Hider
 	body.give_ownership(player)
 	body.group = Visibility.create_group(Audience.only(player))

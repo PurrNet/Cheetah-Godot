@@ -81,3 +81,5 @@ place in the tree:
 ```csharp
 Brain.Reset(this);
 ```
+
+Given another guard, it starts that one over.

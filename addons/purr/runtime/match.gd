@@ -4,6 +4,7 @@
 ##   var now := Match.time           # the match's scaled time in seconds
 ##   var since := Match.time_since_level_load   # ...since the match last changed scene
 ##   var tick := Match.tick          # the current tick number
+##   Match.finish()                  # ends the match for everyone after this tick (simulated code)
 class_name Match
 extends Object
 
@@ -11,13 +12,17 @@ extends Object
 static var time_scale: float:
 	get:
 		return float(_clock().get("time_scale", 1.0))
-	set(value):
-		var clock := _clock()
-		if not clock.is_empty():
-			clock.time_scale = value
+	set(_value):
+		push_error("Match.time_scale is set in simulated code only (@simulate, @on or @command): move this line into a @command function, and call that here.")
 
 
-# What the match said of its clock last (Godot.MatchTime), kept by the runner: a static var here, read by this script's
+## Ends the match for everyone: this tick is its last, and what is left of the tick still runs. Only simulated code can
+## call it. Name what the match came to with `Simulated.match_result(...)`.
+static func finish() -> void:
+	push_error("Purr: Match.finish() ends the match for everyone, so only simulated code can call it: a function bound with Simulated.on(...), or a command. To leave this machine's match, use Session.leave().")
+
+
+# What the match said of its clock last (Purr's Time.Scale), kept by the runner: a static var here, read by this script's
 # own functions, would tie the script to itself and leak it at exit. {} with no runner.
 static func _clock() -> Dictionary:
 	var runner: Variant = _runner()
@@ -45,8 +50,7 @@ static func _tick_dt() -> float:
 ## The tick's length in seconds, scaled by `Match.time_scale`.
 static var delta_time: float:
 	get:
-		var clock := _clock()
-		return float(clock.delta_time) if clock.get("scaled", false) else _tick_dt() * time_scale
+		return _tick_dt() * time_scale
 
 ## The length of a tick and fixed step in seconds, without `Match.time_scale`.
 static var fixed_delta_time: float:
@@ -56,8 +60,7 @@ static var fixed_delta_time: float:
 ## The match's time in seconds since it started, scaled by `Match.time_scale`.
 static var time: float:
 	get:
-		var clock := _clock()
-		return float(clock.time) if clock.get("scaled", false) else float(tick) * _tick_dt()
+		return (float(tick) - float(_clock().get("lost", 0.0))) * _tick_dt()
 
 ## The match's time in seconds since it last changed scene (`change_scene_to_file`, `change_scene_to_packed`,
 ## `reload_current_scene` in simulated code), and since it started before the first change. Unity's
@@ -69,15 +72,14 @@ static var time_since_level_load: float:
 ## The match's time at the last fixed step in seconds.
 static var fixed_time: float:
 	get:
-		var clock := _clock()
-		return float(clock.fixed_time) if clock.get("scaled", false) else float(tick) * _tick_dt()
+		return float(tick - int(_clock().get("missed", 0))) * _tick_dt()
 
-## The tick's length in seconds, not scaled. Only in a match that sets `Match.time_scale`.
+## The tick's length in seconds, without `Match.time_scale`.
 static var unscaled_delta_time: float:
 	get:
 		return _tick_dt()
 
-## Seconds since the match started, not scaled. Only in a match that sets `Match.time_scale`.
+## Seconds since the match started, without `Match.time_scale`.
 static var unscaled_time: float:
 	get:
 		return float(tick) * _tick_dt()

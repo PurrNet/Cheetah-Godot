@@ -16,7 +16,9 @@ alongside those objects.
 In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
 points. To do more than that, write your own.
 
-Hear each player join, make their object, and give it to them:
+Hear each player join, make their object, and give it to them. A player who comes back, or who joins a match loaded
+from a checkpoint, may still have theirs ([A player who comes back](events.md#a-player-who-comes-back)), so look for it
+first:
 
 ```gdscript
 class_name Arena
@@ -31,6 +33,10 @@ func _ready() -> void:
 
 
 func _on_player_joined(player: int) -> void:
+	for body: Player in Simulated.find_all(Player):
+		if body.owner_id == player:
+			return                                       # they still have theirs
+
 	var p := player_scene.instantiate() as Player        # 1. give it its type
 	p.position = Vector3(joined * 4.0, 1.0, 0.0)         # 2. set it up: its place, its fields, its owner
 	p.number = joined
@@ -108,8 +114,7 @@ func record_exit() -> void:
 ```
 
 `other.queue_free()` destroys another simulated node. A `player_joined` or `player_left` handler runs once for each node
-of its script, and changes that node's own state, as `queue_free()` here: one that `await`s and then changes its node
-is refused (`PGD0054`, [Events](events.md#to-the-whole-match)).
+of its script, and changes that node's own state, as `queue_free()` here ([Events](events.md#to-the-whole-match)).
 
 ## Owners
 
@@ -195,6 +200,15 @@ free object instead of taking the first one you find.
 Walk it with a typed `for` (`for t: Target in Simulated.find_all(Target):`), in the match's code and in `_process`.
 `size()` counts them and `is_empty()` says there are none. To keep some of them, put them in a typed array
 (`var winners: Array[Target] = []`) inside the loop.
+
+A reference to an object that is gone, or that was never set, names nothing. A read through it gives zeros, a change
+through it does nothing and the match goes on. While you develop, the line logs an error once that names the reference.
+Test it first, and it says nothing:
+
+```gdscript
+if not is_instance_valid(target): return
+target.hurt(1)
+```
 
 ## Changing the parent
 

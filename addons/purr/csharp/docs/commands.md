@@ -87,19 +87,24 @@ match puts in the player who sent the command.
 A command that plain code calls is `public` (or `internal`), and so are its class and the types it takes: a private or
 protected one is refused where it is called (PGC0008).
 
+A command sent while this machine is in no match, or while too many are still waiting to be sent, isn't kept for later. It's
+an error that says which command and why, like `Health.Refill wasn't sent: this machine is in no match.`
+
 ## What a command can carry
 
-Numbers, bools, enums, text, `Vector2`, `Vector3`, `Quaternion`, `Color`, a `PlayerID`, an `Entity`, and a node of a
-simulated class (its entity). You can send a struct with fields and auto-properties, or an ordered list or array
+Numbers, bools, enums, a `char`, text, `Vector2`, `Vector3`, `Quaternion`, `Color`, a `PlayerID`, an `Entity`, and a node
+of a simulated class (its entity). You can send a struct with fields and auto-properties, or an ordered list or array
 of plain values such as `List<int>` or `List<BuildOrder>`. Keep text and collections out of list elements.
 A map or set can't be sent.
 
 Use [input](input.md) for a held control such as throttle. The match samples it every tick.
 For a discrete action such as switching tracks, send one command when the player presses the button.
 
-Each player can queue up to 32 unsent commands per channel. A headless test can run hundreds of frames
-between ticks. Sending a command every frame can fill that queue before the match advances. Have the
-test send the request once and wait for its result in the match, with a timeout.
+You can send many commands at once, like one for each object a player places from a blueprint. They all arrive, in
+the order you sent them: the match runs up to 16 of a player's commands in a channel each tick, and the rest wait
+their turn. A command is refused, with a message, once 4,096 are waiting in its channel, which only code that sends
+without stopping gets to. A headless test can run hundreds of frames between ticks, so have it send a request once
+and wait for its result in the match, with a timeout.
 
 **Two commands can run in the same tick.** If the first calls `AddComponent(new Note { ... })`,
 the addition takes effect at the end of that tick. A second command can run in order and still

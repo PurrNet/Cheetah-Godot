@@ -42,6 +42,8 @@ namespace PurrNet.Cheetah
 
         public static void LoseFound() => PurrGodotBridge.LoseFound();
 
+        public static void LoseTypes() => PurrGodotBridge.LoseTypes();
+
         public void DispatchAllViews() => presentation.DispatchAllViews();
     }
 
@@ -50,8 +52,10 @@ namespace PurrNet.Cheetah
         static Node Runner()
         {
             var tree = Engine.GetMainLoop() as SceneTree;
-            return tree?.Root?.GetNodeOrNull("Purr");
+            return tree?.Root?.GetNodeOrNull(RunnerPath);
         }
+
+        static readonly NodePath RunnerPath = "Purr";
 
         static float FallbackTickDt()
         {
@@ -285,7 +289,7 @@ namespace PurrNet.Cheetah
             long work = runner.Call("work_start", worker, priority, given,
                 Callable.From<long, Variant>((became, value) => WorkDone(state, method, became, value)), -2).AsInt64();
             if (work == 0)
-                throw new InvalidOperationException($"The compiled worker {method} rejected its inputs. Check the argument types and rebuild the Cheetah game.");
+                throw new InvalidOperationException($"{method} wasn't started: the error Godot printed before this one says why.");
             if (state.Waits)
             {
                 state.workerHost = runner;
@@ -294,12 +298,13 @@ namespace PurrNet.Cheetah
             return new PurrTask<T>(state);
         }
 
-        // What the runner says of a work once: 2 with what the worker returned, 3 for values it refused, 4 for work
-        // the game dropped (it ended, or another build of it was loaded). The runner has ended the work by then.
+        // What the runner says of a work once: 2 with what the worker returned, 3 with why the game refused it, 4 where
+        // the game ended (one built again has started it again). The runner has ended the work by then.
         static void WorkDone<T>(TaskState<T> state, string method, long became, Variant value)
         {
             state.work = 0;
             state.workerHost = null;
+            var why = became == 3 ? value.AsString() : "";
             if (became == 2)
             {
                 try
@@ -311,10 +316,11 @@ namespace PurrNet.Cheetah
                 catch (Exception e) when (e is InvalidCastException || e is NullReferenceException || e is ArgumentException || e is FormatException)
                 {
                     became = 3;
+                    why = "the running game's worker returned another type than this code's. Build the game again.";
                 }
             }
             if (became == 3)
-                state.Fail(new InvalidOperationException($"{method}'s worker in the running game takes or returns other values than this code's. Build the game again."));
+                state.Fail(new InvalidOperationException($"{method} has no result: {why}"));
             else
                 state.Abandon();
         }
@@ -379,6 +385,7 @@ namespace PurrNet.Cheetah
                 .GetMethod(nameof(CastBytes), BindingFlags.Static | BindingFlags.NonPublic)
                 .MakeGenericMethod(typeof(T)).CreateDelegate(typeof(Reader));
             internal static readonly string Layout = Describe();
+            internal static readonly string Name = QualifiedName(typeof(T));
 
             static string Describe()
             {
@@ -411,8 +418,14 @@ namespace PurrNet.Cheetah
                 var layout = Component<T>.Layout;
                 if (layout == null)
                     throw new InvalidOperationException($"Match.FindAll<{typeof(T).Name}>() needs a sequential IComponent with numeric or vector fields. Project other values in simulated code.");
-                using var result = runner.Call("_component_bytes", typeof(T).FullName, typeof(T).Name, layout);
-                return new Found<T>(result.AsByteArray());
+                if (!Struct<T>.Ask(out var match) || !Struct<T>.Type.Alike)
+                {
+                    // No match yet, no such component, or one laid out otherwise, which the runner says
+                    using var none = runner.Call("_component_bytes", Component<T>.Name, typeof(T).Name, layout);
+                    return new Found<T>(none.AsByteArray(), 0);
+                }
+                using var result = match.Call(Asks.Bytes, Struct<T>.Type.Id, -1);
+                return new Found<T>(result.AsByteArray(), match.Call(Asks.Frames).AsInt64());
             }
             var tree = Engine.GetMainLoop() as SceneTree;
             var root = tree?.CurrentScene;
@@ -432,6 +445,28 @@ namespace PurrNet.Cheetah
                 }
             }
             return new Found<T>(list.ToArray());
+        }
+
+        // Whose rows FindAll gave: (birth, lineage) of each, asked of the match once a frame
+        static class Rows<T>
+        {
+            internal static int Of;     // Counted as `types`
+            internal static long Frame;
+            internal static long[] Entities;
+        }
+
+        internal static Entity EntityOf<T>(int i, long frame)
+        {
+            if (!Struct<T>.Ask(out var match) || match.Call(Asks.Frames).AsInt64() != frame)
+                throw new InvalidOperationException($"FindAll<{typeof(T).Name}>().Entity({i}) was called in a later frame. Call it in the frame FindAll ran in.");
+            if (Rows<T>.Frame != frame || Rows<T>.Of != types)
+            {
+                using var entities = match.Call(Asks.Entities, Struct<T>.Type.Id);
+                Rows<T>.Entities = entities.AsInt64Array();
+                Rows<T>.Frame = frame;
+                Rows<T>.Of = types;
+            }
+            return new Entity(unchecked((ulong)Rows<T>.Entities[2 * i]), unchecked((ulong)Rows<T>.Entities[2 * i + 1]));
         }
 
         static void Collect<T>(Node node, List<T> list)
@@ -704,6 +739,18 @@ namespace PurrNet.Cheetah
         delegate void Setter(Node node, Variant value, Presentation presentation);
         static readonly Setter Ignore = static (_, _, _) => { };
 
+        // A collision shape simulated code can reach is no simulated node: it's shown the match's `disabled` and no more
+        static readonly NodeDispatchInfo Shape = new NodeDispatchInfo { Setters = { ["disabled"] = SwitchShape } };
+
+        static bool IsShape(Node node) => node is CollisionShape3D or CollisionShape2D or CollisionPolygon2D;
+
+        static void SwitchShape(Node node, Variant value, Presentation presentation)
+        {
+            if (node is CollisionShape3D deep) deep.Disabled = value.AsBool();
+            else if (node is CollisionShape2D flat) flat.Disabled = value.AsBool();
+            else if (node is CollisionPolygon2D polygon) polygon.Disabled = value.AsBool();
+        }
+
         static Setter BindSetter(NodeDispatchInfo info, string name)
         {
             info.Fields.TryGetValue(name, out var field);
@@ -785,7 +832,7 @@ namespace PurrNet.Cheetah
             internal Presentation() => Shown = this;
 
             SlotEntry[] Slots = Array.Empty<SlotEntry>();
-            readonly Dictionary<(ulong, ulong), Node> ByEntity = new Dictionary<(ulong, ulong), Node>();
+            readonly Dictionary<(ulong, ulong), int> SlotOf = new Dictionary<(ulong, ulong), int>();
             readonly Dictionary<(ulong, ulong), Node> LeavingByEntity = new Dictionary<(ulong, ulong), Node>();
             readonly List<ViewEntry> ActiveViews = new List<ViewEntry>();
             bool ActiveViewsDirty;
@@ -844,8 +891,8 @@ namespace PurrNet.Cheetah
                 if (prev.Node != null && (prev.Birth != 0UL || prev.Lineage != 0UL))
                 {
                     var prevKey = (prev.Birth, prev.Lineage);
-                    if (ByEntity.TryGetValue(prevKey, out var cur) && ReferenceEquals(cur, prev.Node))
-                        ByEntity.Remove(prevKey);
+                    if (SlotOf.TryGetValue(prevKey, out int cur) && cur == slot)
+                        SlotOf.Remove(prevKey);
                 }
 
                 Dictionary<string, (Node Node, NodeDispatchInfo Info)> compsByName = null;
@@ -866,7 +913,7 @@ namespace PurrNet.Cheetah
                         cnodes[i] = compNodes[i].AsGodotObject() as Node;
                 }
 
-                var nodeInfo = node is ISimulatedNode ? InfoFor(node.GetType()) : null;
+                var nodeInfo = node is ISimulatedNode ? InfoFor(node.GetType()) : IsShape(node) ? Shape : null;
                 ulong ub = unchecked((ulong)birth);
                 ulong ul = unchecked((ulong)lineage);
                 Slots[slot] = new SlotEntry
@@ -879,7 +926,7 @@ namespace PurrNet.Cheetah
                     Comps = cnodes,
                 };
                 if (node != null && (ub != 0UL || ul != 0UL))
-                    ByEntity[(ub, ul)] = node;
+                    SlotOf[(ub, ul)] = slot;
 
                 bool anyViews = TryAddViewEntry(slot, 0, node, cnodes);
                 if (cnodes != null)
@@ -898,8 +945,8 @@ namespace PurrNet.Cheetah
                     if (entry.Node != null && (entry.Birth != 0UL || entry.Lineage != 0UL))
                     {
                         var key = (entry.Birth, entry.Lineage);
-                        if (ByEntity.TryGetValue(key, out var cur) && ReferenceEquals(cur, entry.Node))
-                            ByEntity.Remove(key);
+                        if (SlotOf.TryGetValue(key, out int cur) && cur == slot)
+                            SlotOf.Remove(key);
                         LeavingByEntity[key] = entry.Node;
                     }
                     RemoveActiveViewsForSlot(slot);
@@ -912,7 +959,7 @@ namespace PurrNet.Cheetah
             internal void ClearSlots()
             {
                 Array.Clear(Slots, 0, Slots.Length);
-                ByEntity.Clear();
+                SlotOf.Clear();
                 LeavingByEntity.Clear();
                 ActiveViews.Clear();
                 ActiveViewsDirty = false;
@@ -1053,8 +1100,8 @@ namespace PurrNet.Cheetah
             {
                 if (birth == 0UL && lineage == 0UL) return null;
                 var key = (birth, lineage);
-                if (ByEntity.TryGetValue(key, out var node) && GodotObject.IsInstanceValid(node)) return node;
-                if (LeavingByEntity.TryGetValue(key, out node) && GodotObject.IsInstanceValid(node)) return node;
+                if (SlotOf.TryGetValue(key, out int slot) && GodotObject.IsInstanceValid(Slots[slot].Node)) return Slots[slot].Node;
+                if (LeavingByEntity.TryGetValue(key, out var node) && GodotObject.IsInstanceValid(node)) return node;
                 var runner = Runner();
                 if (runner == null) return null;
                 using var found = runner.Call("_node_of_ids", unchecked((long)birth), unchecked((long)lineage));
@@ -1652,6 +1699,8 @@ namespace PurrNet.Cheetah
             if (target == typeof(double)) return v.Obj is double dv ? dv : (double)v.AsSingle();
             if (target == typeof(bool)) return v.AsBool();
             if (target == typeof(string)) return v.AsString();
+            if (target == typeof(char)) return ShownValues.Letter(v.AsInt64());
+            if (target == typeof(Transform3D)) return v.VariantType == Variant.Type.Projection ? new Transform3D(v.As<Projection>()) : v.As<Transform3D>();
             if (target == typeof(Vector2)) return v.AsVector2();
             if (target == typeof(Vector3)) return v.AsVector3();
             if (target == typeof(Vector4)) return v.As<Vector4>();
@@ -1785,6 +1834,10 @@ namespace PurrNet.Cheetah
             if (v is Vector3I v3i) return v3i;
             if (v is Quaternion q) return q;
             if (v is Color c) return c;
+            if (v is char ch) return (int)ch;
+            if (v is Rect2 r) return r;
+            if (v is Basis basis) return basis;
+            if (v is Transform3D t) return new Projection(t);   // How the match keeps one
             if (v is Enum) return Convert.ToInt32(v);
             if (v is PlayerID p) return unchecked((long)p.Id);
             if (v is Entity e)

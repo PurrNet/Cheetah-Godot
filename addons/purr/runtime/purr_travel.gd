@@ -7,8 +7,12 @@ extends Node
 ## The name its messages go under, both ways ("purr_travel:pause")
 const NAME := "purr_travel"
 const SECONDS := 0.1
-## purr/embed.h's purr_embed_travel_state, as `travel().state` is
-enum State { OFF, NONE, LIVE, PAUSED, REPLAY }
+# <embed_api enums>
+## purr_embed_travel_state, as `travel().state` is
+enum State { OFF = 0, NONE = 1, LIVE = 2, PAUSED = 3, REPLAY = 4 }
+## ...and PURR_TRAVEL_CAN_*, as `travel().can` holds: what each call would do something of now
+enum Can { PAUSE = 1, BACK = 2, STEP = 4, CONTINUE = 8, SAVE = 16, OPEN = 32 }
+# </embed_api>
 
 ## What was asked for and couldn't be done, "" for nothing
 var problem := ""

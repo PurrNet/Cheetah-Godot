@@ -7,6 +7,8 @@
 class_name Chunks
 extends Object
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 
 const Chunk = _Chunk
 # (the class itself is _Chunk: Godot refuses an inner class named like a game's own class_name)
@@ -56,12 +58,12 @@ static func chunk_at(pos: Vector3, chunk_size: float) -> Vector3i:
 
 
 static func set_viewer(_target: Node, _player: int, _radius: Vector3i = Vector3i(2, 1, 2), _dimension: int = 0) -> void:
-	push_error("Purr: Chunks.set_viewer only works in simulated code.")
+	_Only.say("Chunks.set_viewer")
 
 
 static func remove_viewer(_target: Node) -> void:
-	push_error("Purr: Chunks.remove_viewer only works in simulated code.")
+	_Only.say("Chunks.remove_viewer")
 
 
 static func attach(_target: Node, _chunk: _Chunk) -> void:
-	push_error("Purr: Chunks.attach only works in simulated code.")
+	_Only.say("Chunks.attach")

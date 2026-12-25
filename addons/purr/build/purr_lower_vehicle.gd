@@ -41,8 +41,6 @@ static func is_own(ctx: RefCounted) -> bool:
 static func _own(ctx: RefCounted, how: int) -> void:
 	ctx.lower.uses_vehicles = true
 	ctx.needs.vehicle = maxi(ctx.needs.vehicle, how)
-	if how == 2:
-		ctx.needs.body_write = true   # before the step, whose first part takes it to the wheels (Vehicles.Fit)
 
 
 ## What the car the code runs for was last told, `engine_force` of its own: [] for any other name
@@ -190,7 +188,6 @@ static func assign(ctx: RefCounted, s: Dictionary, pad: String, out: Array) -> b
 		return true
 	ctx.lower.uses_vehicles = true
 	ctx.needs.world = 2
-	ctx.needs.body_write = true
 	if o[1] != WHEEL:
 		out.append({"text": pad + ctx._edited("Vehicles.Vehicle", o[0], "Vehicles.Set%s(edited, %%s);" % SAID[name][1], [value]), "line": s.line})
 	elif SETTINGS.has(name):
@@ -248,7 +245,7 @@ static func _wheel_at(wheels: Array, from: String, path: String) -> String:
 
 
 ## The components of a wheel's entity beside its scripts': `n` as PurrBuild describes it, `body` its car's entity, and
-## what it meets, as a ray does, what its car's Collision Mask includes (PurrLower._resolve_filters)
+## what it meets, as a ray does, what its car's Collision Mask includes (PurrLowerLayers)
 static func parts(lower: RefCounted, n: Dictionary, body: String) -> Array:
 	lower.uses_vehicles = true
 	lower.wheels_shown = true
@@ -263,7 +260,7 @@ static func parts(lower: RefCounted, n: Dictionary, body: String) -> Array:
 		if w[name] != 0.0:
 			own.append("%s = %s" % [SAID[name][0], lower._float(w[name])])
 	var across: Vector3 = w.across
-	return ["%s.Part { of = %s }" % ["Box3D", body], "Box3D.Wheel { rotation = %s, @@wheel:%d@@ }" % [lower._quat(w.turn), w.mask],
+	return ["%s.Part { of = %s }" % ["Box3D", body], "Box3D.Wheel { rotation = %s, %s }" % [lower._quat(w.turn), PurrLowerLayers.wheel(int(w.mask))],
 		"Vehicles.VehicleWheel { %s }" % ", ".join(own),
 		"GodotWheel { %s }" % ("" if across.is_equal_approx(Vector3.ONE) else "scale = " + lower._float3(across))]
 
@@ -284,6 +281,19 @@ view Godot_ShowWheel(Box3D.Wheel wheel, mut GodotWheel shown)
     Box3D.WheelPose(wheel, float3(0.0, 0.0, 0.0), quaternion.identity, out var at, out var turned);
     shown.position = at / shown.scale;
     shown.rotation = turned;
+}"""
+
+
+## In a game whose code sets a car's Collision Mask: each of its wheels meets what it includes from the next step on, as
+## Godot's does (a wheel's mask is its car's, and its category all: packages/godot/filters.purr)
+const FOLLOW_MASK := """
+// A car's wheels meet what its Collision Mask includes, which code sets
+[Before(Box3D.PhysicsStages.Step)]
+system Godot_WheelsMeet(with GodotWheel, Box3D.Part part, mut Box3D.Wheel wheel, World world)
+{
+    if (!world.TryGet<Godot.Layers>(part.of, out var layers) || wheel.mask == layers.mask) return;
+    wheel.category = -1;
+    wheel.mask = layers.mask;
 }"""
 
 

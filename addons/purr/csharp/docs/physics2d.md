@@ -61,7 +61,7 @@ instead of adding the platform's displacement to it each tick. The platform has 
 `SeparationRayShape2D`; a body's own center of mass (Custom) or inertia, a **Constant Force** or **Torque** (PGD0092); a force or impulse on another class,
 or with arguments that aren't Godot's (PGD0094); `rotation_degrees`, `transform` or `scale` of a body, and a
 character's `linear_velocity` (PGD0015); a joint of another class, a spring of no stiffness or between bodies none of
-which moves (PGD0075); a joint whose Node A or B isn't a body (PGD0076); a 3D query or shape in a 2D game (PGD0077,
+which moves, a pin's limit whose lower is above its upper (PGD0075); a joint whose Node A or B isn't a body (PGD0076); a 3D query or shape in a 2D game (PGD0077,
 PGD0089); a game with 2D bodies and 3D ones (PGD0091; PGC0002 in C#).
 
 To drive a platform that has no script, declare `[Export] public AnimatableBody2D Deck;` on the
@@ -123,6 +123,9 @@ radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30.
 A 2D body's **Collision Layer** and **Collision Mask** are read and set as in [3D](physics.md): `collision_layer`,
 `collision_mask`, `set_collision_layer_value` and `set_collision_mask_value` (in C# `CollisionLayer` and the others).
 
+One `CollisionShape2D` or `CollisionPolygon2D` goes off and on by its `disabled`, as in 3D
+([A collider turned off](physics.md)).
+
 For one-sided contacts with runtime layer changes, see the [Area query limits](physics.md#layers).
 
 ## Touches
@@ -146,8 +149,10 @@ public partial class Pickup : SimulatedArea2D
 ```
 
 A body or an area hears `[On<Events.Touched2D>]` and `[On<Events.Parted2D>]`: `t.Other` is the node it touched (a
-`Node2D`), `t.Trigger` whether an area's. An `Area2D` with no script isn't in the match; a simulated one's
-**Monitoring** and **Monitorable** are off in Godot, which the match does the work of.
+`Node2D`), `t.Trigger` whether an area's. `[On<Events.Hit2D>]` is for two bodies that meet faster than 100 pixels a
+second, as in 3D: `h.Other`, `h.Point`, `h.Speed`, and `h.Normal`, which in 2D is the way from this body to the other.
+An `Area2D` with no script isn't in the match; a simulated one's **Monitoring** and **Monitorable** are off in Godot,
+which the match does the work of.
 
 ## A character
 
@@ -217,8 +222,7 @@ Tick **Rewind** in the Inspector of each body that can be shot (or set `Rewind =
   a meter's. A Godot 2D game's bodies are tens of pixels, which suits it.
 - **A character keeps a pixel** from what it stands on and walks into, where Godot's keeps its **Safe Margin** (0.08);
   a character that starts in something, or touching it, first goes the shortest way out, half of it a tick (in the Floating motion mode, back the way it came).
-  Movement uses the character's own baked collision mask,
-  including on characters spawned from packed scenes.
+  Movement meets the character's own collision mask, as code changes it too.
 - **Moving a lift by writing its position** places it at the next position each tick. Rigid cargo can slip
   through a thin lift if the lift moves farther each tick than the solver can push the cargo out. Try a
   thicker platform or less travel per tick. Continuous collision detection on the cargo cannot reconstruct

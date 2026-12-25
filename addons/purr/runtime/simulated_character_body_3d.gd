@@ -28,8 +28,8 @@ signal hidden
 
 
 func give_ownership(_player: int) -> void:
-	pass
+	preload("res://addons/purr/runtime/simulated_only.gd").say("give_ownership")
 
 
 func remove_ownership() -> void:
-	pass
+	preload("res://addons/purr/runtime/simulated_only.gd").say("remove_ownership")

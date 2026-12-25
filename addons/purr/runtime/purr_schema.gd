@@ -11,6 +11,7 @@ var types: Array = []:
 	set(value):
 		types = value
 		_index_types()
+var shapes: Array = []    # what each kind of value is and holds, as the compiler says it (purr_embed_shape): a field's `shape` is its place here
 var prefabs: Array = []
 var commands: Array = []
 var workers: Array = []   # [{name, inputs, result}]: the types of what a worker takes and returns (-1: none)
@@ -18,8 +19,6 @@ var input := -1           # the place of the player's input, which a script may 
 var _workers := {}        # name: the worker's place
 var _index := {}   # name: the type's place
 var _owners := {}  # a local-fields type's place: the name of the type whose local fields they are
-var _enums := {}   # name: how many bytes one is kept in
-var _entries := {} # a type's name: a field of one of it (`entry`)
 
 
 static func parse(text: String) -> PurrSchema:
@@ -30,8 +29,7 @@ static func parse(text: String) -> PurrSchema:
 	s.game = json.get("game", "")
 	s.tick_rate = int(json.get("tickRate", 0))
 	s.hash = json.get("hash", "")
-	for e in json.get("enums", []):
-		s._enums[e.get("name", "")] = int(e.get("size", 4))
+	s.shapes = json.get("shapes", [])
 	s.types = json.get("types", [])
 	s.prefabs = json.get("prefabs", [])
 	s.commands = json.get("commands", [])
@@ -45,7 +43,6 @@ static func parse(text: String) -> PurrSchema:
 func _index_types() -> void:
 	_index = {}
 	_owners = {}
-	_entries = {}
 	for i in types.size():
 		var t: Dictionary = types[i]
 		_index[t.get("name", "")] = i
@@ -97,35 +94,30 @@ func _decode(bytes: PackedByteArray, at: int, t: Dictionary, packet: RefCounted,
 	return out
 
 
-## Purr's names of the values a command takes, as GDScript writes them
-const GODOT_TYPES := {"float2": "Vector2", "float3": "Vector3", "float4": "Vector4", "int2": "Vector2i",
-	"int3": "Vector3i", "int4": "Vector4i", "quaternion": "Quaternion", "string": "String", "Entity": "a node of the match"}
-
-
 ## A command's bytes, or a worker's values', from what this machine's code passed, in its fields' order: its declared
 ## defaults, then each value written over its field, then what text, lists and maps hold (how many entries, each
 ## one's place and size, their bytes: purr_view_cmd_finish's layout, purr/embed_view.h). "" in `error` when every
-## value fit; else which and what it takes. A node is its entity: {birth, lineage}, or null for none.
+## value fit; else what it takes, where and what it was given, after whose value it is, in the words the extension has
+## (purr_view_writer). A node is its entity: {birth, lineage}, or null for none.
 func encode(t: Dictionary, values: Array) -> Dictionary:
 	var bytes := _at_defaults(t)
 	var fields: Array = t.get("fields", [])
 	if values.size() != fields.size():
 		var names := []
 		for f in fields:
-			names.append("%s: %s" % [f.name, GODOT_TYPES.get(f.type, f.type)])
+			_code_of(f)
+			names.append("%s: %s" % [f.name, _label(f)])
 		return {"error": "takes %d value%s (%s), but %d %s passed" % [fields.size(), "" if fields.size() == 1 else "s",
 			", ".join(names) if not names.is_empty() else "none", values.size(), "was" if values.size() == 1 else "were"]}
 	var entries: Array = []
 	var command: bool = t.get("kind", "") == "command"
 	for i in fields.size():
 		var f: Dictionary = fields[i]
-		var why := _uncommanded(f, values[i]) if command else ""
-		if command and values[i] == null and _is_apart(f):
-			why = "can't be null in a command"
-		if why == "":
-			why = _put(bytes, int(f.offset), f, values[i], entries, 0)
-		if why != "":
-			return {"error": "`%s` %s, but got %s (%s)" % [f.name, why, var_to_str(values[i]), type_string(typeof(values[i]))]}
+		# A command's text and lists are there, if empty ones
+		var why := _unlike(f, null) if command and values[i] == null and _is_apart(f) and f.code != OPTIONAL \
+			else _put(bytes, int(f.offset), f, values[i], entries, 0)
+		if not why.is_empty():
+			return {"error": _said(f, why)}
 	if not entries.is_empty():
 		var table := PackedByteArray()
 		table.resize(4 + entries.size() * 8)
@@ -149,10 +141,9 @@ func encode_named(t: Dictionary, values: Dictionary) -> Dictionary:
 	for f in t.get("fields", []):
 		if not values.has(f.name):
 			continue
-		var v = values[f.name]
-		var why := _put(bytes, int(f.offset), f, v, [], 0)
-		if why != "":
-			return {"error": "`%s` %s, but got %s (%s)" % [f.name, why, var_to_str(v), type_string(typeof(v))]}
+		var why := _put(bytes, int(f.offset), f, values[f.name], [], 0)
+		if not why.is_empty():
+			return {"error": _said(f, why)}
 	return {"bytes": bytes, "error": ""}
 
 
@@ -174,33 +165,6 @@ func encode_numbers(t: Dictionary, numbers: PackedFloat32Array) -> PackedByteArr
 	return bytes if next == numbers.size() else PackedByteArray()
 
 
-## A value of `t` from whole numbers, a field's parts and a struct's fields in order, what's missing zero: the player's
-## camera, which a float would round (notes/player-camera.md)
-func encode_ints(t: Dictionary, numbers: PackedInt32Array) -> PackedByteArray:
-	var bytes := PackedByteArray()
-	bytes.resize(int(t.get("size", 0)))
-	_put_ints(bytes, 0, t, numbers, [0], 0)
-	return bytes
-
-
-func _put_ints(bytes: PackedByteArray, base: int, t: Dictionary, numbers: PackedInt32Array, next: Array, depth: int) -> void:
-	for f in t.get("fields", []):
-		var at := base + int(f.offset)
-		match f.get("kind", ""):
-			"struct":
-				var ref := int(f.get("ref", -1))
-				if ref >= 0 and ref < types.size() and depth < 8:
-					_put_ints(bytes, at, types[ref], numbers, next, depth + 1)
-			"int", "float", "bool":
-				for k in maxi(int(f.get("dim", 1)), 1):
-					var v: int = numbers[next[0]] if next[0] < numbers.size() else 0
-					next[0] += 1
-					match f.kind:
-						"int": bytes.encode_s32(at + k * 4, v)
-						"float": bytes.encode_float(at + k * 4, float(v))
-						"bool": bytes.encode_u8(at, 1 if v != 0 else 0)
-
-
 static func _at_defaults(t: Dictionary) -> PackedByteArray:
 	var bytes := PackedByteArray()
 	bytes.resize(int(t.get("size", 0)))
@@ -208,153 +172,83 @@ static func _at_defaults(t: Dictionary) -> PackedByteArray:
 	return defaults.hex_decode() if defaults.length() == bytes.size() * 2 and not bytes.is_empty() else bytes
 
 
-# What a field is read and written as. Its schema's words for it are looked at once (_code_of), as a number is compared
-# faster than a word
-enum { BYTES, FLOAT, FLOAT2, FLOAT3, FLOAT4, QUATERNION, COLOR, INT, INT2, INT3, INT4, LONG, DOUBLE, BYTE, SHORT, BOOL,
-	PLAYER, ENTITY, TEXT, STRUCT, LIST, MAP, SET }
-## Those of several numbers: [the type Godot has them as, its name, how many]
-const PARTS := {FLOAT2: [TYPE_VECTOR2, "Vector2", 2], FLOAT3: [TYPE_VECTOR3, "Vector3", 3], FLOAT4: [TYPE_VECTOR4, "Vector4", 4],
-	QUATERNION: [TYPE_QUATERNION, "Quaternion", 4], COLOR: [TYPE_COLOR, "Color", 4],
-	INT2: [TYPE_VECTOR2I, "Vector2i", 2], INT3: [TYPE_VECTOR3I, "Vector3i", 3], INT4: [TYPE_VECTOR4I, "Vector4i", 4]}
+# What a value is read and written as. Its shape's words are looked at once (_read_shape), as a number is compared faster
+# than a word. SHORT: an enum's two bytes. LANES: the vectors and matrices few games keep (_lanes)
+enum { OTHER, FLOAT, FLOAT2, FLOAT3, FLOAT4, QUATERNION, COLOR, INT, INT2, INT3, INT4, LONG, DOUBLE, BYTE, SHORT, BOOL,
+	PLAYER, CHAR, ENTITY, LOCAL_ENTITY, TEXT, STRUCT, OPTIONAL, LIST, MAP, SET, ARRAY, LANES }
+## Those of several numbers: [the type Godot has them as, how many, the type of whole numbers it takes too]
+const PARTS := {FLOAT2: [TYPE_VECTOR2, 2, TYPE_VECTOR2I], FLOAT3: [TYPE_VECTOR3, 3, TYPE_VECTOR3I], FLOAT4: [TYPE_VECTOR4, 4, TYPE_VECTOR4I],
+	QUATERNION: [TYPE_QUATERNION, 4, TYPE_QUATERNION], COLOR: [TYPE_COLOR, 4, TYPE_COLOR],
+	INT2: [TYPE_VECTOR2I, 2, TYPE_VECTOR2I], INT3: [TYPE_VECTOR3I, 3, TYPE_VECTOR3I], INT4: [TYPE_VECTOR4I, 4, TYPE_VECTOR4I]}
 ## The packed array whose bytes are a list's of them
 const PACKED_AS := {FLOAT: TYPE_PACKED_FLOAT32_ARRAY, DOUBLE: TYPE_PACKED_FLOAT64_ARRAY, INT: TYPE_PACKED_INT32_ARRAY,
 	LONG: TYPE_PACKED_INT64_ARRAY, BYTE: TYPE_PACKED_BYTE_ARRAY, FLOAT2: TYPE_PACKED_VECTOR2_ARRAY,
 	FLOAT3: TYPE_PACKED_VECTOR3_ARRAY, FLOAT4: TYPE_PACKED_VECTOR4_ARRAY, COLOR: TYPE_PACKED_COLOR_ARRAY}
-## What a list or a map holds, by its Purr name: [kind, dim, size], as a field of it would say
-const ELEMENTS := {"int": ["int", 1, 4], "float": ["float", 1, 4], "bool": ["bool", 1, 1], "long": ["long", 1, 8],
-	"double": ["double", 1, 8], "byte": ["byte", 1, 1], "string": ["text", 1, 8], "float2": ["float", 2, 8],
-	"float3": ["float", 3, 12], "float4": ["float", 4, 16], "int2": ["int", 2, 8], "int3": ["int", 3, 12],
-	"int4": ["int", 4, 16], "quaternion": ["plain", 1, 16], "Color": ["plain", 1, 16], "PlayerID": ["plain", 1, 4],
-	"Entity": ["entity", 1, 16]}
-const NESTED := 16   # How deep a value within a value is read and written
+const NESTED := 32   # How deep a value within a value is read and written
+const FITS := []     # What `_put` gives for a value that is what its field takes
 
 
-## A field for one value of the type named `type`, as a list's element, a set's or a map's key or value is: {} for a type
-## the schema hasn't
-func entry(type: String) -> Dictionary:
-	if _entries.has(type):
-		return _entries[type]
-	var said: Array = ELEMENTS.get(type, [])
-	var ref := -1
-	if not said.is_empty():
-		pass
-	elif type.begins_with("Entity<"):
-		said = ["entity", 1, 16]
-	elif type.begins_with("List<"):
-		said = ["list", 1, 8]
-	elif type.begins_with("Map<") or type.begins_with("Set<"):
-		said = ["map", 1, 32]
-	elif _enums.has(type):
-		said = ["enum", 1, _enums[type]]
-	elif _index.has(type):
-		ref = _index[type]
-		said = ["struct", 1, int(types[ref].get("size", 0))]
-	var f := {}
-	if not said.is_empty():
-		f = {"name": "", "type": type, "kind": said[0], "dim": said[1], "size": said[2], "ref": ref, "offset": 0}
-	_entries[type] = f
-	return f
-
-
-# What `f` is read as, kept on it, with what a list holds (`holds`), and what a map or a set is by (`by`) and holds
+# What `f`, a field or a shape itself, is read as (`code`), kept on it with its shape's word (`what`) and what that holds: `holds`, a list's, an
+# array's and a map's values, and `by`, a map's keys and what a set has
 func _code_of(f: Dictionary) -> int:
-	var type: String = f.get("type", "")
-	var size := int(f.get("size", 0))
-	var wide := clampi(int(f.get("dim", 1)), 1, 4) - 1
-	var code := BYTES
-	match f.get("kind", ""):
-		"float": code = QUATERNION if type == "quaternion" else [FLOAT, FLOAT2, FLOAT3, FLOAT4][wide]
-		"int": code = [INT, INT2, INT3, INT4][wide]
-		"enum": code = BYTE if size == 1 else (SHORT if size == 2 else INT)
-		"long": code = LONG
-		"double": code = DOUBLE
+	var s: Dictionary = shapes[int(f.shape)] if f.has("shape") else f
+	if not s.has("code"):
+		_read_shape(s)
+	if f.has("shape"):
+		for word in ["code", "what", "type", "dim", "ref", "count", "holds", "by"]:
+			if s.has(word):
+				f[word] = s[word]
+	return s.code
+
+
+func _read_shape(s: Dictionary) -> void:
+	var size := int(s.get("size", 0))
+	var dim := clampi(int(s.get("dim", 0)), 0, 4)
+	var code := OTHER
+	match s.get("kind", ""):
+		"float": code = [OTHER, FLOAT, FLOAT2, FLOAT3, FLOAT4][dim]
+		"int": code = [OTHER, INT, INT2, INT3, INT4][dim]
+		"double": code = DOUBLE if dim == 1 else LANES
+		"rect", "matrix", "doubleMatrix": code = LANES
+		"enum", "prefab": code = BYTE if size == 1 else (SHORT if size == 2 else INT)
+		"long", "object": code = LONG
 		"byte": code = BYTE
 		"bool": code = BOOL
+		"char": code = CHAR
+		"player": code = PLAYER
+		"quaternion": code = QUATERNION
+		"color": code = COLOR
 		"entity": code = ENTITY
+		"localEntity": code = LOCAL_ENTITY
 		"text": code = TEXT
-		"struct":
-			if int(f.get("ref", -1)) >= 0 and int(f.get("ref", -1)) < types.size():
-				code = STRUCT
-		"list":
-			code = LIST
-			var ref := int(f.get("ref", -1))
-			# The list says the struct it is of, and how long one of what it holds is
-			var holds: Dictionary = entry(inner(type, "List<")).duplicate() if ref < 0 or ref >= types.size() \
-				else {"name": "", "type": types[ref].get("name", ""), "kind": "struct", "size": types[ref].get("size", 0), "ref": ref}
-			if int(f.get("element", 0)) > 0:
-				holds.size = int(f.element)
-			_code_of(holds)
-			f.holds = holds
-		"map":
-			var of := pair(type) if type.begins_with("Map<") else [inner(type, "Set<")]
-			f.by = entry(of[0]) if not of.is_empty() else {}
-			f.holds = entry(of[1]) if of.size() == 2 else {}
-			_code_of(f.by)
-			_code_of(f.holds)
-			code = SET if type.begins_with("Set<") else MAP
-		"plain":
-			match type:
-				"PlayerID": code = PLAYER
-				"quaternion": code = QUATERNION
-				"Color": code = COLOR if size == 16 else BYTES
-	f.code = code
-	return code
+		"struct": code = STRUCT
+		"optional": code = OPTIONAL
+		"list": code = LIST
+		"array": code = ARRAY
+		"set": code = SET
+		"map": code = MAP
+	s.what = s.get("kind", "")   # A field's own `kind` is another, shorter list of words
+	s.code = code
+	if code == LIST or code == ARRAY or code == SET or code == MAP:
+		s.by = shapes[int(s.item)]
+		s.holds = shapes[int(s.value)] if code == MAP else s.by
+		_code_of(s.by)
+		_code_of(s.holds)
 
 
-# Whether a value of `f` says only where in its packet what it holds is: text, a list, a map or a set, or a struct with one
+# Whether a value of `f` says only where in its packet what it holds is: text, a list, a map or a set, or one with such in it
 func _is_apart(f: Dictionary) -> bool:
 	var code: int = f.get("code", -1)
 	if code < 0:
 		code = _code_of(f)
-	if code == STRUCT:
+	if code == STRUCT or code == OPTIONAL:
 		return types[int(f.ref)].get("fields", []).any(_is_apart)
-	return code == TEXT or code == LIST or code == MAP or code == SET
-
-
-## What `List<float>` holds ("float"), given "List<": "" for a type that isn't one
-static func inner(type: String, opens: String) -> String:
-	var plain := type.get_slice("#", 0)   # a layout's tag (`#map-order-2`) isn't its name
-	return plain.substr(opens.length(), plain.length() - opens.length() - 1).strip_edges() if plain.begins_with(opens) and plain.ends_with(">") else ""
-
-
-## What `Map<int, float>` is keyed by and holds (["int", "float"]): [] for a type that isn't one
-static func pair(type: String) -> Array:
-	var both := inner(type, "Map<")
-	var depth := 0
-	for i in both.length():
-		var ch := both[i]
-		if ch == "<":
-			depth += 1
-		elif ch == ">":
-			depth -= 1
-		elif ch == "," and depth == 0:
-			return [both.substr(0, i).strip_edges(), both.substr(i + 1).strip_edges()]
-	return []
+	return _is_apart(f.holds) if code == ARRAY else (code == TEXT or code == LIST or code == MAP or code == SET)
 
 
 # Whether `f` is a list of what Godot has a packed array of, or of bools
 func _is_plain_list(f: Dictionary) -> bool:
 	return (f.code if f.has("code") else _code_of(f)) == LIST and (PACKED_AS.has(f.holds.code) or f.holds.code == BOOL)
-
-
-## What says a value of `t` is as it was, for each field of it: [the field, its name, BY_VALUE, BY_ENTRY or BY_PARTS].
-## BY_VALUE, its own bytes; BY_ENTRY, those it names in its packet (text, a list or a map of plain values); BY_PARTS,
-## all that is reached through it, as its entry names others by numbers that are another packet's too. A type with none
-## but the first is `whole`: the same bytes are the same value.
-enum { BY_VALUE, BY_ENTRY, BY_PARTS }
-
-
-func _told_by(t: Dictionary) -> Array:
-	if not t.has("told_by"):
-		var made := []
-		for f: Dictionary in t.get("fields", []):
-			var by := BY_VALUE
-			if _is_apart(f):
-				by = BY_PARTS if f.code == STRUCT or _is_apart(f.get("holds", {})) or _is_apart(f.get("by", {})) else BY_ENTRY
-			made.append([f, StringName(f.name), by])
-		t.told_by = made
-		t.whole = made.all(func(told: Array) -> bool: return told[2] == BY_VALUE)
-	return t.told_by
 
 
 # Text's bytes, a list's elements or a map's entries, kept after the values, and its place there, counted from 1, in the
@@ -367,24 +261,80 @@ func _put_entry(bytes: PackedByteArray, at: int, f: Dictionary, entries: Array, 
 	bytes.encode_u32(at, entries.size() if not body.is_empty() else 0)
 
 
-# What a command can't have of what a value may hold: a map or a set, and text and lists within a list. The game reads no
-# such command (purr_embed_command), and "" is for a value it reads.
-func _uncommanded(f: Dictionary, v) -> String:
-	if not _is_apart(f):
-		return ""
-	if f.code == STRUCT:
-		for g: Dictionary in types[int(f.ref)].fields:
-			var why := _uncommanded(g, v.get(g.name)) if v is Dictionary else ""
-			if why != "":
-				return "has a `%s` that %s" % [g.name, why]
-	elif f.code != TEXT and (f.code != LIST or _is_apart(f.holds)) and typeof(v) >= TYPE_DICTIONARY and not v.is_empty():
-		return "is a %s, which a command can't send. Send lists of plain values, and text by itself" % f.type
-	return ""
+# What Godot calls a value of `f`, to who gave another: godot_label's words (extension/purr_godot.c)
+static func _label(f: Dictionary) -> String:
+	var type: String = f.get("type", "")
+	match f.what if f.code == LANES else "":
+		"rect": return "a Rect2"
+		"double": return ["", "a float", "a Vector2", "a Vector3", "a Vector4"][int(f.dim)]
+		"matrix", "doubleMatrix": return ["", "", "a Transform2D", "a Basis", "a Projection"][int(f.dim)]
+	match f.code:
+		FLOAT, DOUBLE: return "a float"
+		FLOAT2: return "a Vector2"
+		FLOAT3: return "a Vector3"
+		FLOAT4: return "a Vector4"
+		INT2: return "a Vector2i"
+		INT3: return "a Vector3i"
+		INT4: return "a Vector4i"
+		QUATERNION: return "a Quaternion"
+		COLOR: return "a Color"
+		BOOL: return "a bool"
+		TEXT: return "a String"
+		ENTITY: return "a node in the match"
+		PLAYER: return "a player's number"
+		CHAR: return "a letter's code, an int,"
+		STRUCT: return "a Dictionary with the fields of `%s`" % type
+		MAP: return "a Dictionary (`%s`)" % type
+		LIST, SET, ARRAY: return "an Array (`%s`)" % type
+	match f.what:
+		"enum": return "an int of the enum `%s`" % type
+		"prefab": return "a scene's number (`%s`)" % type
+		"int", "long", "byte": return "an int"
+	return "a %s" % type
 
 
-# One value into its field: "" or what it takes, where the value isn't that. What text, a list and a map hold goes in
-# `entries`, and the field says which. The extension's nest_put (extension/purr_godot.c) takes the same values.
-func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entries: Array, depth: int) -> String:
+# What `v` is, given where something else was wanted
+static func _given(v) -> String:
+	match typeof(v):
+		TYPE_NIL: return "nothing"
+		TYPE_BOOL, TYPE_INT: return str(v)
+		TYPE_FLOAT: return "the float %s" % str(v)
+		TYPE_STRING, TYPE_STRING_NAME: return "the text \"%s\"" % (str(v) if str(v).length() <= 40 else str(v).left(40) + "...")
+		TYPE_DICTIONARY: return "a Dictionary"
+		TYPE_OBJECT: return "an Object that isn't a node of the match"
+	if typeof(v) >= TYPE_ARRAY:
+		return "%d value%s" % [v.size(), "" if v.size() == 1 else "s"]
+	return "%s %s" % ["an" if type_string(typeof(v))[0] in "AEIO" else "a", type_string(typeof(v))]
+
+
+# Why a value isn't what `f` takes: [the words before where it is, where within the value given, the words after]
+func _unlike(f: Dictionary, v) -> Array:
+	if f.code == OTHER:
+		return ["takes a %s for " % f.type, "", ", which can't be given from here. Take %s in its place" % (
+			"a list, and fill the grid from it," if f.type.begins_with("Grid") else "numbers, vectors, text, entities, or structs and lists of those")]
+	return ["takes %s for " % _label(f), "", ", not %s" % _given(v)]
+
+
+# ...`v` being an int that is out of what it keeps, or no int
+func _outside(f: Dictionary, v, least: int, most: int) -> Array:
+	if typeof(v) != TYPE_INT:
+		return _unlike(f, v)
+	return ["takes %s from %d to %d for " % [_label(f), least, most], "", ", not %d" % v]
+
+
+# ...found in a part of it, `at` there: "[2]", ".name"
+static func _within(at: String, why: Array) -> Array:
+	return [why[0], at + why[1], why[2]] if not why.is_empty() else why
+
+
+static func _said(f: Dictionary, why: Array) -> String:
+	return "%s`%s%s`%s" % [why[0], f.name, why[1], why[2]]
+
+
+# One value into its field: FITS, or why it isn't what the field takes. What text, a list and a map hold goes in
+# `entries`, and the field says which. The extension takes the same values, and says the same of others
+# (purr_view_writer, purr/embed_view.h).
+func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entries: Array, depth: int) -> Array:
 	var tv := typeof(v)
 	var code: int = f.get("code", -1)
 	if code < 0:
@@ -392,132 +342,173 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entries: Array, dep
 	match code:
 		FLOAT, DOUBLE:
 			if tv != TYPE_FLOAT and tv != TYPE_INT:
-				return "is a float"
+				return _unlike(f, v)
 			if code == FLOAT:
 				bytes.encode_float(at, v)
 			else:
 				bytes.encode_double(at, v)
 		FLOAT2, FLOAT3, FLOAT4, QUATERNION, COLOR:
 			var parts: Array = PARTS[code]
-			if tv != parts[0]:
-				return "is a %s" % parts[1]
-			for k: int in parts[2]:
+			if tv != parts[0] and tv != parts[2]:
+				return _unlike(f, v)
+			for k: int in parts[1]:
 				bytes.encode_float(at + k * 4, v[k])
 		INT2, INT3, INT4:
 			var parts: Array = PARTS[code]
 			if tv != parts[0]:
-				return "is a %s" % parts[1]
-			for k: int in parts[2]:
+				return _unlike(f, v)
+			for k: int in parts[1]:
 				bytes.encode_s32(at + k * 4, v[k])
 		INT:
-			if tv != TYPE_INT:
-				return "is an int"
-			if v < -2147483648 or v > 2147483647:
-				return "is a 32-bit int"
+			var most := prefabs.size() if f.what == "prefab" else 2147483647
+			var least := 0 if f.what == "prefab" else -2147483648
+			if v == null and least == 0:
+				v = 0   # No prefab
+			elif tv != TYPE_INT or v < least or v > most:
+				return _outside(f, v, least, most)
 			bytes.encode_s32(at, v)
 		LONG:
 			if tv != TYPE_INT:
-				return "is an int"
+				return _unlike(f, v)
 			bytes.encode_s64(at, v)
 		BYTE:
 			if tv != TYPE_INT or v < 0 or v > 255:
-				return "is a byte (0 to 255)"
+				return _outside(f, v, 0, 255)
 			bytes.encode_u8(at, v)
 		SHORT:
 			if tv != TYPE_INT or v < 0 or v > 65535:
-				return "is an int from 0 to 65535"
+				return _outside(f, v, 0, 65535)
 			bytes.encode_u16(at, v)
 		BOOL:
 			if tv != TYPE_BOOL:
-				return "is a bool"
+				return _unlike(f, v)
 			bytes.encode_u8(at, 1 if v else 0)
-		PLAYER:
-			if tv != TYPE_INT or v < 0 or v > 0xFFFFFFFF:
-				return "is a player's number"
+		PLAYER, CHAR:
+			var most := 0xFFFFFFFF if code == PLAYER else 0x10FFFF
+			if tv != TYPE_INT or v < 0 or v > most:
+				return _outside(f, v, 0, most)
 			bytes.encode_u32(at, v)
-		ENTITY:
-			if v != null and (tv != TYPE_DICTIONARY or typeof(v.get("birth")) != TYPE_INT or typeof(v.get("lineage")) != TYPE_INT):
-				return "is a node in the match or null"
+		ENTITY, LOCAL_ENTITY:
+			if v != null and tv != TYPE_DICTIONARY:
+				return _unlike(f, v)
+			if v != null and (typeof(v.get("birth")) != TYPE_INT or typeof(v.get("lineage")) != TYPE_INT):
+				return ["takes %s for " % _label(f), "", ", not a Dictionary without its `birth` and `lineage`"]
 			bytes.encode_u64(at, v.birth if v != null else 0)
 			bytes.encode_u64(at + 8, v.lineage if v != null else 0)
 		TEXT:
 			if v != null and tv != TYPE_STRING and tv != TYPE_STRING_NAME:
-				return "is a String"
+				return _unlike(f, v)
 			_put_entry(bytes, at, f, entries, String(v).to_utf8_buffer() if v != null else PackedByteArray())
+		LANES:
+			var numbers := _numbers_of(f, v)
+			if numbers.is_empty():
+				return _unlike(f, v)
+			for k in numbers.size():
+				if f.what == "double" or f.what == "doubleMatrix":
+					bytes.encode_double(at + k * 8, numbers[k])
+				else:
+					bytes.encode_float(at + k * 4, numbers[k])
+		OPTIONAL:   # Kept as its value and whether it's there: null, or the value itself
+			for k in int(f.size):
+				bytes[at + k] = 0
+			if v != null:
+				var of: Array = types[int(f.ref)].fields
+				bytes[at + int(of[1].offset)] = 1
+				return _put(bytes, at + int(of[0].offset), of[0], v, entries, depth + 1)
 		STRUCT:
-			return _put_struct(bytes, at, types[int(f.ref)], v, entries, depth)
+			if tv != TYPE_DICTIONARY or depth >= NESTED:
+				return _unlike(f, v)
+			for g: Dictionary in types[int(f.ref)].get("fields", []):
+				if not v.has(g.name):
+					return ["was given no ", ".%s" % g.name, ": a `%s` needs each of its fields" % f.type]
+				var why := _within(".%s" % g.name, _put(bytes, at + int(g.offset), g, v[g.name], entries, depth + 1))
+				if not why.is_empty():
+					return why
+		ARRAY:
+			if tv < TYPE_ARRAY or v.size() != int(f.count):
+				return _unlike(f, v)
+			return _put_each(bytes, at, f.holds, v, "", entries, depth)
 		LIST, MAP, SET:
 			var body := PackedByteArray()
-			var why := _put_held(body, f, v, entries, depth) if v != null else ""
-			if why != "":
+			var why := _put_held(body, f, v, entries, depth) if v != null else FITS
+			if not why.is_empty():
 				return why
 			_put_entry(bytes, at, f, entries, body)
 		_:
-			return "is a %s, which Godot can't pass" % f.get("type", "")
-	return ""
+			return _unlike(f, v)
+	return FITS
 
 
-func _put_struct(bytes: PackedByteArray, at: int, t: Dictionary, v, entries: Array, depth: int) -> String:
-	var fields: Array = t.get("fields", [])
-	var name: String = t.get("name", "")
-	if depth >= NESTED:
-		return "is a %s within %d others, which Godot can't pass" % [name, NESTED]
-	# A `T?` is kept as its value and whether it's there: null, or the value itself
-	if name.ends_with("?") and fields.size() == 2 and fields[0].name == "value" and fields[1].name == "ok":
-		for k in int(t.size):
-			bytes[at + k] = 0
-		if v == null:
-			return ""
-		bytes[at + int(fields[1].offset)] = 1
-		return _put(bytes, at + int(fields[0].offset), fields[0], v, entries, depth + 1)
-	if typeof(v) != TYPE_DICTIONARY:
-		return "is a Dictionary with the fields of `%s`" % name
-	for f: Dictionary in fields:
-		if not v.has(f.name):
-			return "is a Dictionary with each field of `%s` (`%s` is missing)" % [name, f.name]
-		var why := _put(bytes, at + int(f.offset), f, v[f.name], entries, depth + 1)
-		if why != "":
-			return "has a `%s` that %s" % [f.name, why]
-	return ""
+# The numbers of `v` as `f` keeps them, a matrix by its columns; none for a value of another type
+static func _numbers_of(f: Dictionary, v) -> Array:
+	match f.what:
+		"rect":
+			if v is Rect2: return [v.position.x, v.position.y, v.size.x, v.size.y]
+		"double":
+			var types_of: Array = [[], [], [TYPE_VECTOR2, TYPE_VECTOR2I], [TYPE_VECTOR3, TYPE_VECTOR3I], [TYPE_VECTOR4, TYPE_VECTOR4I]][int(f.dim)]
+			if typeof(v) in types_of: return range(int(f.dim)).map(func(k): return v[k])
+		"matrix", "doubleMatrix":
+			if (int(f.dim) == 2 and v is Transform2D and v.origin == Vector2.ZERO) or (int(f.dim) == 3 and v is Basis) or (int(f.dim) == 4 and v is Projection):
+				var out := []
+				for column in int(f.dim):
+					for row in int(f.dim):
+						out.append(v[column][row])
+				return out
+	return []
 
 
 # What a list, a map or a set holds, into `body`: its elements side by side, or its entries as the game reads them (how
 # many, the keys side by side to a multiple of 8, then a map's values). Empty for none.
-func _put_held(body: PackedByteArray, f: Dictionary, v, entries: Array, depth: int) -> String:
+func _put_held(body: PackedByteArray, f: Dictionary, v, entries: Array, depth: int) -> Array:
 	var tv := typeof(v)
 	var holds: Dictionary = f.holds
-	if depth >= NESTED:
-		return "is a %s, which Godot can't pass" % f.type
-	if (tv != TYPE_DICTIONARY) if f.code == MAP else (tv < TYPE_ARRAY):
-		return "is a Dictionary" if f.code == MAP else "is an Array"
+	if depth >= NESTED or ((tv != TYPE_DICTIONARY) if f.code == MAP else (tv < TYPE_ARRAY)):
+		return _unlike(f, v)
 	if v.is_empty():
-		return ""
+		return FITS
 	if f.code == LIST:
 		var each := int(holds.size)
-		if PACKED_AS.get(holds.code) == tv:   # The same bytes: one copy, and no walk
+		if PACKED_AS.get(holds.code) == tv and holds.what != "prefab":   # The same bytes: one copy, and no walk
 			var whole: PackedByteArray = v if tv == TYPE_PACKED_BYTE_ARRAY else v.to_byte_array()
 			if whole.size() == v.size() * each:   # A Godot of double precision keeps a vector's parts as doubles
 				body.append_array(whole)
-				return ""
+				return FITS
 		body.resize(v.size() * each)
 		body.fill(0)
-		return _put_each(body, 0, holds, v, "holds values", entries, depth)
+		return _put_each(body, 0, holds, v, "", entries, depth)
 	var keys: Array = v.keys() if f.code == MAP else Array(v)
 	var keys_size := (keys.size() * int(f.by.size) + 7) & ~7
 	body.resize(8 + keys_size + (keys.size() * int(holds.size) if f.code == MAP else 0))
 	body.fill(0)
 	body.encode_u32(0, keys.size())
-	var why := _put_each(body, 8, f.by, keys, "has keys" if f.code == MAP else "holds values", entries, depth)
-	return why if why != "" or f.code == SET else _put_each(body, 8 + keys_size, holds, v.values(), "has values", entries, depth)
+	var why := _put_each(body, 8, f.by, keys, "'s key" if f.code == MAP else "", entries, depth)
+	return why if not why.is_empty() or f.code == SET else _put_each(body, 8 + keys_size, holds, v.values(), "'s value", entries, depth)
 
 
-func _put_each(body: PackedByteArray, at: int, f: Dictionary, values, said: String, entries: Array, depth: int) -> String:
+func _put_each(body: PackedByteArray, at: int, f: Dictionary, values, which: String, entries: Array, depth: int) -> Array:
 	var each := int(f.size)
 	for i in values.size():
 		var why := _put(body, at + i * each, f, values[i], entries, depth + 1)
-		if why != "":
-			return "%s each of which %s ([%d] isn't)" % [said, why, i]
-	return ""
+		if not why.is_empty():
+			return _within("[%d]%s" % [i, which], why)
+	return FITS
+
+
+# The vectors and matrices few games keep, whose doubles are Godot's own floats: its vectors have no others
+static func _lanes(bytes: PackedByteArray, at: int, f: Dictionary) -> Variant:
+	var wide: bool = f.what == "double" or f.what == "doubleMatrix"
+	var dim := int(f.dim)
+	var n := []
+	for k in (4 if f.what == "rect" else dim if f.what == "double" else dim * dim):
+		n.append(bytes.decode_double(at + k * 8) if wide else bytes.decode_float(at + k * 4))
+	if f.what == "rect":
+		return Rect2(n[0], n[1], n[2], n[3])
+	if f.what == "double":
+		return Vector2(n[0], n[1]) if dim == 2 else Vector3(n[0], n[1], n[2]) if dim == 3 else Vector4(n[0], n[1], n[2], n[3])
+	match dim:
+		2: return Transform2D(Vector2(n[0], n[1]), Vector2(n[2], n[3]), Vector2.ZERO)
+		3: return Basis(Vector3(n[0], n[1], n[2]), Vector3(n[3], n[4], n[5]), Vector3(n[6], n[7], n[8]))
+	return Projection(Vector4(n[0], n[1], n[2], n[3]), Vector4(n[4], n[5], n[6], n[7]), Vector4(n[8], n[9], n[10], n[11]), Vector4(n[12], n[13], n[14], n[15]))
 
 
 # The value of `f` at `at` in `bytes`: a packet's, or what one of its lists or maps holds
@@ -544,7 +535,7 @@ func _field(bytes: PackedByteArray, at: int, f: Dictionary, packet: RefCounted =
 			return Color(bytes.decode_float(at), bytes.decode_float(at + 4), bytes.decode_float(at + 8), bytes.decode_float(at + 12))
 		ENTITY:
 			return {"birth": bytes.decode_u64(at), "lineage": bytes.decode_u64(at + 8)}
-		PLAYER:
+		PLAYER, CHAR:
 			return bytes.decode_u32(at)
 		BYTE:
 			return bytes.decode_u8(at)
@@ -560,9 +551,17 @@ func _field(bytes: PackedByteArray, at: int, f: Dictionary, packet: RefCounted =
 			return Vector3i(bytes.decode_s32(at), bytes.decode_s32(at + 4), bytes.decode_s32(at + 8))
 		INT4:
 			return Vector4i(bytes.decode_s32(at), bytes.decode_s32(at + 4), bytes.decode_s32(at + 8), bytes.decode_s32(at + 12))
-		STRUCT:
+		LANES:
+			return _lanes(bytes, at, f)
+		LOCAL_ENTITY:   # This machine's own, which no node of the match is
+			return {"birth": bytes.decode_u64(at), "lineage": bytes.decode_u64(at + 8), "local": true}
+		STRUCT, OPTIONAL:
 			if depth < NESTED:
 				return _decode(bytes, at, types[int(f.ref)], packet, ARRAYS if lists & OWN else lists, depth + 1)
+		ARRAY:
+			return _each(bytes, at, int(f.count) if depth < NESTED else 0, f.holds, packet, ARRAYS if lists & OWN else lists, depth)
+		OTHER:   # A grid, a C library's state: what it is, which is no value of anything
+			return "<%s: Godot isn't given one>" % f.get("type", "")
 		TEXT:
 			if packet != null:
 				return packet._entry(bytes.decode_u32(at)).get_string_from_utf8()
@@ -602,7 +601,7 @@ func _list(body: PackedByteArray, f: Dictionary, packet: RefCounted, lists: int,
 func _held(body: PackedByteArray, f: Dictionary, packet: RefCounted, lists: int, depth: int) -> Variant:
 	var by: Dictionary = f.by
 	var holds: Dictionary = f.holds
-	var size := int(by.get("size", 0))   # 0 for a type the schema hasn't, whose values aren't known
+	var size := int(by.get("size", 0))
 	var count := body.decode_u32(0) if body.size() >= 8 and size > 0 else 0
 	if count == 0:
 		return [] if f.code == SET else {}

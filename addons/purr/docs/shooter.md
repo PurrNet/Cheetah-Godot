@@ -150,6 +150,10 @@ func _ready() -> void:
 
 
 func _join(player: int) -> void:
+	for theirs: Player in Simulated.find_all(Player):
+		if theirs.owner_id == player:
+			return   # They came back, and still have it
+
 	var body := player_scene.instantiate() as Player
 	body.position = spawn_point(joined)
 	body.give_ownership(player)
@@ -171,7 +175,8 @@ func spawn_point(i: int) -> Vector3:
 ```
 
 - **A player joining is an event of the match**: its handler runs on every machine as someone joins, the host too, as
-  Play starts.
+  Play starts. Someone who comes back joins again, so it looks for a player of theirs first: a match loaded from a
+  checkpoint still has it.
 - **`give_ownership(player)`** makes the new player theirs: the player's tick then runs with their input.
 - **`Simulated.find_all(T)`** is every player in the match, in the same order on every machine.
 

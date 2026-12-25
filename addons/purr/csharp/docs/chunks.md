@@ -27,6 +27,8 @@ public partial class WorldStreamer : SimulatedIdentity
     [On<Events.PlayerJoined>]
     static void Join(Events.PlayerJoined e)
     {
+        if (e.Rejoined) return;   // they came back, and their explorer is still there
+
         // The player's entity: two chunks to each side, one up and down, kept loaded around it
         Spawn(new Explorer(),
             new PurrNet.Cheetah.Builtins.Transform { localPosition = Vector3.Zero },
@@ -93,6 +95,9 @@ public partial class WorldStreamer : SimulatedIdentity
     [On<Events.PlayerJoined>]
     void Join(Events.PlayerJoined e)
     {
+        foreach (var theirs in FindAll<Explorer>())
+            if (theirs.OwnerId == e.Player) return;   // they came back, and still have it
+
         var player = ExplorerScene.Instantiate<Explorer>();
         player.Position = Vector3.Zero;
         player.GiveOwnership(e.Player);

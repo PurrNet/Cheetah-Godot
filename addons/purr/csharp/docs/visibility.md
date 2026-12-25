@@ -215,26 +215,20 @@ and restrict it with `vis.Set<Dealer>(Audience.None)` during initial setup. In t
 the public roster everywhere, then skip the deal where the dealer is missing. For the HUD, put each
 hand's display fields on a node restricted to its recipient. Plain C# and `[View]` can read those nodes.
 
-If the hand is already an `IComponent` struct on a public player, read it in a native view.
-In Godot, `Entity.TryGetComponent` cannot read match components from plain C# or an ordinary
-`[View]`. Use `[View, Native]` for the lookup and let the HUD read the resulting local field.
-This example goes inside `Player`. It clears the old card even when the new hand is missing.
-The HUD reads `ShownCard` on the local player's node and hides the card for `-1`.
+If the hand is already an `IComponent` struct on a public player, a `[View]` or a HUD's `_Process` asks
+that player for it. `TryGetComponent` answers what this machine shows this frame, so a machine that wasn't
+sent the hand gets `false`. This example goes inside `Player`. It hides the old card even when the new hand
+is missing.
 In a GDScript test, also check the player's entry in `Purr.frame_shown` on every frame, including
 the first frame after revocation. This checks what reaches the view. It does not inspect network traffic.
 
 ```csharp
-[Local] public int ShownCard;
-
-[View, Native]
-static void ReadHands()
+[View]
+void ShowHand()
 {
-    foreach (var player in FindAll<Player>())
-    {
-        player.ShownCard = -1;
-        if (!player.TryGetComponent(out Hand hand)) continue;
-        if (hand.ForRole == player.Role) player.ShownCard = hand.Slot0;
-    }
+    var card = GetNode<Label>("Card");
+    card.Visible = TryGetComponent(out Hand hand) && hand.ForRole == Role;
+    if (card.Visible) card.Text = $"{hand.Slot0}";
 }
 ```
 

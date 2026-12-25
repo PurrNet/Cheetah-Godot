@@ -144,6 +144,9 @@ public partial class Spawner : SimulatedIdentity
     [On<Events.PlayerJoined>]
     void Join(Events.PlayerJoined e)
     {
+        foreach (var theirs in FindAll<Player>())
+            if (theirs.OwnerId == e.Player) return;   // They came back, and still have it
+
         var body = PlayerScene.Instantiate<Player>();
         body.Position = SpawnPoint(Joined);
         body.GiveOwnership(e.Player);
@@ -169,7 +172,8 @@ public partial class Spawner : SimulatedIdentity
 ```
 
 - **A player joining is an event of the match**: its handler runs on every machine as someone joins, the host too, as
-  Play starts.
+  Play starts. Someone who comes back joins again, so it looks for a player of theirs first: a match loaded from a
+  checkpoint still has it.
 - **`GiveOwnership(player)`** makes the new player theirs: the player's tick then runs with their input.
 - **`FindAll<T>()`** is every player in the match, in the same order on every machine.
 

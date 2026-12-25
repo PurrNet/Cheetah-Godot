@@ -22,9 +22,9 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 		cls = script.get_global_name()
 		if cls == "":
 			cls = PurrGDParser._pascal(script.resource_path.get_file().get_basename())
-	var t := world_of(root, node)
+	var put := place_of(root, node)
 	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "links": _build().links(root, fields), "parent": "", "flat": true,
-		"position": t.origin, "angle": t.get_rotation(), "scale": t.get_scale()}
+		"position": put.position, "angle": put.angle, "scale": put.scale}
 	if node is TileMapLayer:
 		var layers := _tiles(root, node as TileMapLayer)
 		if layers.is_empty():
@@ -70,9 +70,20 @@ static func world_of(root: Node, node: Node2D) -> Transform2D:
 	return t
 
 
+## Where a node is in its scene: {position, angle, scale}. Godot tells a mirrored one by its turn, as `global_rotation`
+## does: half a turn, and its height below zero. A scene's root is as the Inspector has it instead, since what makes the
+## scene turns it by `rotation`
+static func place_of(root: Node, node: Node2D) -> Dictionary:
+	if node == root:
+		return {"position": node.position, "angle": node.rotation, "scale": node.scale}
+	var t := world_of(root, node)
+	return {"position": t.origin, "angle": t.get_rotation(), "scale": t.get_scale()}
+
+
 # The frame Box2D's body has: the node's place and turn, no scale (Box2D's bodies have none: the shapes take it)
-static func _frame(t: Transform2D) -> Transform2D:
-	return Transform2D(t.get_rotation(), t.origin)
+static func _frame(root: Node, node: Node2D) -> Transform2D:
+	var put := place_of(root, node)
+	return Transform2D(put.angle, put.position)
 
 
 # A physics node as Box2D's body: its kind, its settings, its CollisionShape2D and CollisionPolygon2D children's shapes
@@ -112,8 +123,9 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 		b["rewind"] = true
 	b["sleep_speed"] = float(ProjectSettings.get_setting("physics/2d/sleep_threshold_linear", 2.0))
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
-	var frame := _frame(world_of(root, node)).affine_inverse()
+	var frame := _frame(root, node).affine_inverse()
 	var shapes := []
+	var shapes_off := []   # those disabled in the scene, which only code that names one can turn on (PurrLowerShape.link)
 	for child in node.get_children():
 		if not (child is CollisionShape2D or child is CollisionPolygon2D):
 			continue
@@ -121,7 +133,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 		var made := []
 		if child is CollisionShape2D:
 			var c := child as CollisionShape2D
-			if c.disabled or c.shape == null:
+			if c.shape == null:
 				continue
 			made = shapes_of(c.shape, local, str(c.name))
 			if c.one_way_collision and not node is Area2D:   # an area is entered from anywhere, as in Godot
@@ -129,7 +141,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 					s["one_way"] = _up_of(local, c)
 		else:
 			var p := child as CollisionPolygon2D
-			if p.disabled or p.polygon.size() < 2:
+			if p.polygon.size() < 2:
 				continue
 			made = polygon_shapes(p.polygon, local, p.build_mode == CollisionPolygon2D.BUILD_SEGMENTS)
 			if p.one_way_collision and not node is Area2D:
@@ -139,8 +151,10 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			s["friction"] = material.friction if material else 1.0
 			if material and material.bounce != 0.0:
 				s["bounce"] = material.bounce
-			shapes.append(s)
+			s.merge({"node": str(child.name), "unique": child.unique_name_in_owner, "at": shapes.size() + shapes_off.size()})
+			(shapes_off if child.disabled else shapes).append(s)
 	b["shapes"] = shapes
+	b["shapes_off"] = shapes_off
 	return b
 
 
@@ -252,7 +266,7 @@ static func _tiles(root: Node, layer: TileMapLayer) -> Array:
 	var set := layer.tile_set
 	if set == null or not layer.collision_enabled:
 		return []
-	var frame := _frame(world_of(root, layer))
+	var frame := _frame(root, layer)
 	var local := frame.affine_inverse() * world_of(root, layer)
 	var size := Vector2(set.tile_size)
 	var square := set.tile_shape == TileSet.TILE_SHAPE_SQUARE

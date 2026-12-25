@@ -36,8 +36,12 @@ stats.health -= Combat.CalculateDamage(10, stats.armor);
 
 Call these helpers from simulation code. Views can read the results. For a library that travels between
 engines, use named namespaces, structs with plain fields, enums and free functions taking values.
-Give functions unique names even after casing changes. Keep the library independent of the host game so
-its declarations can be generated before the game compiles.
+Fields and parameters can be numbers, booleans, text, vectors, quaternions, players, your own structs and enums, and
+lists and maps of those. A parameter can have a default, which a call may leave out. A namespace can be in another,
+as `Combat.Rules`. Give functions unique names even after casing changes. Keep the library independent of the host
+game so its declarations can be generated before the game compiles.
+
+If a library has something your language can't use, the error names it and says what to change.
 
 ## Get completions and errors
 

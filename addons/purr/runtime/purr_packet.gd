@@ -3,21 +3,33 @@
 class_name PurrPacket
 extends RefCounted
 
-const MAGIC := 0x56444954 # "TIDV"
+# The packet's numbers (engine/include/purr/embed_game.h)
+# <embed_api packet>
+const MAGIC := 0x56444954
 const VERSION := 6
 const HEADER := 48
 const ENTITY := 32
 const SECTION := 24
+const EVENT := 40
+const EVENT_AGAIN := 4
 const NONE := 0xFFFFFFFF
+const IN_MATCH := 1
+const ENTITY_OWNED_BY_ME := 1
+const ENTITY_OWNED := 2
+const ENTITY_LOCAL := 4
+const EVENT_PREDICTED := 1
+const EVENT_VERIFIED := 2
+# A section's kind (purr_packet_kind)
 const COMPONENT := 1
 const SINGLETON := 2
 const COMPONENT_LOCAL := 3
 const SINGLETON_LOCAL := 4
 const STRINGS := 5
 const EVENTS := 6
-const EVENT := 40               # an EVENTS record's header
-const HEARD_PREDICTED := 1      # an event's flag: heard as this machine ran the tick
-const HEARD_VERIFIED := 2       # ...and once the server confirmed the tick
+# An event's flags: heard as this machine ran the tick, and once the server confirmed it
+const HEARD_PREDICTED := 1
+const HEARD_VERIFIED := 2
+# </embed_api>
 
 ## The tick shown and the one the server confirmed, and how far the frame is between two ticks
 var tick: int
@@ -34,7 +46,6 @@ var _bytes := PackedByteArray()   # The packet itself, whose text and lists are 
 var _strings_count := -1          # How many of them it has (-1: not looked for yet), and where they are
 var _strings_at := 0
 var _strings_end := 0
-var _sections: Array = []         # `read` with `only`: each [kind, type, count, where its rows are, its values, stride]
 ## [{birth, lineage, flags, prefab, parent, components: {name: {field: value}}}]
 var entities: Array[Dictionary]:
 	get:
@@ -91,9 +102,7 @@ func _materialize() -> void:
 		error = full.error
 
 
-## `only`: the components whose values are read, by name, with no singletons, and with the bytes that say where text and
-## lists are in the packet instead of those. For the web's view_step, which reads the rest itself, from `_sections`.
-static func read(bytes: PackedByteArray, schema: PurrSchema, only = null) -> PurrPacket:
+static func read(bytes: PackedByteArray, schema: PurrSchema) -> PurrPacket:
 	var p := new()
 	p._bytes = bytes
 	if bytes.is_empty():
@@ -137,21 +146,18 @@ static func read(bytes: PackedByteArray, schema: PurrSchema, only = null) -> Pur
 			var name: String = _owner_name(schema, t, kind)
 			var rows := kind == COMPONENT or kind == COMPONENT_LOCAL
 			var values := _align8(body + n * 4) if rows else body
-			if only != null:
-				p._sections.append([kind, type, n, body, values, stride])
 			if not rows:
-				if only == null:
-					var value := schema._decode(bytes, values, t, p, PurrSchema.WHOLE | PurrSchema.OWN)
-					if p.singletons.has(name):
-						p.singletons[name].merge(value, true)
-					else:
-						p.singletons[name] = value
-			elif only == null or only.has(name):
+				var value := schema._decode(bytes, values, t, p, PurrSchema.WHOLE | PurrSchema.OWN)
+				if p.singletons.has(name):
+					p.singletons[name].merge(value, true)
+				else:
+					p.singletons[name] = value
+			else:
 				for r in n:
 					var row := bytes.decode_u32(body + r * 4)
 					if row < count:
 						var components: Dictionary = into[row].components
-						var value := schema._decode(bytes, values + r * stride, t, p if only == null else null, PurrSchema.WHOLE | PurrSchema.OWN)
+						var value := schema._decode(bytes, values + r * stride, t, p, PurrSchema.WHOLE | PurrSchema.OWN)
 						if components.has(name):
 							components[name].merge(value, true)
 						else:

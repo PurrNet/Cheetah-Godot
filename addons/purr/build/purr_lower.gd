@@ -44,26 +44,20 @@ var components: Array[Dictionary] = []
 ## The scenes code instantiates, by GodotScene.scene: [{path, class, parts, components}], `parts` the nodes under its
 ## root the runner shows, by GodotPart.node: [{path, class, parent (its index there, -1 for the root)}]
 var scenes: Array[Dictionary] = []
-## Whether the game has physics bodies: its purr.packages lists box3d
+## Whether the game has physics bodies
 var physics := false
-## Whether the game uses packages/geometry (`Geometry.Mesh`, `Geometry.Bounds`)
-var uses_geometry := false
-## Whether the game uses packages/navigation (`Navigation.NavMesh`, `Navigation.PathStatus`)
-var uses_navigation := false
 ## Whether the game uses packages/chunks (`Chunks.*`)
 var uses_chunks := false
 ## Whether the game has cars (`VehicleBody3D`): packages/vehicles
 var uses_vehicles := false
 ## Whether a scene of the match has a wheel for the runner to show (GodotWheel)
 var wheels_shown := false
+## Simulated code sets a car's Collision Mask, which its wheels meet (PurrLowerVehicle.FOLLOW_MASK)
+var car_masks_set := false
 ## What a scene has that does nothing, said beside the errors and stopping nothing: [{file, line, col, code, message}]
 var warnings: Array[Dictionary] = []
 ## Whether the game uses direct Visibility state hiding (`Visibility.*`)
 var uses_visibility := false
-## Whether the game uses packages/behaviortrees (`BehaviorTree`, `BehaviorStatus`)
-var uses_behaviortrees := false
-## Whether the game uses packages/statemachines (`StateMachine`)
-var uses_statemachines := false
 ## Whether the game uses packages/animator (`PurrAnimator`)
 var uses_animator := false
 ## Reads a PackedScene for the lowering: res:// path -> the node description PurrBuild makes of its root
@@ -77,12 +71,11 @@ var levels_finder: Callable
 ## The main scene, the match's first level (the project's run/main_scene)
 var main_scene := ""
 ## The scenes simulated code changes to (get_tree().change_scene_to_file, change_scene_to_packed, reload_current_scene),
-## by their number in Godot.Levels, the main scene first: [{path, nodes, components}], [] for a game that changes none
+## by their number in SceneLoads, the main scene first: [{path, nodes, components}], [] for a game that changes none
 var levels: Array[Dictionary] = []
 var levels_used := false    # simulated code changes the scene
 var levels_named := false   # ...to a path worked out as the game runs
 var levels_packed := false  # ...to a PackedScene worked out as the game runs
-var level_time_used := false  # simulated code reads Match.time_since_level_load: GodotLevelsStatics keeps when it changed
 var _level_index := {}      # res:// path: its number in levels
 var _level_file := ""       # the scene whose nodes are being filled, where it isn't the main scene
 var _has_built := false     # the main scene's fill keeps GodotBuilt
@@ -101,8 +94,10 @@ var gravity_2d := Vector2(0.0, 980.0)
 var flat := false
 ## Whether a player takes the match over when its host leaves (Project Settings > Cheetah > Host Migration)
 var host_migration := false
-## Most players a match takes (Project Settings > Cheetah > Max Players; Provisional)
-var max_players := 4
+## The most players a match takes (Project Settings > Cheetah > Max Players), and what it is until the project says: every
+## engine's default is purrc's own (compiler/src/builtins.c; tools/frontends.mjs holds them to it)
+const DEFAULT_MAX_PLAYERS := 16
+var max_players := DEFAULT_MAX_PLAYERS
 ## Historical collider query window in seconds (Project Settings > Cheetah > Max Rewind; 0 disables history)
 var max_rewind := 0.0
 ## Compiled view lambdas for godot.json: {"Godot.Views.V0": {fn, params, body, verified}}
@@ -142,10 +137,8 @@ var _input := {}         # the player's input, the script that extends Simulated
 var _enums := {}         # "<Class>.<Enum>": {purr, owner, name, members: {name: int}, order: [{name, value}], file, line}
 var _cur_class := ""
 var _signals := {}       # name: {params, file, line}, and `world`: the events autoload's name, for one of the match's
-var _after_physics := {} # Purr tick system name explicitly or transitively after Stages.PHYSICS
 var _autoloads := {}     # an events autoload's name: true
 var _input_used := {}    # Godot action names the code reads: their functions are written once
-var _vector_used := false
 var _carries := false    # a body has a simulated node nested under it
 var _placing := ""       # the scene code instantiates whose nodes are being placed, "" for the match's own scenes
 var _parted := false     # a spawned scene creates a GodotPart, including bodies and joints the runner doesn't show
@@ -157,7 +150,6 @@ var _helpers_used := {}  # Godot.<name> helpers the code calls
 var _place_lines := {}   # class: {file, line, col} of the first line of its code that has its node's own place
 var _place_asked := {}   # class: true, where code that has it runs for its nodes (_on_a_body)
 var _body_tags := {}  # Native node classes requested by type tests, keyed by their empty component
-var _asked := {}  # What the code reads of its characters' moves (PurrLowerCtx.COLLIDES): they keep nothing else of them
 var _extra_helpers := {} # generated typed helper bodies in namespace Godot (MapKeys_*, PopBack_*, Reverse_*, ToInt, ToFloat)
 var _scene_index := {}   # res:// path: its index in scenes
 var _scene_info: Array = []   # scenes' root descriptions, by index
@@ -165,31 +157,24 @@ var _spawned := {}       # class: {file, line, col} of the first instantiate() o
 var _needs := {}         # "<Class>.<func>": what a helper needs from its caller (PurrLowerCtx.Needs)
 var _workers := {}       # "<Class>.<func>": the call that starts it (`worker`, `start_worker`), of each worker (_find_workers)
 var _super_targets := {} # "<Class>.<func>": an ancestor's handler a child calls with `super`, written as a helper too
-var _filters := {}       # "<layer>:<mask>:<area>" of each body: its bit in Box3D's categories, in the order met
-var _layer_ops := []     # what code does to a body's layer or mask: {field, op ("set", "on", "off"), value, area}
 var _function_names := {}   # every simulated script's functions, by name (has_function)
 var _written := {}       # "<first class of the chain>.<fn>": {i: true}, the parameters it changes in place (_find_written)
 var _written_names := {} # the same by the function's name alone
 var _calls := {}         # "<Class>.<helper>": Godot.Call_<Class>_<helper>, a helper called on another node (PurrLowerCtx._call_on)
 var _player_types := {}    # "<kind>:<scope>": promoted ctx type holding PlayerID (field, static, local, param, ret, signal, view_call)
+var _match_result := {}    # `Simulated.match_result(...)`: {file, line, names: [[class, name, line, col]]}
+var statics_set := {}      # "<class>.<name>": a static variable simulated code sets or changes
 var _player_found := {}    # "<kind>:<scope>": candidate ctx type discovered in this pass
 var _ctx_script: Script = load("res://addons/purr/build/purr_lower_ctx.gd")   # PurrLowerCtx (_ctx_of)
-var _character_masks := {}   # distinct 2D character masks across placed nodes, packed scenes and levels
 var _view_events: Array = []  # [{name, fields: [{name, purr}], file, line}] for namespace Godot.Views
-var _time_scaled := false     # true when any simulated function assigns Match.time_scale
-var _tick_entries: Array = [] # [{cls, fn, sys_name, early, late}] for Stages.TICK and class tick ordering
+var _tick_entries: Array = [] # [{cls, fn, sys_name}]: every tick, for `.after(...)`/`.before(...)` of a function or a class
 var _event_entries := {}      # purr_event: [{cls, fn, sys_name}] for event handler ordering
-var _tick_anim := {}          # tick system name: 0 its animator untouched, 1 read, 2 set or played (_resolve_tick_order)
-var _order_pending: Array = [] # [{sys_name, body, access, befores, afters}]: a tick's order, written once every tick's use is known
-var _late_left := {}          # a `.after(Stages.TICK)` tick before a step: {tick it isn't after: true}, those after the step
-var _late_ready := false      # _late_left is worked out: until then such a tick's `Stages.TICK` names nothing (_tick_order_targets)
-const TICK_ORDER_MARK := "\u0001tick-order:"
-var _behavior_trees := {}     # "<Class>.<field>": {cls, field, holder, param, run, build_ops, leaves, used, file, line}
-var _behavior_agent_classes := {} # cls: true (classes that have a BehaviorTree and need BehaviorTrees.Agent)
-var _state_machines := {}     # "<Class>.<field>": {cls, field, key, state, enum, machine, run, which, states, used, file, line}
+var _behavior_trees := {}     # "<Class>.<field>": {cls, field, place, run, root, leaves, used, bad, file, line, col}
+var _state_machines := {}     # "<Class>.<field>": {cls, field, key, state, enum, place, run, states, used, bad, file, line, col}
 var _animator_classes := {}       # cls: true (classes that declare a PurrAnimator field and need Animator.Animated)
-var _animator_triggers := {}      # param name passed to set_trigger("...")
-var _baked_animators := {}        # ctrl.purr_name -> controller desc from PurrBuildAnimator.describe
+var animator_uses := []           # the names scripts use of an animator, as purr checks them (PurrBuildAnimator.write)
+var animator_players := []        # {controller, classes}: the classes of each node that plays one
+var baked_animators := {}         # controller's row: what PurrBuildAnimator.describe said of it
 var _tokens := {}                 # each script's tokens by its text (PurrGDParser.read), while lower() runs
 
 
@@ -426,6 +411,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		for e in c.errors:
 			errors.append(e)
 		if c.errors.is_empty():
+			_escape_locals(c, s.text)
 			parsed.append(c)
 	# Stop before declaring/lowering if any script failed to parse, so one parse error doesn't drop a class from
 	# `_classes` and cascade into misleading unknown-class errors in other scripts.
@@ -506,10 +492,9 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		_validate_system_bindings(c)
 	_cur_class = ""
 	_find_workers(scripts, ordered, system_scripts)
-	_detect_time_scale(ordered, system_scripts)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
 	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s }" % [_escape(title),
-		Engine.physics_ticks_per_second if Engine.physics_ticks_per_second > 0 else 30,
+		tick_rate(),
 		maxi(max_players, 1),
 		" hostMigration = true;" if host_migration else "",
 		(" maxRewind = %s;" % _float(max_rewind)) if max_rewind > 0.0 else ""], "", 0)
@@ -524,16 +509,13 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_index_order_targets(ordered, system_scripts)
 	# What each helper needs of its caller, worked out until nothing more is found (a helper calls helpers)
 	var rounds := 0
-	var more_spawns := false
-	while rounds < 4 or (levels_used and more_spawns):
+	while rounds < 4:
 		rounds += 1
-		more_spawns = false
 		for c in ordered:
 			if _classes.has(c.name):
 				_file = c.file
 				_cur_class = c.name
-				if _analyse_helpers(c):
-					more_spawns = true
+				_analyse_helpers(c)
 	for c in ordered:
 		if _classes.has(c.name):
 			_file = c.file
@@ -558,65 +540,35 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 			_helper(info, f, "%s_%s_Super" % [info.name, f.name])
 	_cur_class = ""
 	_file = ""
+	_check_result_set()
 	_input_functions()
 	_emit_behavior_trees()
 	_emit_state_machines()
 	_scene(scene)
 	_levels()
 	_scenes_code()
-	for handler in _link_handlers.values():
-		_emit(handler.code, "", 0)
-	_emit_baked_animators()
+	for handler in link_handlers():
+		_emit(handler, "", 0)
 	if _carries:
-		var follow_attrs := "[After(%s.PhysicsStages.Step)]" % box()
-		if not _after_physics.is_empty():
-			var after_list := PackedStringArray()
-			for sname in _after_physics.keys():
-				after_list.append(str(sname))
-			after_list.sort()
-			follow_attrs += "\n[Before(%s)]" % ", ".join(after_list)
-		if flat:
-			_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n%s\nsystem Godot_FollowBody(Box2D.Body body, mut Transform transform)\n{\n    transform.localPosition = float3(body.position.x, body.position.y, 0.0);\n    transform.localRotation = quaternion.AxisAngle(float3(0.0, 0.0, 1.0), body.angle);\n}" % follow_attrs, "", 0)
-		else:
-			_emit("\n// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it\n%s\nsystem Godot_FollowBody(Box3D.Body body, mut Transform transform)\n{\n    transform.localPosition = body.position;\n    transform.localRotation = body.rotation;\n}" % follow_attrs, "", 0)
+		_emit(follow_body(flat), "", 0)
 	if _parted:
-		_emit("component GodotPart { Entity root; int node; } // Which node under the root of a scene code instantiated an entity stands for (-1: none shown)", "", 0)
-		_emit("\n// A scene's root destroyed: what was made under it goes with it (a body is placed in the world, under no parent)\nevent(Destroyed) Godot_PartsGo(with GodotScene, query (GodotPart part) parts)\n{\n    foreach (var p in parts)\n    {\n        if (p.part.root == this) p.entity.Destroy();\n    }\n}", "", 0)
-	if _helpers_used.has("Layers"):
-		_emit("component GodotLayers { long layer; long mask; } // A body's collision layer and mask as Godot's, which code reads or sets", "", 0)
-	if _classes.values().any(func(c): return c.base == "SimulatedCharacterBody2D"):
-		_character_code()
-	if _classes.values().any(func(c): return c.base == "SimulatedCharacterBody3D"):
-		_character_3d_code()
+		_emit(PARTS.replace("\r", ""), "", 0)
 	if _helpers_used.has("Animate2D"):
-		_emit(animate_2d("Godot.MatchTime" if _time_scaled else ""), "", 0)
+		_emit(animate_2d(), "", 0)
 	if _helpers_used.has("Animate3D"):
-		_emit(animate_3d("Godot.MatchTime" if _time_scaled else ""), "", 0)
+		_emit(animate_3d(), "", 0)
 	_view_events_code()
-	_time_scale_code()
 	if wheels_shown:
 		_emit(PurrLowerVehicle.SHOWN.replace("\r", ""), "", 0)
-	if uses_chunks and physics:
-		if flat:
-			_emit("\n// Physics bodies carry Box2D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"
-				+ "[After(Chunks.Want)]\n[Before(Chunks.Keep)]\n"
-				+ "system Godot_ChunksBodyViewers2D(mut Chunks.Streaming s, query (Chunks.Viewer viewer, Box2D.Body body, without Transform) viewers)\n{\n"
-				+ "    foreach (var row in viewers)\n"
-				+ "        Chunks.WantAt(s, row.viewer, float3(row.body.position.x, row.body.position.y, 0.0));\n}\n", "", 0)
-		else:
-			_emit("\n// Physics bodies carry Box3D.Body without Transform; include their Chunks.Viewer rows in Chunks.Streaming.wanted\n"
-				+ "[After(Chunks.Want)]\n[Before(Chunks.Keep)]\n"
-				+ "system Godot_ChunksBodyViewers3D(mut Chunks.Streaming s, query (Chunks.Viewer viewer, Box3D.Body body, without Transform) viewers)\n{\n"
-				+ "    foreach (var row in viewers)\n"
-				+ "        Chunks.WantAt(s, row.viewer, row.body.position);\n}\n", "", 0)
+		if car_masks_set:
+			_emit(PurrLowerVehicle.FOLLOW_MASK.replace("\r", ""), "", 0)
 	_heard_taps()
 	_godot_helpers()
-	_actions(actions)
+	_actions()
 	_screen_types()
-	_resolve_tick_order()
 	for line in mesh_assets(mesh_files):
 		_emit(line, "", 0)
-	text = _resolve_filters("\n".join(_out) + "\n")
+	text = PurrLowerLayers.resolve(self, "\n".join(_out) + "\n", {"kept": _helpers_used.has("Layers")})
 	lines = _from
 	_check_local_methods(ordered)
 	# Said in the order they are in the scripts, as the panel lists them
@@ -669,53 +621,47 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 
 
 func _error(line: int, col: int, code: String, message: String) -> void:
+	message = _word_marks().sub(message, "", true)   # an escaped local is said as the script has it
 	var e := {"file": _file, "line": line, "col": col, "code": code, "message": gd_words(message)}
 	if not errors.has(e):   # an ancestor's function copied for a child is lowered twice: each problem said once
 		errors.append(e)
 
 
-## What purr's messages call each simulated function, as GDScript has it: the lowering names `_step` of Pusher
-## `Pusher__step` (and a helper `Pusher_push`), and game.purr.map's `name` lines have purr say `Pusher._step`
-## (notes/language/host-words.md)
+## What purr calls each function the scripts became, as GDScript has it, in game.purr.map's `name` lines
+## (notes/language/lines-map.md): `_step` of Pusher is `Pusher__step` there, the reader of its property `half` is
+## `Pusher_get_half__value`, a handler every node hears is two functions (`_Each`), one bound twice `Pusher__step_1`, and
+## one a child calls with `super` is written again (`_Super`)
 func host_names() -> Dictionary:
 	var names := {}
 	for holder in [_classes, _systems]:
 		for cls: String in holder:
-			for f in holder[cls].funcs:
-				names["%s_%s" % [cls, f.name]] = "%s.%s" % [cls, f.name]
+			var info: Dictionary = holder[cls]
+			for f: Dictionary in info.funcs + info.get("copies", {}).values():
+				names["%s_%s" % [cls, f.name]] = "%s.%s" % [cls, f.get("property", f.name)]
+			for b: Dictionary in info.bindings:
+				var said := "%s.%s" % [cls, b.fn]
+				if b.has("sys_name"):
+					names[b.sys_name] = said
+					names[b.sys_name + "_Each"] = said
+	for key: String in _super_targets:
+		names[key.replace(".", "_") + "_Super"] = key
 	for f in _input.get("funcs", []):
 		names["%s_%s" % [_input.name, f.name]] = "%s.%s" % [_input.name, f.name]
+	# ...and what runs a behavior tree or a state machine, by the variable that holds it
+	for held in [_behavior_trees, _state_machines]:
+		for key: String in held:
+			names[held[key].run] = key + ".run"
 	return names
 
 
-## A problem said in GDScript's words. The lowering's own types (`Entity:Snake`, `Query:Coin`) are what the script
-## wrote; `purr`, a message of the compiler about the Purr the lowering wrote (PurrBuild._read), has Purr's names,
-## said as GDScript has them: `float2` a Vector2, `Math.Distance` `distance_to`, `List<int>` an `Array[int]`.
-static func gd_words(message: String, purr := false) -> String:
+## A problem said in GDScript's words: the lowering's own types (`Entity:Snake`, `Query:Coin`) as the script wrote them.
+## (What the compiler says of the Purr the lowering wrote is in them already: compiler/src/host_words.c.)
+static func gd_words(message: String) -> String:
 	var pairs := [["\\bEntity:(\\w+)", "$1"], ["\\bInstance:(\\w+)", "$1"], ["\\bRow:(\\w+)", "$1"], ["\\bInput:(\\w+)", "$1"],
 		["\\bQuery:(\\w+)", "Simulated.find_all($1)"], ["\\bEnum:([\\w.]+)", "$1"], ["\\bSignal:(\\w+)", "signal $1"],
 		["\\bEntity\\b", "Node"]]
-	if purr:
-		pairs.append_array([["\\bfloat2\\b", "Vector2"], ["\\bfloat3\\b", "Vector3"], ["\\bfloat4\\b", "Vector4"],
-			["\\bint2\\b", "Vector2i"], ["\\bint3\\b", "Vector3i"], ["\\bint4\\b", "Vector4i"], ["'quaternion'", "'Quaternion'"],
-			["\\bquaternion\\b(?=[,)])", "Quaternion"], ["'string'", "'String'"], ["\\bList<([^<>]+)>", "Array[$1]"],
-			["\\bMap<([^<>,]+), ?([^<>]+)>", "Dictionary[$1, $2]"], ["\\bMath\\.Distance\\b", "distance_to"],
-			["\\bMath\\.DistanceSquared\\b", "distance_squared_to"], ["\\bMath\\.Normalize\\b", "normalized"],
-			["\\bthe swizzle '(\\w+)'", "the part '.$1' of a vector (set the whole vector, or one axis: `v.x = ...`)"],
-			["\\[Simulate\\] or \\[On<T>\\]", "a `Simulated.on` handler"], ["\\[Simulate\\]", "`Simulated.on(tick, ...)`"],
-			["\\[On<T>\\]", "a `Simulated.on` handler"]])
 	for pair in pairs:
 		message = RegEx.create_from_string(pair[0]).sub(message, pair[1], true)
-	if purr:   # Purr's other math, `Math.Clamp`: GDScript's function of the same name, `clamp`
-		var math := RegEx.create_from_string("\\bMath\\.([A-Z]\\w*)")
-		var at := 0
-		while true:
-			var m := math.search(message, at)
-			if m == null:
-				break
-			var word := m.get_string(1).to_snake_case()
-			message = message.substr(0, m.get_start()) + word + message.substr(m.get_end())
-			at = m.get_start() + word.length()
 	return message
 
 
@@ -746,7 +692,7 @@ const PACKED_ARRAYS := {
 const MAP_KEY_PURR := ["int", "string", "int2", "int3", "PlayerID", "Entity"]
 ## A field or parameter of these types holds another node of the match: an Entity
 const NODE_TYPES := ["Node", "Node3D", "SimulatedIdentity", "SimulatedIdentity2D", "SimulatedRigidBody3D", "SimulatedAnimatableBody3D",
-	"SimulatedVehicleBody3D", "VehicleBody3D", "VehicleWheel3D",
+	"SimulatedVehicleBody3D", "VehicleBody3D", "VehicleWheel3D", "CollisionShape3D", "CollisionShape2D", "CollisionPolygon2D", "CollisionShape",
 	"SimulatedCharacterBody3D", "SimulatedArea3D", "PhysicsBody3D", "RigidBody3D", "CollisionObject3D", "Area3D", "StaticBody3D", "AnimatableBody3D", "CharacterBody3D",
 	"Node2D", "SimulatedRigidBody2D", "SimulatedAnimatableBody2D", "SimulatedCharacterBody2D", "SimulatedArea2D",
 	"PhysicsBody2D", "RigidBody2D", "CollisionObject2D", "Area2D", "StaticBody2D", "AnimatableBody2D", "CharacterBody2D"]
@@ -1028,7 +974,7 @@ func _emit_enums(ordered: Array, system_scripts: Array) -> void:
 			var info: Dictionary = _enums[key]
 			var items := PackedStringArray()
 			for m in info.order:
-				items.append("%s = %d" % [m.name, int(m.value)])
+				items.append("%s = %d" % [word(m.name), int(m.value)])
 			if not emitted:
 				_emit("", c.file, en.line)
 				emitted = true
@@ -1052,6 +998,8 @@ func resolve_enum(t: String, ctx_cls := "") -> String:
 
 
 func is_enum_purr(pt: String) -> bool:
+	if shared_types.has(pt):
+		return not shared_types[pt].members.is_empty()
 	for info in _enums.values():
 		if info.purr == pt:
 			return true
@@ -1094,28 +1042,21 @@ func _purr_type(t: String, ctx_cls := "") -> String:
 	if ek != "":
 		return _enums[ek].purr
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData":
-		uses_geometry = true
 		return "Geometry.Mesh"
 	if t == "Geometry.Bounds":
-		uses_geometry = true
 		return "Geometry.Bounds"
 	if t == "Navigation.NavMesh":
-		uses_navigation = true
 		return "Navigation.NavMesh"
 	if t == "Navigation.PathStatus":
-		uses_navigation = true
 		return "Navigation.PathStatus"
 	if t == "Navigation.Hit":
-		uses_navigation = true
 		return "Godot.NavHit"
 	if t == "Navigation.NearestPoint":
-		uses_navigation = true
 		return "Godot.NavNearest"
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return "Chunks.Chunk"
 	if t == "BehaviorTree.Status" or t == "BehaviorStatus":
-		uses_behaviortrees = true
 		return "BehaviorTrees.Status"
 	if t == "PurrAnimatorStateInfo":
 		uses_animator = true
@@ -1161,16 +1102,13 @@ func _ctx_type(t: String, ctx_cls := "") -> String:
 	if ek != "":
 		return "Enum:" + ek
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
-		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
 	if t == "Navigation.NavMesh" or t == "Navigation.PathStatus" or t == "Navigation.Hit" or t == "Navigation.NearestPoint":
-		uses_navigation = true
 		return t
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return t
 	if t == "BehaviorTree.Status" or t == "BehaviorStatus":
-		uses_behaviortrees = true
 		return "BehaviorStatus"
 	if t == "PurrAnimatorStateInfo" or t == "PurrAnimatorTransitionInfo":
 		uses_animator = true
@@ -1181,8 +1119,8 @@ func _ctx_type(t: String, ctx_cls := "") -> String:
 		return "Entity:" + t
 	if t == "SimulatedVehicleBody3D":
 		return PurrLowerVehicle.CAR
-	if t in ["VehicleBody3D", "VehicleWheel3D"]:
-		return "Entity:" + t   # Whose members simulated code has with no class of the game's (PurrLowerVehicle)
+	if t in ["VehicleBody3D", "VehicleWheel3D"] or t in PurrLowerShape.TYPES:
+		return "Entity:" + t   # Whose members simulated code has with no class of the game's (PurrLowerVehicle, PurrLowerShape)
 	if t in NODE_TYPES:
 		return "Entity"
 	if t == ("KinematicCollision2D" if flat else "KinematicCollision3D"):
@@ -1194,7 +1132,7 @@ func _ctx_type(t: String, ctx_cls := "") -> String:
 	if g.size() == 3 and g[0] == "Dictionary":
 		var kt := _ctx_type(g[1], ctx_cls)
 		var vt := _ctx_type(g[2], ctx_cls)
-		if kt == "" or vt == "" or (not kt.begins_with("Enum:") and not purr_of_ctx(kt) in MAP_KEY_PURR):
+		if kt == "" or vt == "" or (not kt.begins_with("Enum:") and not purr_of_ctx(kt) in MAP_KEY_PURR and not is_enum_purr(kt)):
 			return ""
 		return "Dictionary[%s, %s]" % [kt, vt]
 	return ""
@@ -1205,29 +1143,24 @@ func purr_of_ctx(t: String) -> String:
 	if shared_types.has(t):
 		return t
 	if t == "Collision":
-		return "GodotCollision2D" if flat else "GodotCollision3D"
+		return "Godot.Collision2D" if flat else "Godot.Collision3D"
 	if TYPES.has(t):
 		return TYPES[t]
 	if t.begins_with("Enum:"):
 		var ek := t.substr(5)
 		return _enums[ek].purr if _enums.has(ek) else ""
 	if t == "Geometry.Mesh" or t == "Geometry.MeshData" or t == "Geometry.Bounds":
-		uses_geometry = true
 		return "Geometry.Mesh" if t == "Geometry.MeshData" else t
 	if t == "Navigation.NavMesh" or t == "Navigation.PathStatus":
-		uses_navigation = true
 		return t
 	if t == "Navigation.Hit":
-		uses_navigation = true
 		return "Godot.NavHit"
 	if t == "Navigation.NearestPoint":
-		uses_navigation = true
 		return "Godot.NavNearest"
 	if t == "Chunks.Chunk":
 		uses_chunks = true
 		return t
 	if t == "BehaviorStatus" or t == "BehaviorTree.Status":
-		uses_behaviortrees = true
 		return "BehaviorTrees.Status"
 	if t == "PurrAnimatorStateInfo":
 		uses_animator = true
@@ -1461,6 +1394,64 @@ func _mark_correction(info: Dictionary, b: Dictionary) -> void:
 	field.correction = b.kind.capitalize()
 
 
+# `Simulated.match_result(winner, scores)`: the static variables that say what a match came to, each a field of the
+# class's singleton with Purr's [MatchResult] (notes/godot/match-result.md)
+func _mark_result(info: Dictionary, b: Dictionary) -> void:
+	if b.args.is_empty() or not b.chain.is_empty() or b.args.any(func(a: Dictionary) -> bool: return a.k != "name"):
+		_error(b.line, b.col, "PGD0122", "Name the static variables that say what the match came to: `Simulated.match_result(winner, scores)`.")
+		return
+	if not _match_result.is_empty():
+		_error(b.line, b.col, "PGD0122", "A match has one result, and %s says it already (line %d). Keep the variables in one script and name them all in one call." % [_match_result.file.get_file(), _match_result.line])
+		return
+	_match_result = {"file": _file, "line": b.line, "names": []}
+	for a in b.args:
+		var id: String = a.id
+		if info.fields.has(id):
+			_error(a.line, a.col, "PGD0122", "Every %s has its own `%s`, and a match has one result. Make it static: `static var %s`." % [info.name, id, id])
+		elif info.local_statics.has(id):
+			_error(a.line, a.col, "PGD0122", "`%s` is this machine's own, and the result is the match's. Remove the underscore: `static var %s`." % [id, id.lstrip("_")])
+		elif not info.statics.has(id):
+			var owner := declaring(info.name, "statics", id)
+			_error(a.line, a.col, "PGD0122", "`%s` is no static variable of this script. %s" % [id,
+				"Call `Simulated.match_result` in %s's script, which declares it." % owner if owner != "" else "Declare it here: `static var %s := 0`." % id])
+		elif info.statics[id].has("result"):
+			_error(a.line, a.col, "PGD0122", "`%s` is named twice. Remove one." % id)
+		else:
+			var held := _not_in_result(_ctx_type(info.statics[id].type, info.name))
+			if held != "":
+				_error(a.line, a.col, "PGD0122", ("`%s` holds a node (%s), which is gone when the match is over. Keep its `owner_id`, a number or a name instead."
+					if held.begins_with("Entity") else "The match's result can't hold the %s in `%s`. Keep players, numbers, text, vectors, and arrays and dictionaries of them.")
+					% ([id, held.trim_prefix("Entity:")] if held.begins_with("Entity") else [held, id]))
+				continue
+			info.statics[id].result = true
+			_match_result.names.append([info.name, id, a.line, a.col])
+
+
+# What of a type a match's result can't hold, "" for one it can: a node, which is the match's own, a scene, a machine,
+# and a dictionary by a vector, which JSON has no key for
+func _not_in_result(t: String) -> String:
+	var g := parse_generic(t)
+	if g.size() == 2 and g[0] == "Array":
+		return _not_in_result(g[1])
+	if g.size() == 3 and g[0] == "Dictionary":
+		if g[1] in ["Vector2i", "Vector3i"]:
+			return "Dictionary by %s" % g[1]
+		var key := _not_in_result(g[1])
+		return key if key != "" else _not_in_result(g[2])
+	if t.begins_with("Entity") or t in ["PackedScene", "Audience", "VisibilityGroup", "PlayerCamera", "StateMachine"]:
+		return t
+	return ""
+
+
+# A result nothing sets would be the same in every match
+func _check_result_set() -> void:
+	for named in _match_result.get("names", []):
+		if not statics_set.has("%s.%s" % [named[0], named[1]]):
+			_file = _match_result.file
+			_error(named[2], named[3], "PGD0122", "No simulated code sets `%s`, so it would be the same in every match. Set it in a function bound with `Simulated.on(...)`, or take it out of `Simulated.match_result`." % named[1])
+	_file = ""
+
+
 func _validate_bindings(c: Dictionary) -> void:
 	if not _classes.has(c.name):
 		return
@@ -1477,6 +1468,9 @@ func _validate_bindings(c: Dictionary) -> void:
 		var bkind: String = b.kind
 		if bkind in ["position", "rotation"]:
 			_mark_correction(info, b)
+			continue
+		if bkind == "match_result":
+			_mark_result(info, b)
 			continue
 		if bkind in ["changed", "changed_local", "changed_verified"]:
 			_validate_changed_binding(info, c, b, attempted_bound)
@@ -1724,6 +1718,9 @@ func _validate_system_bindings(c: Dictionary) -> void:
 		if bkind in ["position", "rotation"]:
 			_error(b.line, b.col, "PGD0097", "Put `Simulated.%s(...)` in the node script that declares the match field." % bkind)
 			continue
+		if bkind == "match_result":
+			_error(b.line, b.col, "PGD0122", "Put `Simulated.match_result(...)` in the node script that declares the static variables it names.")
+			continue
 		if bkind not in ["on", "local", "verified", "changed", "changed_local", "changed_verified"]:
 			_error(b.line, b.col, "PGD0097", "Use `Simulated.on`, `local` or `verified` in a static system.")
 			continue
@@ -1772,6 +1769,8 @@ func _system_signal_params(f: Dictionary, info: Dictionary) -> bool:
 	match info.kind:
 		"global_event":
 			expected = ["int"]
+			if _player_event(f, info.purr_event).size() == 2:
+				expected.append("bool")
 		"signal", "world_signal":
 			# Handlers use the signal's GDScript annotation even when a sender promotes int to PlayerID.
 			for arg in _signals[info.sig_name].params:
@@ -2088,11 +2087,6 @@ func _inherit_bindings(ordered: Array) -> void:
 func _index_order_targets(ordered: Array, system_scripts: Array = []) -> void:
 	_tick_entries.clear()
 	_event_entries.clear()
-	_after_physics.clear()
-	_tick_anim.clear()
-	_order_pending.clear()
-	_late_left.clear()
-	_late_ready = false
 	var owners: Array = []
 	for c in ordered:
 		if _classes.has(c.name):
@@ -2108,25 +2102,14 @@ func _index_order_targets(ordered: Array, system_scripts: Array = []) -> void:
 			seen[base_name] = count + 1
 			b["sys_name"] = base_name if count == 0 else "%s_%d" % [base_name, count]
 			if b.kind == "tick":
-				var early := false
-				var late := false
-				for o in b.order:
-					if o.kind == "stage" and o.target == "TICK":
-						if o.dir == "before":
-							early = true
-						else:
-							late = true
-					elif o.kind == "stage" and o.target == "PHYSICS" and o.dir == "after":
-						_after_physics[b.sys_name] = true
-				_tick_entries.append({"cls": info.name, "fn": b.fn, "sys_name": b.sys_name, "early": early, "late": late, "order": b.order})
+				_tick_entries.append({"cls": info.name, "fn": b.fn, "sys_name": b.sys_name})
 			else:
 				var ev: String = b.purr_event
 				if not _event_entries.has(ev):
 					_event_entries[ev] = []
 				_event_entries[ev].append({"cls": info.name, "fn": b.fn, "sys_name": b.sys_name})
 
-	# A child can run a copied handler, an override or the nearest ancestor's system.
-	# Resolve once so physics propagation and emitted attributes use the same edge.
+	# A child can run a copied handler, an override or the nearest ancestor's system
 	for info in owners:
 		for b in info.bindings:
 			for o in b.order:
@@ -2145,185 +2128,6 @@ func _order_owner(info: Dictionary, target: String, entries: Array) -> String:
 	return info.name
 
 
-# Follow both A.before(B) and B.after(A) from the post-step roots, visiting each tick once.
-func _grow_after_physics(before_of: Dictionary) -> void:
-	var pending := _after_physics.keys()
-	while not pending.is_empty():
-		for later in before_of.get(pending.pop_back(), []):
-			if not _after_physics.has(later):
-				_after_physics[later] = true
-				pending.append(later)
-
-
-# The tick systems one `.after(...)`/`.before(...)` of a tick entry names, as _order_attrs writes them: a function of
-# its script, a class's ticks, or for `Stages.TICK` every other tick but those that say the same of themselves, and
-# for a late tick before a step those after it (_late_left), none until they are known
-func _tick_order_targets(te: Dictionary, o: Dictionary) -> Array:
-	var out := []
-	var left: Dictionary = {}
-	if o.kind == "stage" and o.target == "TICK" and o.dir == "after" and _late_left.has(te.sys_name):
-		if not _late_ready:
-			return out
-		left = _late_left[te.sys_name]
-	for other in _tick_entries:
-		if left.has(other.sys_name):
-			continue
-		if other.sys_name == te.sys_name:
-			continue
-		var hit := false
-		if o.kind == "func":
-			hit = other.cls == o.owner and other.fn == o.target
-		elif o.kind == "class":
-			hit = other.cls == o.target
-		elif o.kind == "stage" and o.target == "TICK":
-			hit = not other.early if o.dir == "before" else not other.late
-		if hit:
-			out.append(other.sys_name)
-	return out
-
-
-# First follow explicit orders in both directions, withholding only the broad After(TICK)
-# edges of potential pre-step ticks. Restore those edges except where they would cross
-# the step, then resolve each tick against the completed graph (notes/csharp/order.md).
-func _resolve_tick_order() -> void:
-	if _order_pending.is_empty():
-		return
-	var graph := _tick_graph()
-	_grow_after_physics(graph[1])
-	for p in _order_pending:
-		var late: String = p.sys_name
-		if not _late_left.has(late):
-			continue
-		var pre_physics: bool = p.body and not _after_physics.has(late)
-		var pre_animator: bool = p.access == 2 and not _after_animator(late, graph[0], graph[1], {})
-		for t in _tick_entries:
-			if t.late:
-				continue
-			if (pre_physics and _after_physics.has(t.sys_name)) or (pre_animator and _after_animator(t.sys_name, graph[0], graph[1], {})):
-				_late_left[late][t.sys_name] = true
-	_late_ready = true
-	if not _late_left.is_empty():
-		graph = _tick_graph()
-		_grow_after_physics(graph[1])
-	var after_of: Dictionary = graph[0]
-	var before_of: Dictionary = graph[1]
-	var out: PackedStringArray = []
-	var from: Array = []
-	for i in _out.size():
-		var line: String = _out[i]
-		if not line.begins_with(TICK_ORDER_MARK):
-			out.append(line)
-			from.append(_from[i])
-			continue
-		var p: Dictionary = _order_pending[int(line.substr(TICK_ORDER_MARK.length()))]
-		var befores: Array = p.befores.duplicate()
-		var afters: Array = p.afters.duplicate()
-		if p.body and not _after_physics.has(p.sys_name):
-			befores.append("%s.PhysicsStages.Step" % box())
-		if _late_left.has(p.sys_name):
-			afters = afters.filter(func(n): return not _late_left[p.sys_name].has(n))
-		var seen := {}
-		if p.access == 2:
-			if not _after_animator(p.sys_name, after_of, before_of, seen):
-				befores.append("Animator.AnimatorStages.Step")
-		elif p.access == 1 and not _before_animator(p.sys_name, after_of, before_of, seen):
-			afters.append("Animator.AnimatorStages.Step")
-		for attr in _order_lines(befores, afters):
-			out.append(attr)
-			from.append(_from[i])
-	_out = out
-	_from = from
-
-
-# Every order between the ticks, both ways: what each is after, and before.
-func _tick_graph() -> Array:
-	var after_of := {}
-	var before_of := {}
-	for te in _tick_entries:
-		for o in te.order:
-			for other_name in _tick_order_targets(te, o):
-				var mine: Dictionary = after_of if o.dir == "after" else before_of
-				var theirs: Dictionary = before_of if o.dir == "after" else after_of
-				if not mine.has(te.sys_name):
-					mine[te.sys_name] = []
-				mine[te.sys_name].append(other_name)
-				if not theirs.has(other_name):
-					theirs[other_name] = []
-				theirs[other_name].append(te.sys_name)
-	return [after_of, before_of]
-
-
-# Whether a tick runs after the animator's step: after the physics step (a tick that reads its animator is between
-# them), after a tick that is, or by itself, where it only reads its animator and nothing puts it before
-func _after_animator(s: String, after_of: Dictionary, before_of: Dictionary, seen: Dictionary) -> bool:
-	if seen.has(s + "/after"):
-		return false
-	seen[s + "/after"] = true
-	if _after_physics.has(s):
-		return true
-	for t in after_of.get(s, []):
-		if _after_animator(t, after_of, before_of, seen):
-			return true
-	return _tick_anim.get(s, 0) == 1 and not _before_animator(s, after_of, before_of, seen)
-
-
-# ...and before it: before a tick that is, or by itself, where it sets its animator and nothing puts it after
-func _before_animator(s: String, after_of: Dictionary, before_of: Dictionary, seen: Dictionary) -> bool:
-	if seen.has(s + "/before"):
-		return false
-	seen[s + "/before"] = true
-	for t in before_of.get(s, []):
-		if _before_animator(t, after_of, before_of, seen):
-			return true
-	return _tick_anim.get(s, 0) == 2 and not _after_animator(s, after_of, before_of, seen)
-
-
-# Detect whether any simulated function writes `Match.time_scale` so we only emit MatchTime when used
-func _detect_time_scale(ordered: Array, system_scripts: Array = []) -> void:
-	_time_scaled = false
-	for c in ordered:
-		if not _classes.has(c.name):
-			continue
-		var info: Dictionary = _classes[c.name]
-		for f in c.funcs:
-			if not f.read or info.bound_local.has(f.name) or (f.name.begins_with("_") and not info.bound_sim.has(f.name)):
-				continue
-			if _stmts_write_time_scale(f.body):
-				_time_scaled = true
-				return
-	for c in system_scripts:
-		if not _systems.has(c.name):
-			continue
-		var sys: Dictionary = _systems[c.name]
-		for f in c.funcs:
-			if f.read and sys.bound_sim.has(f.name) and _stmts_write_time_scale(f.body):
-				_time_scaled = true
-				return
-
-
-static func _stmts_write_time_scale(stmts: Array) -> bool:
-	for s in stmts:
-		match s.k:
-			"assign":
-				var t: Dictionary = s.target
-				if t.k == "attr" and t.name == "time_scale" and t.obj.k == "name" and t.obj.id == "Match":
-					return true
-			"if":
-				for br in s.branches:
-					if _stmts_write_time_scale(br[1]):
-						return true
-				if s.else_body != null and _stmts_write_time_scale(s.else_body):
-					return true
-			"while", "for":
-				if _stmts_write_time_scale(s.body):
-					return true
-			"match":
-				for br in s.branches:
-					if _stmts_write_time_scale(br.body):
-						return true
-	return false
-
-
 func _signal_events() -> void:
 	if _signals.is_empty():
 		return
@@ -2332,20 +2136,122 @@ func _signal_events() -> void:
 		var s: Dictionary = _signals[name]
 		var fields := PackedStringArray()
 		for p in s.params:
-			fields.append("%s %s;" % [p.purr, p.name])
-		_emit("    event %s { %s }" % [name, " ".join(fields)], s.file, s.line)
+			fields.append("%s %s;" % [p.purr, word(p.name)])
+		_emit("    event %s { %s }" % [word(name), " ".join(fields)], s.file, s.line)
 	_emit("}", "", 0)
 
 
 # These names cross the scene and event boundary unchanged. Diagnose them at the declaration.
-const RESERVED_WORDS := ["component", "singleton", "system", "mut", "var", "with", "without", "if", "else",
-	"return", "true", "false", "switch", "case", "default", "break", "while", "for", "foreach", "parallel",
-	"indexed", "continue", "this", "fail", "try", "await", "is", "null"]
-
-
 func check_name(at: Dictionary) -> void:
-	if at.name in RESERVED_WORDS or at.name.begins_with("purr_"):
+	if at.name.begins_with("purr_") or (at.name.begins_with(PurrGDParser.SHAPE_FIELD) and not at.has("shapes")):
 		_error(at.line, at.col, "PGD0102", "`%s` is reserved in simulated code. Rename it, for example to `my_%s`." % [at.name, at.name])
+
+
+# ---- Names that are Purr's words (notes/spec.md) ----
+# `system`, `parallel`, `fail`: such a name is `@system` where Purr declares it or has it alone, and as it is after a
+# `.`. A function's parameters and locals are renamed so in its tree, as it's parsed; the others where they're written.
+
+const PurrWords := preload("purr_words.gd")
+
+
+## `name` as Purr has it where it's declared, or alone
+static func word(name: String) -> String:
+	return "@" + name if PurrWords.WORDS.has(name) else name
+
+
+static var _words_named: RegEx   # Purr's words that a GDScript name can be
+static var _words_marked: RegEx
+
+
+static func _word_marks() -> RegEx:
+	if _words_marked == null:
+		var words := PackedStringArray(PurrWords.WORDS.keys().filter(func(w): return not w in PurrGDParser.KEYWORDS))
+		_words_named = RegEx.create_from_string("\\b(?:%s)\\b" % "|".join(words))
+		_words_marked = RegEx.create_from_string("@(?=(?:%s)\\b)" % "|".join(words))
+	return _words_marked
+
+
+static func _escape_locals(c: Dictionary, source: String) -> void:
+	_word_marks()
+	if _words_named.search(source) == null:
+		return
+	for f in c.funcs:
+		if not f.read:
+			continue
+		var held := {}
+		for p in f.params:
+			_escape_name(p, held)
+		_escape_suite(f.body, held)
+
+
+# A declaration's name, and that it's one from here on
+static func _escape_name(at: Dictionary, held: Dictionary) -> void:
+	held.erase(at.name)
+	if PurrWords.WORDS.has(at.name):
+		held[at.name] = true
+		at.name = "@" + at.name
+
+
+static func _escape_suite(body: Array, outer: Dictionary) -> void:
+	var held := outer.duplicate()
+	for s: Dictionary in body:
+		match s.k:
+			"var":
+				_escape_words(s.value, held)
+				_escape_name(s, held)
+			"for":
+				_escape_words(s.iter, held)
+				var inside := held.duplicate()
+				_escape_name(s, inside)
+				_escape_suite(s.body, inside)
+			"while":
+				_escape_words(s.cond, held)
+				_escape_suite(s.body, held)
+			"if":
+				for b in s.branches:
+					_escape_words(b[0], held)
+					_escape_suite(b[1], held)
+				if s.else_body != null:
+					_escape_suite(s.else_body, held)
+			"match":
+				_escape_words(s.subject, held)
+				for b in s.branches:
+					var inside := held.duplicate()
+					_escape_words(b.patterns, inside)
+					_escape_words(b.guard, inside)
+					_escape_suite(b.body, inside)
+			_:
+				_escape_words(s, held)
+
+
+# The names in an expression that are the function's own. What a lambda of a view holds is its text, which stays
+static func _escape_words(e: Variant, held: Dictionary) -> void:
+	if e is Array:
+		for part in e:
+			_escape_words(part, held)
+		return
+	if not e is Dictionary:
+		return
+	match e.get("k", ""):
+		"name":
+			if held.has(e.id):
+				e.id = "@" + e.id
+		"bind":
+			_escape_name(e, held)
+		"lambda":
+			if e.has("value"):
+				var inside := held.duplicate()
+				for p in e.params:
+					_escape_name(p, inside)
+				_escape_words(e.value, inside)
+		"call":
+			if e.callee.k != "name":   # a function's own name isn't a local's
+				_escape_words(e.callee, held)
+			_escape_words(e.args, held)
+		_:
+			for part in e.values():
+				if part is Dictionary or part is Array:
+					_escape_words(part, held)
 
 
 func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
@@ -2362,8 +2268,12 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 		else:
 			_type_error(f.line, f.col, "PGD0005", "`%s`" % f.name, f.type, "%svar %s: int = 0" % ["static " if is_static else "", f.name])
 		return ""
-	var mark := "[%s] " % f.correction if f.has("correction") else ""
-	var line := "    %s%s %s" % [mark, t, f.name]
+	var marks := PackedStringArray()
+	if f.has("correction"):
+		marks.append(f.correction)
+	if f.has("result"):
+		marks.append("MatchResult")
+	var line := "    %s%s %s" % ["[%s] " % ", ".join(marks) if not marks.is_empty() else "", t, word(f.name)]
 	if f.type == "PlayerID" and f.value != null and f.value.k == "unary" and f.value.op == "-":
 		return line + ";"   # an int field that holds a player, first none (`var seeker := -1`)
 	if f.type == "PlayerID" and f.value != null and f.value.k == "num" and not f.value.get("is_float", false):
@@ -2386,23 +2296,15 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 	return line + ";"
 
 
-# Component names are also the class names the runner binds to the scene.
-const RESERVED_TYPES := [
-	"bool", "byte", "char", "int", "long", "float", "double", "string",
-	"int2", "int3", "int4", "float2", "float3", "float4", "double2", "double3",
-	"double4", "double2x2", "double3x3", "double4x4", "quaternion", "float2x2", "float3x3", "float4x4",
-	"Entity", "LocalEntity", "PlayerID", "Color", "Rect", "Resident", "Task", "LocalTask",
-	"Math", "Devices", "Spawn", "Send", "Scene", "Frame", "File", "Directory",
-	"Path", "Application", "Storage", "Web", "Json", "Action", "Debug", "Transform",
-	"Visibility", "VisibilityGroup", "Audience", "Shards", "defined", "define", "World", "Time",
-	"ViewTime", "Random", "Owner", "Prediction", "IOError", "Vertex", "Vertex3", "WorkerPriority",
-	"SessionState", "DisconnectReason", "Session", "EarlySpawned", "Destroyed", "Shown", "Hidden", "PlayerJoined",
-	"PlayerLeft", "Connected", "Disconnected", "Forgotten", "Main", "GodotSource", "GodotScene",
-]
+# A class's name is its component's, its functions' prefix and what the runner binds to the scene, so one of the
+# language's own can't be: what it has built in, its words, and what every Godot game's match declares
+static func _reserved_class(name: String) -> bool:
+	return PurrWords.BUILTIN.has(name) or PurrWords.ENGINE.has(name) or PurrWords.WORDS.has(name) or PurrWords.LEADING.has(name) \
+		or name in ["Main", "GodotSource", "GodotScene"] or name.begins_with("purr_")
 
 
 func _class(c: Dictionary) -> void:
-	if c.name in RESERVED_TYPES or c.name in RESERVED_WORDS or c.name.begins_with("purr_"):
+	if _reserved_class(c.name):
 		_error(c.line, 1, "PGD0102", "`%s` is reserved for a simulation type. Rename the class, for example to `Game%s`." % [c.name, c.name])
 	var info: Dictionary = _classes[c.name]
 	var body := PackedStringArray()
@@ -2417,17 +2319,17 @@ func _class(c: Dictionary) -> void:
 	var static_body := PackedStringArray()
 	var static_from := []
 	for sf in c.get("statics", []):
-		if sf.name.begins_with("_") or _behavior_trees.has("%s.%s" % [c.name, sf.name]):
+		if sf.name.begins_with("_"):
 			continue
-		if _state_machines.has("%s.%s" % [c.name, sf.name]):
-			if _state_machines["%s.%s" % [c.name, sf.name]].bad:
-				continue
-			# The machine's own state goes in the class's component: which state it last entered, and since when
-			body.append("    StateMachines.Machine %s;" % _state_machines["%s.%s" % [c.name, sf.name]].machine)
+		# A tree's and a machine's own state go in the class's component: where the node is in that tree, and which state
+		# it last entered and since when
+		var form_key := "%s.%s" % [c.name, sf.name]
+		var form: Dictionary = _behavior_trees.get(form_key, _state_machines.get(form_key, {}))
+		if not form.is_empty() and not form.bad:
+			body.append("    %s %s;" % ["BehaviorTrees.Mind" if _behavior_trees.has(form_key) else "StateMachines.Machine", form.place])
 			from.append(sf.line)
-			continue
-		if sf.type == "StateMachine" or _is_sm_expr(sf.value):
-			continue   # refused as it was discovered, with what to write
+		if not form.is_empty() or sf.type in ["BehaviorTree", "StateMachine"] or _is_bt_expr(sf.value) or _is_sm_expr(sf.value):
+			continue   # one that's bad was refused as it was discovered, with what to write
 		var line := _field_decl_line(c, sf, true)
 		if line != "":
 			static_body.append(line)
@@ -2474,7 +2376,7 @@ func _class(c: Dictionary) -> void:
 			"changed":
 				_changed_handler(info, f, b)
 			"global_event":
-				_global(info, f, b.purr_event, [{"name": "player", "type": "PlayerID"}], b)
+				_global(info, f, b.purr_event, _player_event(f, b.purr_event), b)
 			"world_signal":
 				var params := []
 				for p in _signals[b.sig_name].params:
@@ -2587,21 +2489,21 @@ func _params(info: Dictionary, n: RefCounted, ctx_kind: String) -> Array:
 	for p in n.parents:
 		out.append("%s%s %s" % ["mut " if n.parents[p] == 2 else "", p, _comp_name(p)])
 	for st in n.statics:
-		out.append("%s%sStatics %sStatics" % ["mut " if n.statics[st] == 2 else "", st, _comp_name(st)])
+		out.append("%s%s %s" % ["mut " if n.statics[st] == 2 else "", _statics_type(st), _statics_name(st)])
 	if n.xf > 0:
 		var xf := "%s.Body body" % box() if BASES[info.base] != "" else "Transform transform"
 		out.append(("mut " if n.xf == 2 else "") + xf)
 		_place_asked[name] = true
 	if n.character > 0:
-		out.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
+		out.append(("mut " if n.character == 2 else "") + "Godot.Character2D character")
 	if n.character3d > 0:
-		out.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
+		out.append(("mut " if n.character3d == 2 else "") + "Godot.Character3D character")
 	if n.vehicle > 0:
 		out.append(("mut " if n.vehicle == 2 else "") + "Vehicles.Vehicle vehicle")
 	if n.time:
 		out.append("Time time")
-	if n.match_time > 0:
-		out.append("%sGodot.MatchTime matchTime" % ("mut " if n.match_time == 2 else ""))
+	if n.time_scale > 0:
+		out.append("%sTime.Scale timeScale" % ("mut " if n.time_scale == 2 else ""))
 	if n.devices:
 		out.append("Devices devices")
 	if n.screen or n.input:
@@ -2613,20 +2515,14 @@ func _params(info: Dictionary, n: RefCounted, ctx_kind: String) -> Array:
 	if n.view_time:
 		out.append("ViewTime viewTime")
 	if n.layers == 2:
-		out.append("mut GodotLayers layers")
+		out.append("mut Godot.Layers layers")
 		out.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
-		out.append("GodotLayers layers")
+		out.append("Godot.Layers layers")
 	if n.chunks_streaming > 0:
 		out.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
-	if n.behavior_agent > 0:
-		out.append("mut BehaviorTrees.Agent purrAgent")
 	if n.animator > 0:
 		out.append("%sAnimator.Animated anim" % ("mut " if n.animator == 2 else ""))
-	for bt_key in n.behavior_trees:
-		if _behavior_trees.has(bt_key):
-			var bti: Dictionary = _behavior_trees[bt_key]
-			out.append("%s %s" % [bti.holder, bti.param])
 	for q in n.queries:
 		out.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
 	if ctx_kind == "helper" and n.me:
@@ -2650,7 +2546,7 @@ func _args(info: Dictionary, n: RefCounted, me: String) -> Array:
 	for p in n.parents:
 		out.append(_comp_name(p))
 	for st in n.statics:
-		out.append(_comp_name(st) + "Statics")
+		out.append(_statics_name(st))
 	if n.xf > 0:
 		out.append("body" if BASES[info.base] != "" else "transform")
 	if n.character > 0 or n.character3d > 0:
@@ -2659,8 +2555,8 @@ func _args(info: Dictionary, n: RefCounted, me: String) -> Array:
 		out.append("vehicle")
 	if n.time:
 		out.append("time")
-	if n.match_time > 0:
-		out.append("matchTime")
+	if n.time_scale > 0:
+		out.append("timeScale")
 	if n.devices:
 		out.append("devices")
 	if n.screen or n.input:
@@ -2677,13 +2573,8 @@ func _args(info: Dictionary, n: RefCounted, me: String) -> Array:
 		out.append("filter")
 	if n.chunks_streaming > 0:
 		out.append("chunksStreaming")
-	if n.behavior_agent > 0:
-		out.append("purrAgent")
 	if n.animator > 0:
 		out.append("anim")
-	for bt_key in n.behavior_trees:
-		if _behavior_trees.has(bt_key):
-			out.append(_behavior_trees[bt_key].param)
 	for q in n.queries:
 		out.append("every" + q)
 	if n.me:
@@ -2703,7 +2594,19 @@ static func animator_hash(s: String) -> int:
 
 static func _comp_name(cls: String) -> String:
 	var name := cls.substr(0, 1).to_lower() + cls.substr(1)
-	return "sim_" + name if name in RESERVED_WORDS or name.begins_with("purr_") else name
+	return "sim_" + name if PurrWords.WORDS.has(name) or name.begins_with("purr_") else name
+
+
+# The singletons simulated code is handed: a class's `static var`s, and which scene the match has (SCENES, purrc's own)
+const SCENES := "SceneLoads.Scenes"
+
+
+static func _statics_type(of: String) -> String:
+	return of if of == SCENES else of + "Statics"
+
+
+static func _statics_name(of: String) -> String:
+	return "sceneLoads" if of == SCENES else _comp_name(of) + "Statics"
 
 
 # A PurrLowerCtx, and its Needs, made by the script loaded here: this class doesn't name PurrLowerCtx, which names it, as
@@ -2834,36 +2737,22 @@ func _emit_body(ctx: RefCounted, f: Dictionary, file: String, head: String, pre:
 	_emit("}", file, f.line)
 
 
-static func _needs_physics_step(ctx: RefCounted) -> bool:
-	var n: RefCounted = ctx.needs
-	return n.physics or n.body_write or n.layers == 2 or (ctx.body_class and n.xf == 2)
-
-
-func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool, animator_access := 0, body := false) -> String:
+# A tick is a `[Tick]`, which purrc puts on its side of the physics and the animators' steps by what it does, as for
+# every engine (notes/godot/gdscript.md); `Stages.TICK` makes it the first or the last of them. The rest is what the
+# script orders
+func _order_attrs(info: Dictionary, binding: Dictionary) -> String:
 	var befores := []
 	var afters := []
-	var has_after_physics := false
-	var has_before_physics := false
 	var is_tick: bool = binding.kind == "tick"
-	var self_sys: String = binding.sys_name
+	var place := ""
 	for o in binding.order:
 		var list := befores if o.dir == "before" else afters
 		if o.kind == "stage":
 			if o.target == "PHYSICS":
 				if physics:
 					list.append("%s.PhysicsStages.Step" % box())
-				if o.dir == "after":
-					has_after_physics = true
-				else:
-					has_before_physics = true
 			elif o.target == "TICK":
-				for te in _tick_entries:
-					if te.sys_name == self_sys:
-						continue
-					if o.dir == "before" and not te.early:
-						list.append(te.sys_name)
-					elif o.dir == "after" and not te.late:
-						list.append(te.sys_name)
+				place = "(First)" if o.dir == "before" else "(Last)"
 		elif o.kind == "func":
 			var matched := []
 			if is_tick:
@@ -2892,18 +2781,7 @@ func _order_attrs(info: Dictionary, binding: Dictionary, needs_match_time: bool,
 				_error(o.line, o.col, "PGD0098", "`.%s(%s)` has nothing to order: %s has no `%s` handler." % [o.dir, o.target, o.target, binding.sig_name])
 			else:
 				list.append_array(matched)
-	body = body and physics and not has_after_physics and not has_before_physics
-	if is_tick and (body or animator_access == 2) and binding.order.any(func(o): return o.kind == "stage" and o.target == "TICK" and o.dir == "after"):
-		_late_left[self_sys] = {}
-	if is_tick and _time_scaled and needs_match_time:
-		afters.append("Godot.MatchTimeTicks")
-	if is_tick:
-		_tick_anim[self_sys] = animator_access
-	if is_tick and (body or animator_access > 0):
-		# Both steps wait for the access facts of every tick: _resolve_tick_order
-		_order_pending.append({"sys_name": self_sys, "body": body, "access": animator_access, "befores": befores, "afters": afters})
-		return "%s%d\n" % [TICK_ORDER_MARK, _order_pending.size() - 1]
-	var attrs := ""
+	var attrs := "[Tick%s]\n" % place if is_tick else ""
 	for line in _order_lines(befores, afters):
 		attrs += line + "\n"
 	return attrs
@@ -2939,13 +2817,9 @@ func _tick(info: Dictionary, f: Dictionary, binding: Dictionary) -> void:
 	ctx.run(f.body)
 	var pre := []
 	if ctx.delta_used:
-		if _time_scaled:
-			ctx.needs.match_time = maxi(ctx.needs.match_time, 1)
-			pre.append("float %s = matchTime.deltaTime;" % f.params[0].name)
-		else:
-			ctx.needs.time = true
-			pre.append("float %s = time.dt;" % f.params[0].name)
-	var attrs := _order_attrs(info, binding, ctx.needs.match_time > 0, ctx.needs.animator, _needs_physics_step(ctx))
+		ctx.needs.time = true
+		pre.append("float %s = time.delta;" % f.params[0].name)
+	var attrs := _order_attrs(info, binding)
 	_emit_body(ctx, f, info.file, "\n%ssystem %s(%s)" % [attrs, binding.sys_name, ", ".join(_params(info, ctx.needs, "system") + _withouts(info, f.name))], pre)
 
 
@@ -2962,7 +2836,6 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 	var declared := {}
 	var ctx := _new_ctx(info, f, "event", declared)
 	var_name = _event_name(var_name, declared)
-	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 	if f.params.size() != fields.size():
 		_error(f.line, 1, "PGD0053", "`%s` must take %d parameter%s to match its signal: %s." % [f.name, fields.size(), "" if fields.size() == 1 else "s", ", ".join(fields) if not fields.is_empty() else "none"])
 		return
@@ -2985,8 +2858,11 @@ func _handler(info: Dictionary, f: Dictionary, event: String, var_name: String, 
 	if event == "EarlySpawned" and ctx.needs.wheels:
 		# The scene's links are filled after it (_links), so each would be null, and what it's told nothing's
 		var at: Dictionary = ctx.firsts.get("wheels", {"line": f.line, "col": 1})
-		_error(at.line, at.col, "PGD0118", "A car's wheels are made after `early_spawned`, so `%s` would have none of them. Bind it with `Simulated.on(spawned, %s)`, which runs once the whole car is there, before its first tick." % [f.name, f.name])
-	var attrs := _order_attrs(info, binding, false)
+		if at.get("shape", false):
+			_error(at.line, at.col, "PGD0121", "The collision shapes code reaches are made after `early_spawned`, so `%s` would have none of them. Bind it with `Simulated.on(spawned, %s)`, which runs before the first tick, or tick `Disabled` in the Inspector." % [f.name, f.name])
+		else:
+			_error(at.line, at.col, "PGD0118", "A car's wheels are made after `early_spawned`, so `%s` would have none of them. Bind it with `Simulated.on(spawned, %s)`, which runs once the whole car is there, before its first tick." % [f.name, f.name])
+	var attrs := _order_attrs(info, binding)
 	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", event, (" " + var_name) if var_name != "" else ""]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], [])
 
@@ -3010,65 +2886,6 @@ func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> v
 	var fowner: String = binding.get("field_owner", info.name)
 	var ctx_t := _ctx_type(binding.field_type, fowner)
 	var purr_t := _purr_type(binding.field_type, fowner)
-	if binding.get("is_static", false):
-		var ctx_s := _new_ctx(info, f, "helper")
-		var val_params := []
-		var val_args := []
-		if f.params.size() == 1:
-			ctx_s.locals[f.params[0].name] = ctx_t
-			val_params.append("%s %s" % [purr_t, f.params[0].name])
-			val_args.append("purrChange.value")
-		elif f.params.size() == 2:
-			ctx_s.locals[f.params[0].name] = ctx_t
-			ctx_s.locals[f.params[1].name] = ctx_t
-			val_params.append("%s %s" % [purr_t, f.params[0].name])
-			val_params.append("%s %s" % [purr_t, f.params[1].name])
-			val_args.append("purrChange.old")
-			val_args.append("purrChange.value")
-		ctx_s.run(f.body)
-		var n: RefCounted = ctx_s.needs
-		if _refuse_per_node(info, ctx_s, f, "a change of the static `%s`" % binding.get("sig_name", "field")):
-			return
-		var each := "%s_Each" % binding.sys_name
-		var params := []
-		params.append_array(val_params)
-		params.append_array(_params(info, n, "helper"))
-		_emit_body(ctx_s, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx_s.awaits else "", each, ", ".join(params)], [])
-		var attrs_s := _order_attrs(info, binding, false)
-		var ev_param := " purrChange" if f.params.size() > 0 else ""
-		if _through_world(n):
-			var p_w := ["query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-			p_w.append_array(_params(info, _outer_through_world(n), "helper"))
-			_emit("%sevent(%s%s) %s(%s)\n{\n%s\n}" % [attrs_s, binding.purr_event, ev_param, binding.sys_name, ", ".join(p_w),
-				_each_through_world(info, n, val_args, each)], info.file, f.line)
-			return
-		var outer := _needs_new()
-		outer.merge(n)
-		outer.comp = 0
-		outer.me = false
-		var args := []
-		args.append_array(val_args)
-		if n.comp == 2:
-			args.append(_comp_name(info.name))
-			args.append_array(_args(info, outer, ""))
-			if n.me:
-				args.append("each.entity")
-			outer.world = 2
-			var p := ["query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-			p.append_array(_params(info, outer, "helper"))
-			_emit("%sevent(%s%s) %s(%s)\n{\n    foreach (var each in every)\n        world.Edit<%s>(each.entity, %s) { %s(%s); }\n}" % [
-				attrs_s, binding.purr_event, ev_param, binding.sys_name, ", ".join(p), info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
-			return
-		if n.comp == 1:
-			args.append("each.%s" % _comp_name(info.name))
-		args.append_array(_args(info, outer, ""))
-		if n.me:
-			args.append("each.entity")
-		var p := ["query (%s) every" % ", ".join([("%s %s" % [info.name, _comp_name(info.name)]) if n.comp == 1 else "with " + info.name] + _withouts(info, f.name))]
-		p.append_array(_params(info, outer, "helper"))
-		_emit("%sevent(%s%s) %s(%s)\n{\n    foreach (var each in every) %s(%s);\n}" % [
-			attrs_s, binding.purr_event, ev_param, binding.sys_name, ", ".join(p), each, ", ".join(args)], info.file, f.line)
-		return
 	var ctx := _new_ctx(info, f, "event")
 	var pre := []
 	for i in f.params.size():
@@ -3079,20 +2896,12 @@ func _changed_handler(info: Dictionary, f: Dictionary, binding: Dictionary) -> v
 		var member := "old" if i == 0 and f.params.size() == 2 else "value"
 		pre.append("%s %s = purrChange.%s;" % [purr_t, id, member])
 	ctx.run(f.body)
-	var attrs := _order_attrs(info, binding, false)
+	var each: bool = binding.get("is_static", false)   # nobody's own: every node of the class hears it
+	if each and _refuse_per_node(ctx, f, "a change of the static `%s`" % binding.get("sig_name", "field")):
+		return
+	var attrs := _order_attrs(info, binding) + ("[Each]\n" if each else "")
 	var head := "%sevent(%s%s)" % ["async " if ctx.awaits else "", binding.purr_event, "" if pre.is_empty() else " purrChange"]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], pre)
-
-
-# A handler of an event the whole match hears runs once for each node of its class, from a query of them. What it needs
-# of the node that such a query can't hand it as it runs (its own fields written while it reads other nodes, its place,
-# its character, an ancestor's fields, its layers, animator and behavior tree) is taken out through the World, handed to
-# it and put back (_each_through_world).
-# Provisional (2026-12-18, from the blind trial: `player_left` that checks `owner_id` and sets a field was refused,
-# while the pages show such handlers as any other): node state is what a handler of the node has everywhere else.
-static func _through_world(n: RefCounted) -> bool:
-	return (n.comp == 2 and n.world > 0) or n.xf > 0 or n.character > 0 or n.character3d > 0 or n.vehicle > 0 or not n.parents.is_empty() \
-		or n.layers > 0 or n.animator > 0 or n.behavior_agent > 0
 
 
 # The handler's event, as the developer wrote it
@@ -3110,7 +2919,7 @@ func _heard_by(event: String) -> String:
 
 
 # What a handler of a match-wide event can't have of each node, said at the line that asks for it: true when it said so
-func _refuse_per_node(_info: Dictionary, ctx: RefCounted, f: Dictionary, heard: String) -> bool:
+func _refuse_per_node(ctx: RefCounted, f: Dictionary, heard: String) -> bool:
 	var n: RefCounted = ctx.needs
 	if n.input:
 		var at_i: Dictionary = ctx.firsts.get("input", {"line": f.line, "col": 1})
@@ -3120,147 +2929,41 @@ func _refuse_per_node(_info: Dictionary, ctx: RefCounted, f: Dictionary, heard: 
 		var at_s: Dictionary = ctx.firsts.get("screen", {"line": f.line, "col": 1})
 		_error(at_s.line, at_s.col, "PGD0111", "`%s` handles %s, which runs for every node at once, not for a player's node, so it can't ask the camera. Ask it in the node's tick and keep what you need in a field." % [f.name, heard])
 		return true
-	if ctx.awaits and _through_world(n):
-		var at2: Dictionary = {"line": f.line, "col": 1}
-		for key in ["write", "xf", "character", "parents", "layers", "animator", "agent"]:
-			if ctx.firsts.has(key):
-				at2 = ctx.firsts[key]
-				break
-		_error(at2.line, at2.col, "PGD0054", "`%s` handles %s and waits (`await`), so it can't change this node's own state here. Emit a signal to the node and do this in that signal's handler." % [f.name, heard])
-		return true
 	return false
 
 
-# The query's foreach for _through_world: each node's own components taken out, handed to `each_fn` after `lead`, and
-# the ones it writes put back
-func _each_through_world(info: Dictionary, n: RefCounted, lead: Array, each_fn: String, edit := false) -> String:
-	var held := []   # [type, name, written]
-	if n.comp > 0 and not edit:
-		held.append([info.name, _comp_name(info.name), n.comp == 2])
-	for p in n.parents:
-		held.append([p, _comp_name(p), n.parents[p] == 2])
-	if n.xf > 0:
-		held.append(["%s.Body" % box(), "body", n.xf == 2] if BASES[info.base] != "" else ["Transform", "transform", n.xf == 2])
-	if n.character > 0:
-		held.append(["GodotCharacter2D", "character", n.character == 2])
-	if n.character3d > 0:
-		held.append(["GodotCharacter3D", "character", n.character3d == 2])
-	if n.vehicle > 0:
-		held.append(["Vehicles.Vehicle", "vehicle", n.vehicle == 2])
-	if n.layers > 0:
-		held.append(["GodotLayers", "layers", n.layers == 2])
-	if n.layers == 2:
-		held.append(["%s.CollisionFilter" % box(), "filter", true])
-	if n.behavior_agent > 0:
-		held.append(["BehaviorTrees.Agent", "purrAgent", true])
-	if n.animator > 0:
-		held.append(["Animator.Animated", "anim", n.animator == 2])
-	var lines := []
-	for h in held:
-		lines.append("        %svar %s = world.Get<%s>(each.entity);" % ["mut " if h[2] else "", h[1], h[0]])
-	var args := lead.duplicate()
-	args.append_array(_args(info, n, "each.entity"))
-	lines.append("        %s(%s);" % [each_fn, ", ".join(args)])
-	for h in held:
-		if h[2]:
-			lines.append("        world.Set<%s>(each.entity, %s);" % [h[0], h[1]])
-	if edit:
-		# Its own component edited where the rest runs: what it spawns joins its scene
-		return "    foreach (var each in every)\n    {\n        world.Edit<%s>(each.entity, %s)\n        {\n%s\n        }\n    }" % [
-			info.name, _comp_name(info.name), "\n".join(lines.map(func(l: String) -> String: return "    " + l))]
-	return "    foreach (var each in every)\n    {\n%s\n    }" % "\n".join(lines)
+# What a handler of player_joined or player_left takes of its event: the player, and of a join, where it asks for it
+# (`func _joined(player: int, rejoined: bool)`), whether they were in the match before
+static func _player_event(f: Dictionary, event: String) -> Array:
+	var takes := [{"name": "player", "type": "PlayerID"}]
+	if event == "PlayerJoined" and f.params.size() > 1 and f.params[1].type in ["", "bool"]:
+		takes.append({"name": "rejoined", "type": "bool"})
+	return takes
 
 
-# What the event itself takes for _through_world: all but the node's own components, and the World, written
-func _outer_through_world(n: RefCounted) -> RefCounted:
-	var outer := _needs_new()
-	outer.merge(n)
-	outer.comp = 0
-	outer.parents = {}
-	outer.xf = 0
-	outer.character = 0
-	outer.character3d = 0
-	outer.vehicle = 0
-	outer.layers = 0
-	outer.behavior_agent = 0
-	outer.animator = 0
-	outer.me = false
-	outer.world = 2
-	return outer
-
-
-# A handler of an event the whole match hears (PlayerJoined, PlayerLeft, an events autoload's signal): once for each
-# entity of the class. `params_of`: the event's fields in order, [{name, type}], the handler's parameters standing for them
+# A handler of an event the whole match hears (PlayerJoined, PlayerLeft, an events autoload's signal): purrc runs it for
+# each entity of the class ([Each]). `params_of`: the event's fields in order, [{name, type}], the handler's parameters
+# standing for them
 func _global(info: Dictionary, f: Dictionary, event: String, params_of: Array, binding: Dictionary) -> void:
 	if f.params.size() != params_of.size():
 		if event.begins_with("Godot.Signals."):
 			var sig: String = event.substr(14)
 			_error(f.line, 1, "PGD0053", "`%s` must take %d parameter%s to match its signal: %s." % [f.name, params_of.size(), "" if params_of.size() == 1 else "s", _signature(_signals[sig].params)])
 		else:
-			_error(f.line, 1, "PGD0053", "`%s` must take the player: `func %s(player: int) -> void:`." % [f.name, f.name])
+			_error(f.line, 1, "PGD0053", ("`%s` must take the player: `func %s(player: int) -> void:`" +
+				(", or the player and whether they were in the match before: `func %s(player: int, rejoined: bool) -> void:`." % f.name if event == "PlayerJoined" else ".")) % [f.name, f.name])
 		return
 	var declared := {}
-	var ctx := _new_ctx(info, f, "helper", declared)
+	var ctx := _new_ctx(info, f, "event", declared)
 	var event_name := _event_name("e", declared)
 	for i in params_of.size():
 		ctx.locals[f.params[i].name] = params_of[i].type
 		ctx.renamed[f.params[i].name] = event_name + "." + params_of[i].name
 	ctx.run(f.body)
-	var n: RefCounted = ctx.needs
-	if _refuse_per_node(info, ctx, f, _heard_by(event)):
+	if _refuse_per_node(ctx, f, _heard_by(event)):
 		return
-	var each := "%s_Each" % binding.sys_name
-	# A player who joins a scene again (a scene change: Godot.Levels) is heard by that scene's nodes alone
-	var skip := "        if (e.scene != default && Scene.Of(each.entity) != e.scene) continue;\n" if levels_used and event == "PlayerJoined" else ""
-	# Scene filtering alone needs no Edit. Keep the node's binding for its writes, for spawns to join
-	# its scene, and for a waiting task to end with the node (notes/godot/scene-loads.md).
-	var owned: bool = ctx.awaits or (skip != "" and (n.comp == 2 or n.spawns))
-	if owned:
-		n.comp = maxi(n.comp, 1)
-	var params := [event + " " + event_name]
-	params.append_array(_params(info, n, "helper"))
-	_emit_body(ctx, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx.awaits else "", each, ", ".join(params)], [])
-	var attrs := _order_attrs(info, binding, false)
-	if _through_world(n):
-		var p_w := ["query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-		p_w.append_array(_params(info, _outer_through_world(n), "helper"))
-		_emit("%sevent(%s e) %s(%s)\n{\n%s\n}" % [attrs, event, binding.sys_name, ", ".join(p_w),
-			_each_through_world(info, n, ["e"], each, owned).replace("    foreach (var each in every)\n    {\n", "    foreach (var each in every)\n    {\n" + skip)], info.file, f.line)
-		return
-	var outer := _needs_new()
-	outer.merge(n)
-	outer.comp = 0
-	outer.me = false
-	var args := ["e"]
-	if n.comp == 2 or owned:
-		# Each entity's component through the World, edited where the Each runs
-		args.append(_comp_name(info.name))
-		args.append_array(_args(info, outer, ""))
-		if n.me:
-			args.append("each.entity")
-		outer.world = 2
-		var p := ["query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-		p.append_array(_params(info, outer, "helper"))
-		if owned:
-			_emit("%sevent(%s e) %s(%s)\n{\n    foreach (var each in every)\n    {\n%s        world.Edit<%s>(each.entity, %s) { %s(%s); }\n    }\n}" % [
-				attrs, event, binding.sys_name, ", ".join(p), skip, info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
-			return
-		_emit("%sevent(%s e) %s(%s)\n{\n    foreach (var each in every)\n        world.Edit<%s>(each.entity, %s) { %s(%s); }\n}" % [
-			attrs, event, binding.sys_name, ", ".join(p), info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
-		return
-	if n.comp == 1:
-		args.append("each.%s" % _comp_name(info.name))
-	args.append_array(_args(info, outer, ""))
-	if n.me:
-		args.append("each.entity")
-	var p := ["query (%s) every" % ", ".join([("%s %s" % [info.name, _comp_name(info.name)]) if n.comp == 1 else "with " + info.name] + _withouts(info, f.name))]
-	p.append_array(_params(info, outer, "helper"))
-	if skip != "":
-		_emit("%sevent(%s e) %s(%s)\n{\n    foreach (var each in every)\n    {\n%s        %s(%s);\n    }\n}" % [
-			attrs, event, binding.sys_name, ", ".join(p), skip, each, ", ".join(args)], info.file, f.line)
-		return
-	_emit("%sevent(%s e) %s(%s)\n{\n    foreach (var each in every) %s(%s);\n}" % [
-		attrs, event, binding.sys_name, ", ".join(p), each, ", ".join(args)], info.file, f.line)
+	_emit_body(ctx, f, info.file, "\n%s[Each]\n%sevent(%s %s) %s(%s)" % [_order_attrs(info, binding), "async " if ctx.awaits else "", event, event_name,
+		binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], [])
 
 
 # `Simulated.command(fn).with_sender()` / `.with_ownership()`: a command sent by a machine to the entity
@@ -3299,10 +3002,8 @@ func _command(info: Dictionary, f: Dictionary, cmd: Dictionary) -> void:
 
 
 # A helper (a function whose name doesn't start with `_` and isn't bound as a tick/handler/command/local).
-# Keep propagating scene ownership as long as another helper was found to spawn.
-func _analyse_helpers(c: Dictionary) -> bool:
+func _analyse_helpers(c: Dictionary) -> void:
 	var info: Dictionary = _classes[c.name]
-	var more_spawns := false
 	for f in c.funcs + info.copies.values():
 		if not f.read or f.name.begins_with("_") or f.get("rpc", false):
 			continue
@@ -3316,10 +3017,7 @@ func _analyse_helpers(c: Dictionary) -> bool:
 		var key: String = "%s.%s" % [c.name, f.name]
 		if not _needs.has(key):
 			_needs[key] = _needs_new()
-		if ctx.needs.spawns and not _needs[key].spawns:
-			more_spawns = true
 		_needs[key].merge(ctx.needs)
-	return more_spawns
 
 
 static func _is_plain_helper(info: Dictionary, f: Dictionary) -> bool:
@@ -3384,13 +3082,12 @@ func _scene_changes_in(node, out: Array) -> void:
 	elif node is Dictionary:
 		if node.get("k", "") == "call" and _ctx_script.scene_change_of(node) != "":
 			out.append(node)
-		# `get_tree().current_scene`, read: the match's scene, which Godot.Levels keeps (PurrLowerCtx._scene_read)
+		# `get_tree().current_scene`, read: the match's scene, which SceneLoads keeps (PurrLowerCtx._scene_read)
 		elif node.get("k", "") == "attr" and node.name == "current_scene" and _ctx_script.is_get_tree(node.obj):
 			levels_used = true
-		# `Match.time_since_level_load`: the match's time since it last changed scene, which Godot.Levels keeps
+		# `Match.time_since_level_load`: the match's time since it last changed scene, which SceneLoads keeps
 		elif node.get("k", "") == "attr" and node.name == "time_since_level_load" and node.obj.get("k", "") == "name" and node.obj.id == "Match":
 			levels_used = true
-			level_time_used = true
 		for key in node:
 			if key != "toks":
 				_scene_changes_in(node[key], out)
@@ -3400,7 +3097,6 @@ func _scene_changes_in(node, out: Array) -> void:
 			for i in range(toks.size() - 2):
 				if toks[i].get("text", "") == "Match" and toks[i + 1].get("text", "") == "." and toks[i + 2].get("text", "") == "time_since_level_load":
 					levels_used = true
-					level_time_used = true
 
 
 # The scenes simulated code names by a constant, read before the game is lowered: their bodies decide the physics and
@@ -3598,11 +3294,15 @@ func _check_view_access(cls: String, tokens: Array, called_local := false) -> vo
 			_check_physics_read(cls, tokens, i - 1, names, inner)
 		elif not called_local and cls != "" and t.k == "op" and (t.text in _ctx_script._VIEW_ASSIGN_OPS or t.text == "**="):
 			_check_view_target(cls, tokens, i - 2, names, inner)
+		elif not called_local and cls != "" and t.k == "ident" and t.text in MUTATING_METHODS and i > 2 and tokens[i - 2].text == "." \
+				and i < tokens.size() and tokens[i].text == "(":
+			_check_view_target(cls, tokens, i - 3, names, inner, true)
 
 
 # Walk back from an assignment, skipping subscripts. Require a statement boundary so a declaration, a parameter
-# default or a dictionary literal such as {hp = 5} cannot be mistaken for an assignment to the node.
-func _check_view_target(cls: String, tokens: Array, end: int, names: Dictionary, inner: Dictionary) -> void:
+# default or a dictionary literal such as {hp = 5} cannot be mistaken for an assignment to the node. `called`: a call
+# that changes a list where it is, `items.append(x)`, which may be anywhere in a line.
+func _check_view_target(cls: String, tokens: Array, end: int, names: Dictionary, inner: Dictionary, called := false) -> void:
 	var path := PackedStringArray()
 	var i := end
 	while i >= 0:
@@ -3624,26 +3324,32 @@ func _check_view_target(cls: String, tokens: Array, end: int, names: Dictionary,
 		if i < 0 or tokens[i].text != ".":
 			break
 		i -= 1
-	if path.is_empty() or i < 0 or not tokens[i].k in ["newline", "indent", "dedent"] and tokens[i].text != ":":
+	if path.is_empty() or i < 0 or not called and not tokens[i].k in ["newline", "indent", "dedent"] and tokens[i].text != ":":
 		return
 	path.reverse()
-	if _view_state(cls, path, names, inner):
+	if _view_state(cls, path, names, inner, called):
 		var at: Dictionary = tokens[i + 1]
 		_error(at.line, at.col, "PGD0099", "Change `%s` in a simulated handler or send a command. Views can only read match state." % ".".join(path))
 
 
-func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner: Dictionary) -> bool:
+# `called`: whether it's a list, a dictionary or another value of the match's that a call changes, and not a node, whose
+# method of that name is its own
+func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner: Dictionary, called := false) -> bool:
 	var first := path[0]
 	var start := 0
+	var value := func(of: String, table: String, field: String) -> bool:
+		var type: String = _classes[of][table][field].type
+		return not called or type != "" and not (_classes.has(type) or BASES.has(type) or type in NODE_TYPES)
 	if first == "self":
 		start = 1
 	elif inner.has(first) or names.has(first):
 		cls = inner.get(first, names.get(first, ""))
 		start = 1
 	elif first == "Match":
-		return path.size() > 1
+		return path.size() > 1 and not called
 	elif _classes.has(first):
-		return path.size() > 1 and declaring(first, "statics", path[1]) != ""
+		var of := declaring(first, "statics", path[1]) if path.size() > 1 else ""
+		return of != "" and value.call(of, "statics", path[1])
 	for j in range(start, path.size()):
 		var field := path[j]
 		var base: String = _classes[cls].base if _classes.has(cls) else cls
@@ -3652,7 +3358,7 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 		if not BASES.has(base):
 			# A node of Godot's own that a simulated field holds: its place is the match's, and a wheel's settings, but not
 			# how it looks
-			return base in NODE_TYPES and j > start and (placed or (base == "VehicleWheel3D" and \
+			return base in NODE_TYPES and j > start and (placed or (base in PurrLowerShape.TYPES and field == "disabled") or (base == "VehicleWheel3D" and \
 				[PurrLowerVehicle.SAID, PurrLowerVehicle.TAKES, PurrLowerVehicle.SETTINGS].any(func(names: Dictionary) -> bool: return names.has(field))))
 		if field == "owner_id" or (base != "SimulatedComponent" and placed):
 			return true
@@ -3663,11 +3369,12 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 		var kind := "local_fields" if field.begins_with("_") else "fields"
 		var owner := declaring(cls, kind, field)
 		if owner == "":
-			return declaring(cls, "statics", field) != ""
+			owner = declaring(cls, "statics", field)
+			return owner != "" and value.call(owner, "statics", field)
 		var type: String = _classes[owner][kind][field].type
 		# A `_` field's node of Godot's own is this machine's, not the match's
 		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type) or (kind == "fields" and type in NODE_TYPES)):
-			return kind == "fields"
+			return kind == "fields" and value.call(owner, kind, field)
 		cls = type
 	return false
 
@@ -3694,51 +3401,34 @@ func _levels() -> void:
 		for i in scenes.size():
 			if _level_index.has(scenes[i].path):
 				packed.append("        if (scene == %d) return %d;\n" % [i, _level_index[scenes[i].path]])
-	var clock := PackedStringArray()
-	if level_time_used:
-		clock = PackedStringArray(["Godot.MatchTime matchTime", "matchTime.time"] if _time_scaled else ["Time time", "time.t"])
-	_emit(levels_code(levels.map(func(l: Dictionary) -> String: return l.path), levels_named, levels_packed, packed, _has_built, clock), "", 0)
+	_emit(levels_code(levels.map(func(l: Dictionary) -> String: return l.path), levels_named, levels_packed, packed, _has_built), "", 0)
 
 
-## The change itself, shared by both languages' builds (a C# game's too: PurrBuildCSharp): GodotLevels, which scene the
-## match has, and Godot.Levels, which the lowered code calls. `paths`: the levels by number, the main scene first;
-## `named` and `packed` whether code changes to a path or a PackedScene worked out as the game runs, `packed_cases` the
-## lines of OfScene (`if (scene == <PackedScene's number>) return <level>;`); `built` whether the main scene's fill
-## keeps GodotBuilt; `clock`, where code reads Match.time_since_level_load, the change's clock and its time now
-## (["Time time", "time.t"], or the match's scaled clock), [] where none does
-static func levels_code(paths: Array, named: bool, packed: bool, packed_cases: PackedStringArray, built: bool, clock := PackedStringArray()) -> String:
-	var out := PackedStringArray()
-	# Named as a class's statics are, so code that reads which scene the match has is handed it as they are
-	if clock.is_empty():
-		out.append("\n// The scene simulated code last changed to, by its number in Godot.Levels (0: the main scene)\nsingleton GodotLevelsStatics { int current; }")
-	else:
-		out.append("\n// The scene simulated code last changed to, by its number in Godot.Levels (0: the main scene), and the match's time\n// then (Match.time_since_level_load; 0, the match's start, before the first change)\nsingleton GodotLevelsStatics\n{\n    int current;\n    float loadedAt;\n}")
-	out.append("\n// get_tree().change_scene_to_file, change_scene_to_packed and reload_current_scene of simulated code: the match's, at\n// the end of the tick, on every machine\nnamespace Godot.Levels\n{\n    event Change { int level; } // -1: the current one again")
-	out.append("\n    void To(int level)\n    {\n        Send(Change { level = level });\n    }\n\n    void Again()\n    {\n        Send(Change { level = -1 });\n    }")
+## What the engine's names of its scenes are to the match, shared by both languages' builds (a C# game's too:
+## PurrBuildCSharp): Godot.Levels, which gives SceneLoads (purrc's own, notes/language/scene-loads.md: it opens the
+## scene, keeps which the match has and has each player join it again) the number of the scene code names. `paths`: the
+## levels by number, the main scene first; `named` and `packed` whether code changes to a path or a PackedScene worked out
+## as the game runs, `packed_cases` the lines of OfScene (`if (scene == <PackedScene's number>) return <level>;`); `built`
+## whether the main scene's fill keeps GodotBuilt
+static func levels_code(paths: Array, named: bool, packed: bool, packed_cases: PackedStringArray, built: bool) -> String:
+	var parts := PackedStringArray()
 	if named:
 		var lines := PackedStringArray()
 		for k in paths.size():
 			lines.append("        if (path == \"%s\") return %d;" % [_escape_str(paths[k]), k])
-		out.append("\n    int Numbered(string path)\n    {\n%s\n        return -1;\n    }\n\n    void Named(string path)\n    {\n        var level = Numbered(path);\n        if (level < 0)\n        {\n            Debug.Log(\"Purr: can't change to \" + path + \": the build has no scene of the match there. Save the scene with a simulated node in it, or name the scene in a change_scene_to_file of simulated code, and build again\");\n            return;\n        }\n        To(level);\n    }" % "\n".join(lines))
+		parts.append("    int Numbered(string path)\n    {\n%s\n        return -1;\n    }\n\n    void Named(string path)\n    {\n        var level = Numbered(path);\n        if (level < 0)\n        {\n            Debug.Log(\"Purr: can't change to \" + path + \": the build has no scene of the match there. Save the scene with a simulated node in it, or name the scene in a change_scene_to_file of simulated code, and build again\");\n            return;\n        }\n        SceneLoads.To(level);\n    }" % "\n".join(lines))
 	if packed:
-		out.append("\n    int OfScene(int scene)\n    {\n%s        return -1;\n    }\n\n    void Packed(int scene)\n    {\n        var level = OfScene(scene);\n        if (level < 0)\n        {\n            Debug.Log(\"Purr: change_scene_to_packed was given no scene: set the PackedScene in the Inspector\");\n            return;\n        }\n        To(level);\n    }" % "".join(packed_cases))
+		parts.append("    int OfScene(int scene)\n    {\n%s        return -1;\n    }\n\n    void Packed(int scene)\n    {\n        var level = OfScene(scene);\n        if (level < 0)\n        {\n            Debug.Log(\"Purr: change_scene_to_packed was given no scene: set the PackedScene in the Inspector\");\n            return;\n        }\n        SceneLoads.To(level);\n    }" % "".join(packed_cases))
 	# What simulated code reads of the scene the match has: get_tree().current_scene's scene_file_path and name
 	var path_lines := PackedStringArray()
 	var name_lines := PackedStringArray()
 	for k in paths.size():
-		path_lines.append("        if (levels.current == %d) return \"%s\";" % [k, _escape_str(paths[k])])
-		name_lines.append("        if (levels.current == %d) return \"%s\";" % [k, _escape_str(scene_root_name(paths[k]))])
-	out.append("\n    // get_tree().current_scene.scene_file_path and .name of simulated code: the scene the match has\n    string ScenePath(GodotLevelsStatics levels)\n    {\n%s\n        return \"\";\n    }\n\n    string SceneName(GodotLevelsStatics levels)\n    {\n%s\n        return \"\";\n    }" % ["\n".join(path_lines), "\n".join(name_lines)])
-	if not clock.is_empty():
-		out.append("\n    // Match.time_since_level_load of simulated code: the match's time `now` less its time at the last change\n    float SinceLoaded(GodotLevelsStatics levels, float now)\n    {\n        return now - levels.loadedAt;\n    }")
-	var cases := PackedStringArray()
-	for k in paths.size():
-		cases.append("        %sif (level == %d) scene = Scene.Switch(%s);" % ["" if k == 0 else "else ", k, "Main" if k == 0 else "GodotLevel%d" % k])
-	out.append("\n    event(Change change) Changed(mut GodotLevelsStatics levels%s%s)\n    {\n        var level = change.level < 0 ? levels.current : change.level;\n        mut Entity scene = default;\n%s\n        levels.current = level;%s%s\n        Scene.JoinAgain(scene); // each player joins it, as after the main scene's first load\n    }\n}" % [
-		", mut GodotBuilt built" if built else "", "" if clock.is_empty() else ", " + clock[0], "\n".join(cases),
-		"" if clock.is_empty() else "\n        levels.loadedAt = %s;" % clock[1],
-		"\n        if (level != 0) built.nodes = 0; // the main scene's nodes aren't there for a build while the game plays to fix" if built else ""])
-	return "\n".join(out)
+		path_lines.append("        if (scenes.current == %d) return \"%s\";" % [k, _escape_str(paths[k])])
+		name_lines.append("        if (scenes.current == %d) return \"%s\";" % [k, _escape_str(scene_root_name(paths[k]))])
+	parts.append("    // get_tree().current_scene.scene_file_path and .name of simulated code: the scene the match has\n    string ScenePath(SceneLoads.Scenes scenes)\n    {\n%s\n        return \"\";\n    }\n\n    string SceneName(SceneLoads.Scenes scenes)\n    {\n%s\n        return \"\";\n    }" % ["\n".join(path_lines), "\n".join(name_lines)])
+	if built:
+		parts.append("    [After(SceneLoads.Opens)] event(SceneLoads.Open) Opened(SceneLoads.Scenes scenes, mut GodotBuilt built)\n    {\n        if (scenes.current != 0) built.nodes = 0; // the main scene's nodes aren't there for a build while the game plays to fix\n    }")
+	return "\n// The scenes simulated code changes to, as Godot names them, by their numbers in SceneLoads (0: the main scene)\nnamespace Godot.Levels\n{\n%s\n}" % "\n\n".join(parts)
 
 
 ## The name of a scene's root node, which Godot's `current_scene.name` is: as the scene file has it, or the file's name
@@ -3858,6 +3548,7 @@ func _keeps_nested(n: Dictionary, scene_file: String, instanced := false) -> voi
 func _scene(scene: Array, level := 0) -> void:
 	var scene_file: String = levels[level].path if level > 0 else _scene_file()
 	PurrLowerVehicle.link(self, scene, scene_file)
+	PurrLowerShape.link(self, scene, scene_file)
 	for n in scene:
 		_keeps_nested(n, scene_file)
 		_on_a_body(n, scene_file)
@@ -3870,7 +3561,7 @@ func _scene(scene: Array, level := 0) -> void:
 		params += ", mut GodotBuilt built"
 		_has_built = true
 	if not main:
-		_emit("\nscene GodotLevel%d { } // %s, which simulated code changes to" % [level, levels[level].path], "", 0)
+		_emit("\n[SceneNumber(%d)] scene GodotLevel%d { } // %s, which simulated code changes to" % [level, level, levels[level].path], "", 0)
 	if physics and flat and main:
 		# Box2D in Godot's units: a meter is PIXELS_PER_METER of them, told before every step (not in FillMain: a start
 		# that calls C is refused a Consensus room), and the world's speeds Box2D's own a meter (Godot's gravity is
@@ -3903,6 +3594,8 @@ func _scene(scene: Array, level := 0) -> void:
 		for l in _linked(n):
 			linked[n.path] = true
 			linked[l] = true
+		if n.has("bone"):
+			linked[n.bone.animator] = true
 	var names := {}    # path: its entity's variable, of those
 	var bodies := {}   # path: {name (its entity's variable), node}
 	var spawned := {}  # path: {name, node (its index in nodes)} of a node another is nested under
@@ -3942,6 +3635,9 @@ func _scene(scene: Array, level := 0) -> void:
 			if not _classes.has(cls):
 				continue
 			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
+		var on_bone: bool = n.has("bone") and names.has(n.bone.animator)   # (above it in the scene, so spawned before)
+		if on_bone:
+			parts.append("Animator.OnBone { animated = %s, %s }" % [names[n.bone.animator], n.bone.on])
 		var up: Dictionary = spawned.get(n.get("parent", ""), {})
 		var node_comps: Array = n.get("components", [])
 		parts.append_array(_component_values(n, comps_shown, {"owner_id": id}))
@@ -3953,7 +3649,7 @@ func _scene(scene: Array, level := 0) -> void:
 			parts.append("GodotFixed { node = %d }" % id)   # not shown: there for Godot_Refill to find
 		var extra := _parts(n)
 		var name := ""
-		if not n.get("body", {}).is_empty() and (not extra.is_empty() or joined.has(n.path)):
+		if not n.get("body", {}).is_empty() and (not extra.is_empty() or PurrLowerShape.any(n) or joined.has(n.path)):
 			name = "body_%d" % i
 			bodies[n.path] = {"name": name, "node": n}
 		elif above.has(n.path) or not up.is_empty() or linked.has(n.path):
@@ -3965,13 +3661,19 @@ func _scene(scene: Array, level := 0) -> void:
 		var lines := ["%sSpawn(%s); // %s" % ["var %s = " % name if name != "" else "", ", ".join(parts), n.path]]
 		for p in extra:
 			lines.append("Spawn(%s.Part { of = %s }, %s);" % [box(), name, ", ".join(p)])
+		lines.append_array(PurrLowerShape.spawns(self, n, name, names, func(path: String) -> String:
+			var its := _node_id(path if main else "%s::%s" % [levels[level].path, path])
+			shown.append({"path": path, "class": "Godot.CollisionShape", "parent": -1, "id": its})
+			if main:
+				_listed.append({"id": its, "lines": []})
+			return "GodotSource { node = %d }" % its))
 		for l in lines:
 			_emit("    " + l, "", 0)
 		if not up.is_empty():
 			_emit("    %s.SetParent(%s); // where it is, under %s" % [name, up.name, n.parent], "", 0)
 		# One a build while the game plays adds is spawned then, where it's alone: no parent, nothing under it, no joint
-		var alone: bool = up.is_empty() and not above.has(n.path) and not joined.has(n.path) and not linked.has(n.path) and \
-			not n.get("body", {}).get("shapes", []).any(func(s): return s.kind == "HeightField")
+		var alone: bool = up.is_empty() and not on_bone and not above.has(n.path) and not joined.has(n.path) and not linked.has(n.path) and \
+			not PurrLowerShape.any(n) and not n.get("body", {}).get("shapes", []).any(func(s): return s.kind == "HeightField")
 		if main:
 			_listed.append({"id": id, "lines": lines if alone else []})
 	for n in scene:
@@ -4050,15 +3752,24 @@ func _links(n: Dictionary, names: Dictionary, scene := "") -> Array:
 					continue
 				var held := paths.map(func(p): return names[p] if p != "" else "default")
 				given.append([name, "[%s]" % ", ".join(held) if links[name] is Array else held[0]])
-			if given.is_empty():
-				continue
-			var event_name := _link_event(c, given)
-			var fields := given.map(func(g): return "%s = %s" % g)
-			out.append("%s.Send(%s { %s });" % [names[n.path], event_name, ", ".join(fields)])
+			if not given.is_empty():
+				out.append(link_line(names[n.path], c, given))
 	return out
 
 
-# Share the handler across all instances with the same slots. Leave a slot alone when code already filled it.
+## The line that gives the entity in the variable `on` the nodes in the fields of its component `cls`, `given` as
+## [field, its value] each, a list's in brackets, and the field's type where it says a class (C#'s
+## `Entity<LinkedGun>`), which the event's field has too. One event and handler for every component with the same slots
+## (link_handlers): it leaves a slot alone that code already filled.
+func link_line(on: String, cls: String, given: Array) -> String:
+	return "%s.Send(%s { %s });" % [on, _link_event(cls, given), ", ".join(given.map(func(g): return "%s = %s" % [word(g[0]), g[1]]))]
+
+
+## The events and handlers link_line's lines need, as Purr
+func link_handlers() -> Array:
+	return _link_handlers.values().map(func(handler: Dictionary) -> String: return handler.code)
+
+
 func _link_event(cls: String, given: Array) -> String:
 	var key := cls + ":" + ",".join(given.map(func(g): return g[0]))
 	if _link_handlers.has(key):
@@ -4069,9 +3780,9 @@ func _link_event(cls: String, given: Array) -> String:
 	var body := PackedStringArray()
 	for g in given:
 		var field: String = g[0]
-		var type := _purr_type(_classes[cls].fields[field].type, cls)
-		fields.append("%s %s;" % [type, field])
-		var unset := "linked.%s.count == 0" % field if type == "List<Entity>" else "linked.%s == default" % field
+		var many: bool = g[1].begins_with("[")
+		fields.append("%s %s;" % [g[2] if g.size() > 2 else "List<Entity>" if many else "Entity", word(field)])
+		var unset := "linked.%s.count == 0" % field if many else "linked.%s == default" % field
 		body.append("    if (%s) linked.%s = e.%s;" % [unset, field, field])
 	var code := "\nnamespace Godot.Links { event Set%d { %s } }\nevent(%s e) Godot_Link%d(mut %s linked)\n{\n%s\n}" % [
 		id, " ".join(fields), event_name, id, cls, "\n".join(body)]
@@ -4126,189 +3837,19 @@ func _refill() -> void:
 	_emit("}", "", 0)
 
 
-# A Joint3D of the main scene: an entity with Box3D.Joint and the joint of its kind, its frame in each body's (Godot's
-# hinge turns about its z and its slider moves along its x, as Box3D's revolute and prismatic joints do); a joint to
-# the world (a node left empty) is to a static body of its own where the joint is
-#
-# In a scene code instantiates (`scene` its path), `bodies` and the joint are placed in its root's frame, and what is
-# spawned is under `root`, for it to go when the root does; `out` takes the lines, with `pad` before each
+# A joint of the main scene, or of a scene code instantiates (`scene` its path), whose lines `out` takes with `pad` before
+# each: `bodies` and the joint are placed in its root's frame there, and what is spawned is under `root`, for it to go
+# when the root does (PurrLowerJoints)
 func _joint(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad := "    ") -> void:
-	var d: Dictionary = j.joint
-	if d.get("flat", false):
-		_joint_2d(j, bodies, scene, out, pad)
-		return
-	var kinds := {"Pin": "SphericalJoint", "Hinge": "RevoluteJoint", "Slider": "PrismaticJoint", "ConeTwist": "SphericalJoint",
-		"Generic6DOF": "", "Weld": "WeldJoint"}
 	_file = scene if scene != "" else _scene_file()
-	if not kinds.has(d.kind):
-		_error(0, 0, "PGD0075", "%s is a %s, which isn't supported. Use a PinJoint3D, HingeJoint3D, SliderJoint3D, ConeTwistJoint3D or Generic6DOFJoint3D." % [j.path, d.kind])
-		_file = ""
-		return
-	if d.kind == "Slider" and d.turn_lower < d.turn_upper:
-		_error(0, 0, "PGD0075", "Set both angular limits on slider %s to 0. Found lower %s and upper %s." % [j.path, rad_to_deg(d.turn_lower), rad_to_deg(d.turn_upper)])
-		_file = ""
-		return
-	var ends := []
-	for end in [d.a, d.b]:
-		if end == "":
-			ends.append({})
-		elif bodies.has(end):
-			ends.append(bodies[end])
-		else:
-			_error(0, 0, "PGD0076", "%s cannot join %s. Set Node A and Node B to physics bodies in this scene." % [j.path, end.trim_prefix("?")])
-			_file = ""
-			return
+	var made := PurrLowerJoints.lines(self, j, bodies, "" if scene == "" else "root")
 	_file = ""
-	if ends[0].is_empty() and ends[1].is_empty():
-		return
-	var at: Vector3 = d.position
-	var turn: Quaternion = d.rotation
-	var kind: String = kinds[d.kind]
-	var settings := PackedStringArray()
-	match d.kind:
-		"Hinge":
-			if d.limit:
-				settings.append("enableLimit = true, lowerAngle = %s, upperAngle = %s" % [_float(d.lower), _float(d.upper)])
-			if d.motor:
-				settings.append("enableMotor = true, motorSpeed = %s, maxMotorTorque = %s" % [_float(d.speed), _float(d.torque)])
-		"Slider":
-			if d.lower < d.upper:
-				settings.append("enableLimit = true, lowerTranslation = %s, upperTranslation = %s" % [_float(d.lower), _float(d.upper)])
-		"ConeTwist":
-			# Godot's twist axis is the joint's x, Box3D's cone and twist are about the frames' z: the frames turn x onto z
-			turn = turn * AXIS_TO_Z[0]
-			settings.append("enableConeLimit = true, coneAngle = %s" % _float(d.swing))
-			if d.twist < PI:
-				settings.append("enableTwistLimit = true, lowerTwistAngle = %s, upperTwistAngle = %s" % [_float(-d.twist), _float(d.twist)])
-		"Generic6DOF":
-			_file = scene if scene != "" else _scene_file()
-			var six := _six_dof(j, ends, at)
-			_file = ""
-			if six.is_empty():
-				return
-			kind = six[0]
-			turn = turn * six[1]
-			settings = six[2]
-	var names := []
-	var frames := []
-	for k in 2:
-		var e: Dictionary = ends[k]
-		if e.is_empty():
-			var name := "world_%s" % j.path.validate_node_name().replace("/", "_")
-			if scene == "":
-				_emit("    var %s = Spawn(Box3D.Body { type = Box3D.BodyType.Static, position = %s }); // %s's world" % [name, _float3(at), j.path], "", 0)
-				frames.append("anchor%s = float3(0.0, 0.0, 0.0), rotation%s = %s" % ["AB"[k], "AB"[k], _quat(turn)])
-			else:
-				out.append("%svar %s = Spawn(Box3D.Body { type = Box3D.BodyType.Static, position = position + rotation * %s }, GodotPart { root = root, node = -1 }); // %s's world" % [pad, name, _float3(at), j.path])
-				frames.append("anchor%s = float3(0.0, 0.0, 0.0), rotation%s = rotation * %s" % ["AB"[k], "AB"[k], _quat(turn)])
-			names.append(name)
-			continue
-		var rot: Quaternion = e.node.rotation
-		names.append(e.name)
-		frames.append("anchor%s = %s, rotation%s = %s" % ["AB"[k], _float3(rot.inverse() * (at - (e.node.position as Vector3))), "AB"[k], _quat(rot.inverse() * turn)])
-	var joint := "Box3D.Joint { a = %s, b = %s, %s, %s%s }" % [names[0], names[1], frames[0], frames[1], ", collideConnected = true" if d.collide else ""]
-	var mparts := PackedStringArray()
-	if float(d.get("break_force", 0.0)) > 0.0:
-		mparts.append("breakForce = %s" % _float(float(d.break_force)))
-	if float(d.get("break_torque", 0.0)) > 0.0:
-		mparts.append("breakTorque = %s" % _float(float(d.break_torque)))
-	var measured := (", Box3D.Measured { %s }" % ", ".join(mparts)) if not mparts.is_empty() else ""
-	if scene == "":
-		_emit("    Spawn(%s, Box3D.%s { %s }%s); // %s" % [joint, kind, ", ".join(settings), measured, j.path], "", 0)
-		return
-	_parted = true
-	out.append("%sSpawn(%s, Box3D.%s { %s }%s, GodotPart { root = root, node = -1 }); // %s" % [pad, joint, kind, ", ".join(settings), measured, j.path])
-
-
-# A Joint2D of the main scene, as Box2D's (PurrBuild2D._joint): a PinJoint2D a revolute joint where the pin is, a
-# GrooveJoint2D a wheel joint (the groove along the joint's own y, from its place, as long as its Length; Body B's
-# anchor Initial Offset along it; B turns freely), a DampedSpringJoint2D a distance joint with a spring (from the
-# joint's place on A to Length along its y on B, at its Rest Length). A joint to the world (a node left empty) is to a
-# static body of its own where the joint is. Each frame is the joint's place and turn taken into its body's, so the
-# joint's angle is 0 where the scene has the bodies.
-func _joint_2d(j: Dictionary, bodies: Dictionary, scene := "", out: Array = [], pad := "    ") -> void:
-	var d: Dictionary = j.joint
-	var kinds := {"Pin": "RevoluteJoint", "Groove": "WheelJoint", "DampedSpring": "DistanceJoint"}
-	_file = scene if scene != "" else _scene_file()
-	if not kinds.has(d.kind):
-		_error(0, 0, "PGD0075", "%s is a %s, which isn't supported. Use a PinJoint2D, GrooveJoint2D or DampedSpringJoint2D." % [j.path, d.kind])
-		_file = ""
-		return
-	var ends := []
-	for end in [d.a, d.b]:
-		if end == "":
-			ends.append({})
-		elif bodies.has(end):
-			ends.append(bodies[end])
+	for line in made:
+		if scene == "":
+			_emit("    " + line, "", 0)
 		else:
-			_error(0, 0, "PGD0076", "%s cannot join %s. Set Node A and Node B to physics bodies in this scene." % [j.path, end.trim_prefix("?")])
-			_file = ""
-			return
-	if ends[0].is_empty() and ends[1].is_empty():
-		_file = ""
-		return
-	var at: Vector2 = d.position
-	var down: Vector2 = d.down
-	var turn: float = d.angle
-	var anchors := [at, at]   # where on A and on B, in the scene
-	var kind: String = kinds[d.kind]
-	var settings := PackedStringArray()
-	match d.kind:
-		"Pin":
-			if d.limit:
-				settings.append("enableLimit = true, lowerAngle = %s, upperAngle = %s" % [_float(d.lower), _float(d.upper)])
-			if d.motor:
-				# Provisional: Godot's pin motor has no greatest torque; the match's is one no body here reaches
-				settings.append("enableMotor = true, motorSpeed = %s, maxMotorTorque = 1e12" % _float(d.speed))
-		"Groove":
-			# Box2D's wheel moves along its frame's x: the frame turned so x is the joint's y
-			turn = down.angle()
-			anchors[1] = at + down * float(d.offset)
-			settings.append("enableSpring = false, enableLimit = true, lowerTranslation = 0.0, upperTranslation = %s" % _float(d.length))
-		"DampedSpring":
-			anchors[1] = at + down * float(d.length)
-			var rest: float = d.rest if d.rest > 0.0 else d.length
-			var mass := 0.0
-			var each := []
-			for e in ends:
-				var b: Dictionary = e.get("node", {}).get("body", {}) if not e.is_empty() else {}
-				if b.get("type", "") == "Dynamic":
-					each.append(float(b.get("mass", 1.0)))
-			if each.size() == 1:
-				mass = each[0]
-			elif each.size() == 2:
-				mass = each[0] * each[1] / (each[0] + each[1])
-			if mass <= 0.0 or d.stiffness <= 0.0:
-				_error(0, 0, "PGD0075", "%s needs a RigidBody2D and spring stiffness above zero." % j.path)
-				_file = ""
-				return
-			settings.append("length = %s, enableSpring = true, hertz = %s, dampingRatio = %s" % [_float(rest),
-				_float(sqrt(d.stiffness / mass) / TAU), _float(d.damping / (2.0 * sqrt(d.stiffness * mass)))])
-	_file = ""
-	var names := []
-	var frames := []
-	for k in 2:
-		var e: Dictionary = ends[k]
-		var p: Vector2 = anchors[k]
-		if e.is_empty():
-			var name := "world_%s" % j.path.validate_node_name().replace("/", "_")
-			if scene == "":
-				_emit("    var %s = Spawn(Box2D.Body { type = Box2D.BodyType.Static, position = %s }); // %s's world" % [name, _float2(p), j.path], "", 0)
-			else:
-				out.append("%svar %s = Spawn(Box2D.Body { type = Box2D.BodyType.Static, position = %s, angle = rotation }, GodotPart { root = root, node = -1 }); // %s's world" % [pad, name, _under_root_2d(p), j.path])
-			frames.append("anchor%s = float2(0.0, 0.0), angle%s = %s" % ["AB"[k], "AB"[k], _float(turn)])
-			names.append(name)
-			continue
-		var place: Vector2 = e.node.position
-		var angle: float = e.node.angle
-		names.append(e.name)
-		frames.append("anchor%s = %s, angle%s = %s" % ["AB"[k], _float2((p - place).rotated(-angle)), "AB"[k], _float(wrapf(turn - angle, -PI, PI))])
-	var joint := "Box2D.Joint { a = %s, b = %s, %s, %s%s }" % [names[0], names[1], frames[0], frames[1], ", collideConnected = true" if d.collide else ""]
-	if scene == "":
-		_emit("    Spawn(%s, Box2D.%s { %s }); // %s" % [joint, kind, ", ".join(settings), j.path], "", 0)
-	else:
-		_parted = true
-		out.append("%sSpawn(%s, Box2D.%s { %s }, GodotPart { root = root, node = -1 }); // %s" % [pad, joint, kind, ", ".join(settings), j.path])
+			_parted = true
+			out.append(pad + line)
 
 
 ## A shown node's entry in godot.json, with a body's scale where it has one: the runner places the node with it, as
@@ -4323,96 +3864,6 @@ static func _scaled(entry: Dictionary, n: Dictionary) -> Dictionary:
 	if not n.get("body", {}).is_empty() and not s.is_equal_approx(Vector3.ONE):
 		entry["scale"] = [s.x, s.y, s.z]
 	return entry
-
-
-# Turns that put a joint's own x, y or z on its frame's z (Box3D's revolute and spherical axis), and on its x (the
-# prismatic's)
-const AXIS_TO_Z := [Quaternion(Vector3.UP, PI / 2.0), Quaternion(Vector3.RIGHT, -PI / 2.0), Quaternion.IDENTITY]
-const AXIS_TO_X := [Quaternion.IDENTITY, Quaternion(Vector3.BACK, PI / 2.0), Quaternion(Vector3.UP, -PI / 2.0)]
-
-
-# A Generic6DOFJoint3D as the Box3D joint its free axes make: [kind, the frame's turn, settings], or [] (said).
-# None free: Weld; one turning: Revolute about it; one moving: Prismatic along it; all three turning, unlimited:
-# Spherical. An axis is held where its limit is on with lower >= upper (Godot's first values); a spring, a motor and a
-# limit of the free axis are the joint's. A spring's stiffness and damping become hertz and dampingRatio over the
-# bodies' mass along it (moving) or their inertia about it (turning), as Box3D's soft constraint has them.
-func _six_dof(j: Dictionary, ends: Array, at: Vector3) -> Array:
-	var d: Dictionary = j.joint
-	var moving := []
-	var turning := []
-	for axis in 3:
-		for way in [["linear", moving], ["angular", turning]]:
-			var a: Dictionary = d[way[0]][axis]
-			if not (a.limit and a.lower >= a.upper):
-				way[1].append(axis)
-	var settings := PackedStringArray()
-	if moving.is_empty() and turning.is_empty():
-		return ["WeldJoint", Quaternion.IDENTITY, settings]
-	if moving.is_empty() and turning.size() == 3:
-		for axis in 3:
-			var a: Dictionary = d.angular[axis]
-			if a.limit or a.spring or a.motor:
-				_error(0, 0, "PGD0075", "Remove the limit, spring or motor on %s axis %s. Use a ConeTwistJoint3D for angular limits." % [j.path, "xyz"[axis]])
-				return []
-		return ["SphericalJoint", Quaternion.IDENTITY, settings]
-	var lin := turning.is_empty() and moving.size() == 1
-	if not (lin or (moving.is_empty() and turning.size() == 1)):
-		_error(0, 0, "PGD0075", "%s moves on %s and turns on %s. Lock extra axes to make a weld, hinge, slider or ball joint." % [j.path, _axes(moving), _axes(turning)])
-		return []
-	var axis: int = moving[0] if lin else turning[0]
-	var a: Dictionary = d.linear[axis] if lin else d.angular[axis]
-	if a.limit:
-		settings.append(("enableLimit = true, lowerTranslation = %s, upperTranslation = %s" if lin else "enableLimit = true, lowerAngle = %s, upperAngle = %s") % [_float(a.lower), _float(a.upper)])
-	if a.spring and a.stiffness > 0.0:
-		var mass := _joint_mass(ends, at, (d.rotation as Quaternion) * ([Vector3.RIGHT, Vector3.UP, Vector3.BACK][axis] as Vector3), lin)
-		if mass <= 0.0:
-			_error(0, 0, "PGD0075", "%s has a spring but joins no moving body. Connect it to a RigidBody3D." % j.path)
-			return []
-		settings.append("enableSpring = true, hertz = %s, dampingRatio = %s, %s = %s" % [_float(sqrt(a.stiffness / mass) / TAU),
-			_float(a.damping / (2.0 * sqrt(a.stiffness * mass))), "targetTranslation" if lin else "targetAngle", _float(a.rest)])
-	if a.motor:
-		settings.append("enableMotor = true, motorSpeed = %s, %s = %s" % [_float(a.speed), "maxMotorForce" if lin else "maxMotorTorque", _float(a.force)])
-	return ["PrismaticJoint" if lin else "RevoluteJoint", (AXIS_TO_X if lin else AXIS_TO_Z)[axis], settings]
-
-
-static func _axes(list: Array) -> String:
-	if list.is_empty():
-		return "none"
-	return ", ".join(list.map(func(i): return "xyz"[i]))
-
-
-# What a joint's spring moves: the bodies' mass, both's reduced where both move (`lin`); else their inertia about the
-# axis through `at`, each its shapes' about its centre (a box's and a sphere's; another shape as a ball of half a
-# metre: Provisional) and its mass times its distance from the axis squared. 0 where neither moves.
-static func _joint_mass(ends: Array, at: Vector3, axis: Vector3, lin: bool) -> float:
-	var each := []
-	for e in ends:
-		var b: Dictionary = e.get("node", {}).get("body", {}) if not e.is_empty() else {}
-		if b.get("type", "") != "Dynamic":
-			continue
-		var m: float = b.mass
-		if lin:
-			each.append(m)
-			continue
-		var off: Vector3 = (e.node.position as Vector3) - at
-		var r2 := (off - axis * off.dot(axis)).length_squared()
-		var own := 0.0
-		for s in b.get("shapes", []):
-			match s.get("kind", ""):
-				"Sphere":
-					own = maxf(own, 0.4 * m * s.radius * s.radius)
-				"Box":
-					var v: Vector3 = s.size
-					var across := Vector3(v.y * v.y + v.z * v.z, v.x * v.x + v.z * v.z, v.x * v.x + v.y * v.y)
-					own = maxf(own, m / 12.0 * absf(across.dot(axis.abs())))
-				_:
-					own = maxf(own, 0.1 * m)
-		each.append(own + m * r2)
-	if each.is_empty():
-		return 0.0
-	if each.size() == 1:
-		return each[0]
-	return each[0] * each[1] / (each[0] + each[1])
 
 
 ## The components that place a node: its body and shapes, or its Transform; [] for a node that's neither
@@ -4436,12 +3887,10 @@ func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 		if n.get("class", "") == "" and n.get("components", []).is_empty():
 			return []
 		return ["Transform { localPosition = %s, localRotation = %s, localScale = %s }" % [position, rotation, _float3(n.scale)]]
-	var type: String = "Kinematic" if body.type in ["Area", "Character"] else body.type
-	var b := PackedStringArray(["type = Box3D.BodyType." + type, "position = " + position, "rotation = " + rotation])
-	for s in body_settings_3d(body):
+	var settings := body_settings_3d(body)
+	var b := PackedStringArray(["type = " + settings[0][1], "position = " + position, "rotation = " + rotation])
+	for s in settings.slice(1):
 		b.append("%s = %s" % s)
-	if body.get("rewind", false):
-		b.append("rewind = true")
 	var out := ["Box3D.Body { %s }" % ", ".join(b)]
 	if body.type == "Kinematic":
 		_helpers_used["Animate3D"] = true
@@ -4454,7 +3903,7 @@ func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 		out.append("Vehicles.Vehicle")
 		if body.vehicle.values().any(func(v: float) -> bool: return v != 0.0):
 			_said_for_nothing(n, body.vehicle)
-	out.append(_filter_mark(body))
+	out.append(PurrLowerLayers.body(body))
 	var shapes := _shapes(n)
 	if not shapes.is_empty():
 		out.append_array(shapes[0])   # the first shape of each kind is the body's own; _parts gives the rest
@@ -4486,16 +3935,15 @@ func _character_3d(n: Dictionary) -> String:
 		"snap = " + _float(c.get("snap", 0.1)),
 		"margin = " + _float(c.get("margin", 0.001)),
 		"slides = %d" % int(c.get("slides", 4)),
-		"@@meets:%d@@" % int(n.body.get("mask", 1)),   # `meets`, as the build ends (_resolve_filters)
+		PurrLowerLayers.character(int(n.body.get("mask", 1))),
 	])
 	if not c.get("stop_on_slope", true):
 		f.append("stopOnSlope = false")
 	if c.get("floating", false):
-		_asked["float"] = true
 		f.append_array(["floating = true", "wallMinSlide = " + _float(c.get("wall_min_slide", 0.261799))])
 	var shapes: Array = n.body.get("shapes", [])
 	if not shapes.is_empty():
-		var s: Dictionary = shapes[0]
+		var s := _moves_by(shapes, f)
 		match s.get("kind", ""):
 			"Box":
 				f.append_array(["shape = 0", "size = " + _float3(s.size), "offset = " + _float3(s.offset)])
@@ -4503,17 +3951,28 @@ func _character_3d(n: Dictionary) -> String:
 				f.append_array(["shape = 1", "radius = " + _float(s.radius), "offset = " + _float3(s.offset)])
 			"Capsule":
 				f.append_array(["shape = 2", "radius = " + _float(s.radius), "height = " + _float(s.height), "offset = " + _float3(s.offset)])
-	return "GodotCharacter3D { %s }" % ", ".join(f)
+	return "Godot.Character3D { %s }" % ", ".join(f)
 
 
-static func animate_3d(clock: String) -> String:
+# The shape a character starts moving by: its first that's on, or its first where code has yet to turn one on
+func _moves_by(shapes: Array, fields: PackedStringArray) -> Dictionary:
+	if shapes.is_empty():
+		return {}   # which _shapes_held says
+	for s: Dictionary in shapes:
+		if not s.has("off"):
+			return s
+	fields.append("off = true")
+	return shapes[0]
+
+
+static func animate_3d() -> String:
 	return """
 // Let characters read the authored pose first. Then send the deck there over the step so a rigid
 // body at its edge feels both the translation and the turn. New bodies start at their authored pose.
-[Stage(Box3D.PhysicsStages.Step, 0)]
-system Godot_Animate3D(mut Box3D.Body body, mut Box3D.Target target%s)
+[FixedStep, Stage(Box3D.PhysicsStages.Step, 0)]
+system Godot_Animate3D(mut Box3D.Body body, mut Box3D.Target target)
 {
-    if (body.id == 0%s) return;
+    if (body.id == 0) return;
     if (body.position != body.stepPosition)
     {
         target.moves = true;
@@ -4526,16 +3985,16 @@ system Godot_Animate3D(mut Box3D.Body body, mut Box3D.Target target%s)
         target.rotation = body.rotation;
         body.rotation = body.stepRotation;
     }
-}""".replace("\r", "") % [", " + clock + " clock" if clock != "" else "", " || !clock.fixedStep" if clock != "" else ""]
+}""".replace("\r", "")
 
 
 ## Both frontends let characters ride the authored pose first, then move the deck through Box2D's step.
-static func animate_2d(clock: String) -> String:
+static func animate_2d() -> String:
 	return """
-[Stage(Box2D.PhysicsStages.Step, 0)]
-system Godot_Animate2D(mut Box2D.Body body, mut Box2D.Target target%s)
+[FixedStep, Stage(Box2D.PhysicsStages.Step, 0)]
+system Godot_Animate2D(mut Box2D.Body body, mut Box2D.Target target)
 {
-    if (body.id == 0%s) return;
+    if (body.id == 0) return;
     if (body.position != body.stepPosition)
     {
         target.moves = true;
@@ -4548,15 +4007,51 @@ system Godot_Animate2D(mut Box2D.Body body, mut Box2D.Target target%s)
         target.angle = body.angle;
         body.angle = body.stepAngle;
     }
-}""".replace("\r", "") % [", " + clock + " clock" if clock != "" else "", " || !clock.fixedStep" if clock != "" else ""]
+}""".replace("\r", "")
 
 
-## A 3D body's Godot settings (PurrBuild._body) as Box3D.Body's fields, [name, value] each: those a dynamic one has from
-## the start, in GDScript's games and in C#'s (PurrBuildCSharp)
+## A body with simulated nodes under it: the Transform theirs are under goes where the step leaves it. `before`: the
+## systems that read it, in the same tick
+static func follow_body(flat: bool) -> String:
+	var dim := "2D" if flat else "3D"
+	return """
+// A body a simulated node is nested under: its Transform, which the node's is under, where the step left it. The step's
+// last system: every tick after the step finds the Transform there
+[Stage(Box%s.PhysicsStages.Step, 1000)]
+system Godot_FollowBody(Box%s.Body body, mut Transform transform)
+{
+    transform.localPosition = %s;
+    transform.localRotation = %s;
+}""".replace("\r", "") % [dim, dim, "float3(body.position.x, body.position.y, 0.0)" if flat else "body.position",
+		"quaternion.AxisAngle(float3(0.0, 0.0, 1.0), body.angle)" if flat else "body.rotation"]
+
+
+## What stands under the root of a scene code makes: which node each is, and that it goes with the root
+const PARTS := """component GodotPart { Entity root; int node; } // Which node under the root of a scene code instantiated an entity stands for (-1: none shown)
+
+// A scene's root destroyed: what was made under it goes with it (a body is placed in the world, under no parent)
+event(Destroyed) Godot_PartsGo(with GodotScene, query (GodotPart part) parts)
+{
+    foreach (var p in parts)
+    {
+        if (p.part.root == this) p.entity.Destroy();
+    }
+}"""
+
+
+## A 3D body's Godot settings (PurrBuild._body) as Box3D.Body's fields, [name, value] each, its type first: those it has
+## from the start, in GDScript's games and in C#'s (PurrBuildCSharp)
 static func body_settings_3d(body: Dictionary) -> Array:
-	var b := []
-	if body.type != "Dynamic":
-		return b
+	var type: String = "Kinematic" if body.type in ["Area", "Character"] else body.type
+	var b := [["type", "Box3D.BodyType." + type]]
+	if type == "Dynamic":
+		_dynamic_settings_3d(body, b)
+	if body.get("rewind", false):
+		b.append(["rewind", "true"])
+	return b
+
+
+static func _dynamic_settings_3d(body: Dictionary, b: Array) -> void:
 	b.append(["mass", _float(body.get("mass", 1.0))])
 	if body.has("center"):
 		b.append_array([["automaticCenterOfMass", "false"], ["centerOfMass", _float3(body.center)]])
@@ -4574,7 +4069,6 @@ static func body_settings_3d(body: Dictionary) -> Array:
 		b.append(["bullet", "true"])
 	if body.get("sleeping", false):
 		b.append(["asleep", "true"])
-	return b
 
 
 ## The Box3D.BodySettings a 3D body needs: its locked axes, and Can Sleep off. "" where it needs none
@@ -4627,7 +4121,7 @@ static func body_settings_2d(body: Dictionary) -> Array:
 
 
 ## A 2D node's components (PurrBuild2D's description): its Box2D.Body at `position` and `angle` with Godot's settings,
-## its filter's mark, its first shape of each kind (_shapes_2d), and a CharacterBody2D's GodotCharacter2D
+## its filter's mark, its first shape of each kind (_shapes_2d), and a CharacterBody2D's Godot.Character2D
 func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 	var body: Dictionary = n.get("body", {})
 	if body.is_empty():
@@ -4646,7 +4140,9 @@ func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 		b.append("angle = " + angle)
 	for s in settings.slice(1):
 		b.append("%s = %s" % s)
-	var out := ["Box2D.Body { %s }" % ", ".join(b), _filter_mark(body)]
+	var out := ["Box2D.Body { %s }" % ", ".join(b), PurrLowerLayers.body(body)]
+	if body.type == "Dynamic" and PurrLowerShape.any(n):
+		out.append("Box2D.Weight { mass = %s }" % _float(body.get("mass", 1.0)))   # whichever of its shapes are on
 	var shapes := _shapes(n)
 	if not shapes.is_empty():
 		out.append_array(shapes[0])   # the first shape of each kind is the body's own; _parts gives the rest
@@ -4658,7 +4154,7 @@ func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 	return out
 
 
-# A simulated CharacterBody2D's GodotCharacter2D: its velocity and Godot's settings of move_and_slide as the scene has
+# A simulated CharacterBody2D's Godot.Character2D: its velocity and Godot's settings of move_and_slide as the scene has
 # them, and the one shape it moves by (_shapes_held said where it hasn't one Box2D casts)
 func _character(n: Dictionary) -> String:
 	var c: Dictionary = n.body.character
@@ -4670,18 +4166,15 @@ func _character(n: Dictionary) -> String:
 	if not c.stop_on_slope:
 		f.append("stopOnSlope = false")
 	if c.get("floating", false):
-		_asked["float"] = true
 		f.append_array(["floating = true", "wallMinSlide = " + _float(c.get("wall_min_slide", 0.261799))])
 	var shapes: Array = n.body.get("shapes", [])
-	var s: Dictionary = shapes[0] if shapes.size() == 1 else {}
-	var mask := int(n.body.get("mask", 1))
-	_character_masks[mask] = true
-	f.append("@@meets:%d@@" % mask)
+	var s := _moves_by(shapes, f)
+	f.append(PurrLowerLayers.character(int(n.body.get("mask", 1))))
 	match s.get("kind", ""):
 		"Box": f.append_array(["shape = 0", "size = " + _float2(s.size), "offset = " + _float2(s.offset)])
 		"Circle": f.append_array(["shape = 1", "radius = " + _float(s.radius), "offset = " + _float2(s.offset)])
 		"Capsule": f.append_array(["shape = 2", "a = " + _float2(s.a), "b = " + _float2(s.b), "radius = " + _float(s.radius)])
-	return "GodotCharacter2D { %s }" % ", ".join(f)
+	return "Godot.Character2D { %s }" % ", ".join(f)
 
 
 # A 2D body's shapes as Box2D's, grouped as _shapes' are: each solid one weighing the body's mass over its area (Box2D
@@ -4692,6 +4185,7 @@ func _shapes_2d(n: Dictionary) -> Array:
 	for s in body.get("shapes", []):
 		area += float(s.get("area", 0.0))
 	var density := float(body.get("mass", 1.0)) / area if body.get("type", "") == "Dynamic" and area > 0.0 else 1.0
+	var linked := []
 	var own := []
 	var extra := []
 	var kinds := {}
@@ -4699,7 +4193,8 @@ func _shapes_2d(n: Dictionary) -> Array:
 	# one-way shape is a part of its own
 	var ways := {}
 	for s in body.get("shapes", []):
-		ways[s.get("one_way")] = true
+		if not s.has("linked"):
+			ways[s.get("one_way")] = true
 	for s in body.get("shapes", []):
 		if s.kind == "Unsupported":
 			continue   # _shapes_held said it
@@ -4726,16 +4221,21 @@ func _shapes_2d(n: Dictionary) -> Array:
 			f.append("bounce = " + _float(s.bounce))
 		if body.get("type", "") == "Area":
 			f.append("sensor = true")
+		if s.has("off"):
+			f.append("off = true")
 		var text := "Box2D.%s { %s }" % [s.kind, ", ".join(f)]
 		# Solid all around its up but straight sideways (an arc of a half turn would stop what comes at its sides)
 		var way := ["Box2D.OneWay { angle = %s, arc = 3.1 }" % _float(s.one_way)] if s.has("one_way") else []
-		if kinds.has(s.kind) or (not way.is_empty() and ways.size() > 1):
-			extra.append([text] + way + [_filter_mark(body)])
+		if s.has("linked"):
+			linked.append([s, [text] + way])
+		elif kinds.has(s.kind) or (not way.is_empty() and ways.size() > 1):
+			extra.append([text] + way + [PurrLowerLayers.part(body)])
 		else:
 			if own.is_empty():
 				own.append_array(way)
 			kinds[s.kind] = true
 			own.append(text)
+	n["linked_shapes"] = linked
 	if own.is_empty() and extra.is_empty():
 		return []
 	return [own] + extra
@@ -4755,8 +4255,14 @@ func _shapes_held_2d(n: Dictionary, scene := "") -> bool:
 		problems.append(["PGD0092", "%s has a custom center of mass, which isn't supported. Set Center of Mass Mode to Auto." % path])
 	problems.append_array(_settings_held(body, path))
 	if body.get("type", "") == "Character" and n.get("class", "") != "":
-		var shapes: Array = body.get("shapes", [])
-		if shapes.size() != 1 or not shapes[0].kind in ["Box", "Circle", "Capsule"]:
+		var all: Array = body.get("shapes", [])
+		var shapes := all.filter(func(s: Dictionary) -> bool: return not s.has("off"))
+		var other := all.filter(func(s: Dictionary) -> bool: return not s.kind in ["Box", "Circle", "Capsule"])
+		if PurrLowerShape.any(n) and shapes.size() <= 1 and not other.is_empty():
+			problems.append(["PGD0093", "%s has the shape %s, a %s. `move_and_slide` moves by a rectangle, circle or capsule CollisionShape2D, so each shape its code turns on is one of them." % [path, other[0].node, other[0].kind.to_lower()]])
+		elif PurrLowerShape.any(n) and shapes.size() > 1:
+			problems.append(["PGD0093", "%s starts with %d shapes on. `move_and_slide` moves by one at a time: tick `Disabled` in the Inspector on all but one, and let its code swap them." % [path, shapes.size()]])
+		elif not PurrLowerShape.any(n) and (shapes.size() != 1 or not other.is_empty()):
 			problems.append(["PGD0093", "%s has %s. `move_and_slide` needs exactly one rectangle, circle or capsule CollisionShape2D." % [path, "no shape" if shapes.is_empty() else "%d shapes" % shapes.size() if shapes.size() > 1 else "a %s" % shapes[0].kind.to_lower()]])
 	if not problems.is_empty():
 		_file = scene if scene != "" else _scene_file()
@@ -4767,7 +4273,8 @@ func _shapes_held_2d(n: Dictionary, scene := "") -> bool:
 
 
 # Whether the match holds each shape of a main-scene node's body: a shape Box3D has no kind for, and a triangle mesh
-# or a height field on a body that moves, are said (Box3D's are static, as Godot's are meant to be)
+# or a height field on a body that moves, are said (Box3D's are static, as Godot's are meant to be). One too large, or
+# that nothing can be made of, purr says of the rows this writes (compiler/src/baked_shapes.c)
 func _shapes_held(n: Dictionary, scene := "") -> bool:
 	if n.get("flat", false):
 		return _shapes_held_2d(n, scene)
@@ -4777,11 +4284,7 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 	for s in body.get("shapes", []):
 		var problem := ""
 		var code := "PGD0087"
-		if s.kind == "Mesh" and s.faces.size() > 3 * (1 << 20):   # MESH_MOST (packages/box3d/bridge.c)
-			problem = "%s has a ConcavePolygonShape3D of %d triangles, and the match takes up to 1,048,576 in one. Split the mesh into several, each its own CollisionShape3D." % [path, s.faces.size() / 3]
-		elif s.kind == "HeightField" and s.columns * s.rows > 2049 * 2049:   # HEIGHTS_MOST (packages/box3d/bridge.c)
-			problem = "%s has a HeightMapShape3D of %d by %d heights, and the match takes up to 2049 by 2049 in one. Split the map into several StaticBody3Ds." % [path, s.columns, s.rows]
-		elif s.kind == "Unsupported":
+		if s.kind == "Unsupported":
 			problem = "%s's %s is a %s, which isn't supported. Use a box, sphere, capsule, cylinder, convex, concave polygon or height map shape." % [path, s.path, s["class"]]
 		elif s.kind in ["Mesh", "HeightField"] and body.type != "Static":
 			code = "PGD0088"
@@ -4801,6 +4304,7 @@ func _shapes_held(n: Dictionary, scene := "") -> bool:
 # A HeightMapShape3D: a static body of its own, as Box3D's height field has no offset and starts at its body's origin
 # where Godot's is centered on its node: the body is put at the grid's corner (one unit a cell, as Godot's)
 func _height_fields(n: Dictionary) -> void:
+	var fields := []   # those code can reach, which PurrLowerShape.spawns writes
 	var scale: Vector3 = n.get("scale", Vector3.ONE)
 	var at: Vector3 = n.position
 	var turn: Quaternion = n.rotation
@@ -4808,11 +4312,18 @@ func _height_fields(n: Dictionary) -> void:
 		if s.kind != "HeightField":
 			continue
 		var k: Vector3 = scale * (s.get("scale", Vector3.ONE) as Vector3)
+		var way: Quaternion = turn * (s.rotation as Quaternion)
+		# A mirrored one (a mirrored basis has every axis' scale below zero, in Godot's): a half turn about its x has its up
+		# up again, and its points go the other way along x
+		var mirrored := k.x < 0.0
+		if mirrored:
+			way = way * Quaternion(1, 0, 0, 0)
+			k = k.abs()
 		var corner := Vector3(-(s.columns - 1) / 2.0, 0.0, -(s.rows - 1) / 2.0) * k
-		var place: Vector3 = at + turn * ((s.offset as Vector3) * scale + (s.rotation as Quaternion) * corner)
-		var map := [s.columns, s.rows, s.heights]
+		var place: Vector3 = at + turn * ((s.offset as Vector3) * scale) + way * corner
+		var map := [s.columns, s.rows, s.heights, mirrored]
 		if not mesh_fields.has(map):
-			mesh_fields[map] = _terrain_fields(s.columns, s.rows, s.heights)
+			mesh_fields[map] = _terrain_fields(s.columns, s.rows, s.heights, mirrored)
 		var f := PackedStringArray([mesh_fields[map]])
 		if not k.is_equal_approx(Vector3.ONE):
 			f.append("scale = " + _float3(k))
@@ -4820,8 +4331,15 @@ func _height_fields(n: Dictionary) -> void:
 			f.append("friction = " + _float(s.friction))
 		if s.get("bounce", 0.0) != 0.0:
 			f.append("bounce = " + _float(s.bounce))
-		_emit("    Spawn(Box3D.Body { type = Box3D.BodyType.Static, position = %s, rotation = %s }, %s, Box3D.HeightFieldCollider { %s }); // %s's height map" % [
-			_float3(place), _quat(turn * (s.rotation as Quaternion)), _filter_mark(n.body), ", ".join(f), n.path], "", 0)
+		if s.has("off"):
+			f.append("off = true")
+		var its := "Box3D.Body { type = Box3D.BodyType.Static, position = %s, rotation = %s }, %s, Box3D.HeightFieldCollider { %s }" % [
+			_float3(place), _quat(way), PurrLowerLayers.body(n.body), ", ".join(f)]
+		if s.has("linked"):
+			fields.append([s, its])
+		else:
+			_emit("    Spawn(%s); // %s's height map" % [its, n.path], "", 0)
+	n["linked_fields"] = fields
 
 
 ## The shapes of a node's body past its first of a kind, each the components of a Box3D.Part's entity but its `Part`
@@ -4849,9 +4367,12 @@ func _file_of(called: String, bytes: PackedByteArray, extension: String) -> Stri
 
 # A height map as its collider has it: a file, as Unity's export writes a terrain (notes/unity/terrain-export.md), but
 # saying its squares are cut Godot's way (2). A height that isn't a number is Godot's way to cut a hole: every square it's
-# a corner of is one.
-func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array) -> String:
+# a corner of is one. `mirrored`: its points the other way along x, so its squares are cut the other way (1).
+func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array, mirrored := false) -> String:
 	var heights := map.duplicate()
+	if mirrored:
+		for i in heights.size():
+			heights[i] = map[i - 2 * (i % columns) + columns - 1]
 	var low := INF
 	var high := -INF
 	var missing := PackedInt32Array()
@@ -4876,7 +4397,7 @@ func _terrain_fields(columns: int, rows: int, map: PackedFloat32Array) -> String
 			for x in range(maxi(i % columns - 1, 0), mini(i % columns, columns - 2) + 1):
 				holes[x + z * (columns - 1)] = 1
 	var bytes := "PURRTERR".to_ascii_buffer()
-	bytes.append_array(PackedInt32Array([2, columns, rows, holes.size()]).to_byte_array())
+	bytes.append_array(PackedInt32Array([1 if mirrored else 2, columns, rows, holes.size()]).to_byte_array())
 	bytes.append_array(PackedFloat32Array([1, 1, 1]).to_byte_array())
 	bytes.append_array(heights.to_byte_array())
 	bytes.append_array(holes)
@@ -4921,6 +4442,7 @@ func _shapes(n: Dictionary) -> Array:
 		return _shapes_2d(n)
 	var body: Dictionary = n.get("body", {})
 	var scale: Vector3 = n.get("scale", Vector3.ONE)
+	var linked := []   # [shape, its components] of those code can reach
 	var own := []
 	var extra := []
 	var kinds := {}
@@ -4940,11 +4462,12 @@ func _shapes(n: Dictionary) -> Array:
 				f.append(mesh_fields[s.faces])
 				if not k.is_equal_approx(Vector3.ONE):
 					f.append("scale = " + _float3(k))
-			"Box": f.append("size = " + _float3((s.size as Vector3) * k))
-			"Sphere": f.append("radius = " + _float(s.radius * maxf(k.x, maxf(k.y, k.z))))
+			# A mirrored one, every axis' scale below zero, is as big as one that isn't
+			"Box": f.append("size = " + _float3((s.size as Vector3) * k.abs()))
+			"Sphere": f.append("radius = " + _float(s.radius * maxf(absf(k.x), maxf(absf(k.y), absf(k.z)))))
 			"Capsule":
-				f.append("radius = " + _float(s.radius * maxf(k.x, k.z)))
-				f.append("height = " + _float(s.height * k.y))
+				f.append("radius = " + _float(s.radius * maxf(absf(k.x), absf(k.z))))
+				f.append("height = " + _float(s.height * absf(k.y)))
 		var offset: Vector3 = (s.offset as Vector3) * scale
 		if offset != Vector3.ZERO:
 			f.append("offset = " + _float3(offset))
@@ -4956,132 +4479,20 @@ func _shapes(n: Dictionary) -> Array:
 			f.append("bounce = " + _float(s.bounce))
 		if (body.type == "Area" or s.get("sensor", false)) and s.kind != "Mesh":
 			f.append("sensor = true")
+		if s.has("off"):
+			f.append("off = true")
 		var text := "Box3D.%s { %s }" % [{"Hull": "HullCollider", "Mesh": "MeshCollider"}.get(s.kind, s.kind), ", ".join(f)]
-		if kinds.has(s.kind):
-			extra.append([text, _filter_mark(body)])   # a part's shapes are on its layer too
+		if s.has("linked"):
+			linked.append([s, [text]])
+		elif kinds.has(s.kind):
+			extra.append([text, PurrLowerLayers.part(body)])
 		else:
 			kinds[s.kind] = true
 			own.append(text)
+	n["linked_shapes"] = linked
 	if own.is_empty():
 		return []
 	return [own] + extra
-
-
-# Collision layers and masks. Godot's bodies meet where either one's mask has the other's layer (an Area3D, where its
-# mask has the other's); Box3D's shapes where each one's mask has the other's category. Each (layer, mask, area) the
-# build meets is a category bit of its own, and its mask the bits of those it meets by Godot's rule, so Box3D's test
-# says what Godot's does: worked out as the build ends, when every body is known (`_resolve_filters`), so a body's
-# components hold a mark till then. Bit 62 is a ray's: every mask has it and no category, so a ray's own mask decides
-# what it meets, as in Godot. Nothing is written where every body is on layer 1 with mask 1, as Godot's are at first.
-const RAY_BIT := 62
-const CHARACTER_FILTER_2D := ", @@character-filter@@"
-
-
-func _filter_mark(body: Dictionary) -> String:
-	var key := "%d:%d:%d" % [body.get("layer", 1), body.get("mask", 1), 1 if body.get("type", "") == "Area" else 0]
-	if not _filters.has(key):
-		_filters[key] = _filters.size()
-	return "@@filter:%s@@" % key
-
-
-## A ray's QueryFilter where its mask is `mask` (Godot's layers), as a mark the build ends by replacing
-static func ray_mark(mask: int) -> String:
-	return ", @@ray:%d@@" % mask
-
-
-## What code does to a body's layer or mask, as a key's after it ("" where it doesn't apply to that key)
-static func _layer_op(key: String, op: Dictionary) -> String:
-	var p: PackedStringArray = key.split(":")
-	if (p[2] == "1") != op.area:
-		return ""
-	var i := 0 if op.field == "layer" else 1
-	var v := int(p[i])
-	match op.op:
-		"set": v = op.value
-		"on": v |= op.value
-		"off": v &= ~op.value
-	p[i] = str(v)
-	return ":".join(p)
-
-
-func _resolve_filters(s: String) -> String:
-	# A layer or mask code sets: every (layer, mask) it can reach from a body's, each a category of its own too
-	var grown := true
-	while grown and _filters.size() <= RAY_BIT:
-		grown = false
-		for k in _filters.keys():
-			for op in _layer_ops:
-				var to := _layer_op(k, op)
-				if to != "" and not _filters.has(to):
-					_filters[to] = _filters.size()
-					grown = true
-	var keys := _filters.keys()
-	var active := not _layer_ops.is_empty() or _helpers_used.has("Layers")
-	for k in keys:
-		active = active or not k.begins_with("1:1:")
-	if keys.size() > RAY_BIT:
-		_error(0, 0, "PGD0084", "Found %d layer and mask combinations. Reuse combinations to stay within the limit of %d." % [keys.size(), RAY_BIT])
-		return s
-	var lookup := PackedStringArray()
-	var layers := []
-	var masks := []
-	var areas := []
-	for k in keys:
-		var p: PackedStringArray = k.split(":")
-		layers.append(int(p[0]))
-		masks.append(int(p[1]))
-		areas.append(p[2] == "1")
-	for i in keys.size():
-		var met := 1 << RAY_BIT
-		for j in keys.size():
-			var meets := false
-			if areas[i] and areas[j]:
-				meets = false
-			elif areas[i]:
-				meets = (masks[i] & layers[j]) != 0
-			elif areas[j]:
-				meets = (masks[j] & layers[i]) != 0
-			else:
-				meets = (layers[i] & masks[j]) != 0 or (layers[j] & masks[i]) != 0
-			if meets:
-				met |= 1 << j
-		var filter := "%s.CollisionFilter { category = 0x%x, mask = 0x%x }" % [box(), 1 << i, met]
-		var text := (", " + filter) if active else ""
-		if _helpers_used.has("Layers"):
-			text += ", GodotLayers { layer = %d, mask = %d }" % [layers[i], masks[i]]
-		s = s.replace(", @@filter:%s@@" % keys[i], text)
-		lookup.append("        if (layer == %d && mask == %d && area == %s) return %s;" % [layers[i], masks[i], "true" if areas[i] else "false", filter])
-	# A body's filter where code sets its layer or mask: each one it can have, worked out above
-	s = s.replace("@@layer-filters@@", "    %s.CollisionFilter Filter(long layer, long mask, bool area)\n    {\n%s\n        return %s.CollisionFilter { category = 0, mask = 0 };\n    }" % [box(), "\n".join(lookup), box()])
-	# Only now have we seen every packed scene. Fold a shared mask into the calls, otherwise read each node's.
-	if flat:
-		if _character_masks.size() > 1:
-			s = s.replace(CHARACTER_FILTER_2D, ", Box2D.QueryFilter { category = 0x%x, mask = character.meets }" % (1 << RAY_BIT))
-		else:
-			var shared := 1 if _character_masks.is_empty() else int(_character_masks.keys()[0])
-			s = s.replace(CHARACTER_FILTER_2D, ray_mark(shared))
-			s = s.replace(", @@meets:%d@@" % shared, "")
-	# A ray or a character's own casts meet the bodies whose layers its mask includes.
-	var re := RegEx.create_from_string(", @@(ray|meets|wheel):(-?\\d+)@@")
-	for m in re.search_all(s):
-		var ray := int(m.get_string(2))
-		var bits := 0
-		var all := true
-		for i in keys.size():
-			if (ray & layers[i]) != 0:
-				bits |= 1 << i
-			else:
-				all = false
-		# Where no body has a filter, a ray that meets layer 1 meets them all, as it does with none of its own
-		var text := ""
-		if active or (ray & 1) == 0:
-			text = ", %s.QueryFilter { category = 0x%x, mask = %s }" % [box(), 1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
-			if m.get_string(1) == "meets":
-				text = ", meets = 0x%x" % bits
-			elif m.get_string(1) == "wheel":   # Box3D.Wheel's own, which are a QueryFilter's
-				text = ", category = 0x%x, mask = %s" % [1 << RAY_BIT, "-1" if all and active else "0x%x" % bits]
-		s = s.replace(m.get_string(0), text)
-	return s
 
 
 ## The components of a node of `cls`, each of its chain's with the node's values of that class's fields: `Enemy { hp
@@ -5090,33 +4501,36 @@ func _chain_values(cls: String, values: Dictionary, anim_desc := {}) -> Array:
 	var out := []
 	for c in _classes[cls].chain:
 		out.append("%s { %s }" % [c, ", ".join(_field_values(c, values))])
-	if _behavior_agent_classes.has(cls):
-		out.append("BehaviorTrees.Agent { }")
 	if _animator_classes.has(cls) or not anim_desc.is_empty():
-		uses_animator = true
-		if not anim_desc.is_empty():
-			_baked_animators[str(anim_desc.purr_name)] = anim_desc
-		out.append(PurrBuildAnimator.component_expr(anim_desc))
+		out.append(_animated(cls, anim_desc))
 	return out
 
 
-func _emit_baked_animators() -> void:
-	if _baked_animators.is_empty():
-		return
+# The animator of a node of `cls`, whose controller is purr's to bake (PurrBuildAnimator.write)
+func _animated(cls: String, desc: Dictionary) -> String:
 	uses_animator = true
-	var ev_types := {}
-	for sig_name in _signals:
-		var s: Dictionary = _signals[sig_name]
-		var flist := []
-		for p in s.params:
-			var pt := str(p.get("type", ""))
-			var mapped := "float" if pt == "float" else ("int" if pt == "int" else ("string" if pt == "String" else ""))
-			if mapped != "":
-				flist.append({"name": str(p.name), "type": mapped})
-		ev_types[sig_name] = {"purr_type": "Godot.Signals." + sig_name, "fields": flist}
-	var text := PurrBuildAnimator.emit_purr(_baked_animators.values(), ev_types, _animator_triggers)
-	if text != "":
-		_emit("\n// Baked AnimationTree controllers (PurrBuildAnimator)\n" + text, "", 0)
+	for fault: Array in desc.get("faults", []):
+		var e := {"file": "res://" + str(desc.at) if desc.at != "" else "", "line": 0, "col": 0, "code": fault[0][0], "message": fault[1]}
+		if not errors.has(e):
+			errors.append(e)
+	if desc.get("purr_name", "") != "":
+		baked_animators[desc.purr_name] = desc
+		var player := {"controller": desc.purr_name, "classes": Array(_classes[cls].chain)}
+		if not animator_players.has(player):
+			animator_players.append(player)
+	return PurrBuildAnimator.component_expr(desc)
+
+
+## The signals a clip's event can be, with what they carry, as purr takes them
+func clip_events() -> Array:
+	var out := []
+	for signal_name: String in _signals:
+		var fields := []
+		for p in _signals[signal_name].params:
+			var type := str(p.get("type", ""))
+			fields.append({"name": str(p.name), "type": "string" if type == "String" else type})
+		out.append({"function": signal_name, "type": "Godot.Signals." + signal_name, "fields": fields})
+	return out
 
 
 func _field_values(cls: String, values: Dictionary) -> Array:
@@ -5149,7 +4563,7 @@ func _field_values(cls: String, values: Dictionary) -> Array:
 		elif TYPES.has(t) or t.begins_with("Array["):
 			v = _value(values[name])
 		if v != "":
-			out.append("%s = %s" % [name, v])
+			out.append("%s = %s" % [word(name), v])
 	return out
 
 
@@ -5188,6 +4602,7 @@ func _scenes_code() -> void:
 				continue
 			_placing = scenes[i].path
 			PurrLowerVehicle.link(self, [info] + info.get("nested", []), scenes[i].path)
+			PurrLowerShape.link(self, [info] + info.get("nested", []), scenes[i].path)
 			_on_a_body(info, scenes[i].path)
 			_check_unresolved_links(info, scenes[i].path)
 			for under in info.get("nested", []):
@@ -5204,14 +4619,9 @@ func _scenes_code() -> void:
 			for anc in _classes[cls].chain.slice(0, -1):   # its ancestors', as the scene has them
 				parts.append("%s { %s }" % [anc, ", ".join(_field_values(anc, info.get("fields", {})))])
 			parts.append("value")
-			if _behavior_agent_classes.has(cls):
-				parts.append("BehaviorTrees.Agent { }")
 			var anim_desc: Dictionary = info.get("animator", {})
 			if _animator_classes.has(cls) or not anim_desc.is_empty():
-				uses_animator = true
-				if not anim_desc.is_empty():
-					_baked_animators[str(anim_desc.purr_name)] = anim_desc
-				parts.append(PurrBuildAnimator.component_expr(anim_desc))
+				parts.append(_animated(cls, anim_desc))
 			var scene_comps := []
 			for comp in info.get("components", []):
 				var ccls: String = comp.get("class", "")
@@ -5269,7 +4679,7 @@ func _scenes_code() -> void:
 # and its joints; [] for a scene that has none. The runner finds the ones it shows by GodotPart, in the root's node.
 func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 	var nested: Array = info.get("nested", [])
-	if nested.is_empty() and _linked(info).is_empty():
+	if nested.is_empty() and _linked(info).is_empty() and not PurrLowerShape.any(info):
 		return []
 	var path: String = scenes[i].path
 	var pad := "        "
@@ -5299,6 +4709,14 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 		out.append("%svar down = float2(-across.y, across.x);" % pad)
 	var names := {".": "root"}
 	var index := {}
+	var shape_node := func(at: String) -> String:   # The components that give a shape its node ("": one with none)
+		if at == "":
+			return "GodotPart { root = root, node = -1 }"
+		_parted = true
+		shown.append({"path": at, "class": "Godot.CollisionShape", "parent": -1})
+		return "GodotPart { root = root, node = %d }" % (shown.size() - 1)
+	for l in PurrLowerShape.spawns(self, info, "root", names, shape_node):
+		out.append(pad + l)
 	for k in nested.size():
 		var n: Dictionary = nested[k]
 		if n.has("wheel"):
@@ -5326,6 +4744,8 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 			if not _classes.has(cls):
 				continue
 			parts.append_array(_chain_values(cls, n.fields, n.get("animator", {})))
+		if n.has("bone") and names.has(n.bone.animator):
+			parts.append("Animator.OnBone { animated = %s, %s }" % [names[n.bone.animator], n.bone.on])
 		var up: String = n.get("parent", "")
 		var part_idx := shown.size()
 		var n_comps: Array = n.get("components", [])
@@ -5338,7 +4758,7 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 			parts.append("GodotPart { root = root, node = -1 }")   # not shown; it goes with the root (Godot_PartsGo)
 		var name := "part_%d" % k
 		names[n.path] = name
-		if not n.get("body", {}).is_empty() and (not _parts(n).is_empty() or joined.has(n.path)):
+		if not n.get("body", {}).is_empty() and (not _parts(n).is_empty() or PurrLowerShape.any(n) or joined.has(n.path)):
 			bodies[n.path] = {"name": name, "node": n}
 		_parted = true
 		out.append("%svar %s = Spawn(%s); // %s" % [pad, name, ", ".join(parts), n.path])
@@ -5349,6 +4769,8 @@ func _nest(i: int, info: Dictionary, scene_comps: Array = []) -> Array:
 			out.append("%sif (owned) %s.Add(Owner { player = owner });" % [pad, name])
 		for p in _parts(n):
 			out.append("%sSpawn(%s.Part { of = %s }, %s, GodotPart { root = root, node = -1 });" % [pad, box(), name, ", ".join(p)])
+		for l in PurrLowerShape.spawns(self, n, name, names, shape_node):
+			out.append(pad + l)
 	for l in _links(info, names, path):
 		out.append(pad + l)
 	for n in nested:
@@ -5481,90 +4903,6 @@ func _view_events_code() -> void:
 	_emit("}", "", 0)
 
 
-# The match's own time scale (Match.time_scale): emitted only when simulated code writes Match.time_scale
-func _time_scale_code() -> void:
-	if not _time_scaled:
-		return
-	_emit("""
-// The match's own time scale (Match.time_scale in simulated code), the same on every machine
-namespace Godot
-{
-    singleton MatchTime
-    {
-        [Snap] float timeScale = 1.0;
-        float deltaTime;
-        float time;
-        float fixedTime;
-        double ticks;
-        float owed;
-        long steps;
-        bool fixedStep;
-    }
-
-    system MatchTimeTicks(mut MatchTime clock, Time time)
-    {
-        clock.deltaTime = clock.timeScale * time.dt;
-        clock.time = float(clock.ticks) * time.dt;
-        clock.fixedTime = float(clock.steps) * time.dt;
-        clock.ticks = clock.ticks + clock.timeScale;
-        clock.owed = clock.owed + clock.timeScale;
-        clock.fixedStep = clock.owed >= 1.0;
-        if (clock.fixedStep)
-        {
-            clock.owed = clock.owed - 1.0;
-            clock.steps = clock.steps + 1;
-        }
-    }
-
-    float MatchTimeSet(float was, float wanted)
-    {
-        if (wanted != wanted)
-        {
-            Debug.Log($"Match.time_scale can't be NaN. It stays {was}.");
-            return was;
-        }
-        if (wanted < 0.0)
-        {
-            Debug.Log($"Match.time_scale can't be {wanted}, below 0. It stays {was}.");
-            return was;
-        }
-        if (wanted > 100.0)
-        {
-            Debug.Log($"Match.time_scale can't be {wanted}, above 100. It stays {was}.");
-            return was;
-        }
-        if (wanted > 1.0) return 1.0;
-        return wanted + 0.0;
-    }
-
-    float MatchTimeWait(float seconds, float dt)
-    {
-        if (!(seconds > 0.0)) return 1.0;
-        float ticks = seconds / dt;
-        if (!(ticks < 2147483520.0)) return 2147483520.0;
-        return Math.Max(1.0, Math.Floor(ticks + 0.5));
-    }""".replace("\r", ""), "", 0)
-	if physics:
-		var hold_fn := "b2t_hold" if flat else "b3t_hold"
-		_emit("""
-    [After(MatchTimeTicks), Before(%s.Simulate)]
-    system HoldForTimeScale(MatchTime clock)
-    {
-        if (!clock.fixedStep) HoldStep();
-    }
-
-    [NativeName("%s")]
-    extern void HoldStep();""".replace("\r", "") % [box(), hold_fn], "", 0)
-	if uses_animator:
-		_emit("""
-    [After(MatchTimeTicks), Before(Animator.AnimatorStages.Step)]
-    system ScaleAnimatorForTimeScale(MatchTime clock, mut Animator.Clock animatorClock)
-    {
-        animatorClock.timeScale = clock.timeScale;
-    }""".replace("\r", ""), "", 0)
-	_emit("}", "", 0)
-
-
 # What the runner hears of Purr's own events, as predicted and as verified, for this machine's code: players joining
 # and leaving (Simulated.player_joined / player_left) and a simulated node's entity made and destroyed (its spawned /
 # destroyed). An entity's own as predicted is the match's where it has a `with` filter, the local world's without:
@@ -5590,732 +4928,19 @@ func _heard_taps() -> void:
 		_emit(_changed_taps[tk], "", 0)
 
 
-# The lines of a character's code that are for what the scripts ask of its moves: one that ends in `// @slid` is there
-# only where they read the slide collisions, and so on (_asked)
-func _only_asked(text: String) -> String:
-	var out := PackedStringArray()
-	for line in text.replace("\r", "").split("\n"):   # (a checkout's line ends aren't the text's)
-		var at := line.rfind(" // @")
-		if at < 0:
-			out.append(line)
-		elif Array(line.substr(at + 5).split("|")).any(func(a): return _asked.has(a)):
-			out.append(line.substr(0, at))
-	return "\n".join(out)
-
-
-# A CharacterBody2D's state and Godot's move_and_slide, as the match has them (notes/godot/physics2d.md, Characters):
-# its shape cast along its velocity by the tick's length, stopped where it meets something its mask has, slid along
-# that, up to `slides` times, each hit a floor, a wall or a ceiling by floor_max_angle against up_direction; kept on
-# the floor it stood on (floor_snap_length) while it doesn't go up. Box2D's cast stops a slop short of what it meets
-# (0.005 m) and says nothing of which way out where it starts that close, so a character is kept two slops away
-# (Provisional: Godot's keeps safe_margin, 0.08 pixels). The body is Box2D's kinematic one, given the speed that takes
-# it where the casts said over the step, so it pushes what it walks into; still after the step (Godot_CharacterStill).
-func _character_code() -> void:
-	var slop := 0.005 * PIXELS_PER_METER
-	if _character_masks.size() > 1:
-		_asked["mask2d"] = true
-	_emit(_only_asked("""
-// What a move met: Godot's KinematicCollision2D // @move|slid
-struct GodotCollision2D // @move|slid
-{ // @move|slid
-    bool there; // @move|slid
-    Entity entity; // @move|slid
-    float2 point; // @move|slid
-    float2 normal; // @move|slid
-    float2 travel; // @move|slid
-    float2 remainder; // @move|slid
-} // @move|slid
- // @move|slid
-// A CharacterBody2D's velocity, Godot's move_and_slide settings, the shape it's cast as and what its last move met
-component GodotCharacter2D
-{
-    float2 velocity;
-    float2 up = float2(0.0, -1.0);
-    long meets = -1; // @mask2d
-    float floorMaxAngle = 0.785398;
-    float snap = 1.0;
-    float margin = 0.08;
-    int slides = 4;
-    bool stopOnSlope = true;
-    int shape; // 0 a rectangle (size, offset), 1 a circle (radius, offset), 2 a capsule (a, b, radius)
-    float2 size;
-    float2 offset;
-    float radius;
-    float2 a;
-    float2 b;
-    bool onFloor;
-    bool onWall;
-    bool onCeiling;
-    float2 floorNormal;
-    float2 wallNormal;
-    Entity floor; // What its move in this tick left it standing on, until Godot_CharacterRides has read it
-    float2 floorVelocity; // How fast that goes, which it keeps as it leaves it
-    bool floating; // Motion Mode's Floating: no floor and no ceiling, all it meets is a wall // @float
-    float wallMinSlide; // @float
-    List<GodotCollision2D> slid; // @slid
-    float2 realVelocity; // @real
-    float2 lastMotion; // @last
-}
-
-// A character moves only by move_and_slide, in the tick it's called
-[After(Box2D.PhysicsStages.Step)]
-system Godot_CharacterStill(mut Box2D.Body body, with GodotCharacter2D)
-{
-    body.velocity = float2(0.0, 0.0);
-}
-
-// What moves under a character takes it along. Every script has run, so what they moved in this tick is known, whichever
-// ran first. What it stands on is still where the last step left it, so only what else is in the way stops it
-[Stage(Box2D.PhysicsStages.Step, -1)]
-system Godot_CharacterRides(Box2D.Physics physics, mut Box2D.Body body, mut GodotCharacter2D character, World world, Time time)
-{
-    Entity on = character.floor;
-    character.floor = default;
-    if (on == default || !world.TryGet<Box2D.Body>(on, out var under) || under.type == Box2D.BodyType.Static)
-    {
-        character.floorVelocity = float2(0.0, 0.0);
-        return;
-    }
-    float2 at = body.position + body.velocity * time.dt;
-    float2 arm = at - under.stepPosition;
-    float turned = under.angle - under.stepAngle;
-    mut float2 ride = (under.velocity + float2(-arm.y, arm.x) * under.spin) * time.dt;
-    if (turned != 0.0 || under.position != under.stepPosition)
-    {
-        float s = Math.Sin(turned);
-        float c = Math.Cos(turned);
-        ride = under.position + float2(arm.x * c - arm.y * s, arm.x * s + arm.y * c) - at;
-    }
-    character.floorVelocity = ride / time.dt;
-    if (Math.LengthSq(ride) < Godot.Characters.NoMoveSq) return;
-    mut var filter = Box2D.QueryFilter { };
-    if (world.TryGet<Box2D.CollisionFilter>(this, out var its)) filter = Box2D.QueryFilter { mask = its.mask };
-    filter.oneWay = true;
-    if (Godot.Characters.CastPast(physics, body, character, at, ride, on, out var hit, filter)) ride = ride * hit.fraction;
-    body.velocity += ride / time.dt;
-    character.realVelocity += ride / time.dt; // @real
-}
-
-namespace Godot.Characters
-{
-    const float Gap = %s; // What a character keeps between it and what it meets, in pixels
-    const float Slop = %s; // How short of what it meets a cast stops, which is Box2D's, in pixels
-    const float NoMoveSq = 0.000001; // A shorter move than this is none: its length squared, in pixels
-    const float NoNormalSq = 0.5; // A normal is 1 long, or 0 where there is none: between the two, squared
-    const float WayOutShare = 0.5; // Of the way out, in one tick: the other goes too where that's a character
-    const float AlongIt = 0.0001; // A move less far than this into something goes along it, in pixels
-
-    GodotCollision2D LastSlid(GodotCharacter2D c) // @slid
-    { // @slid
-        if (c.slid.count == 0) return default; // @slid
-        return c.slid[c.slid.count - 1]; // @slid
-    } // @slid
- // @slid
-    // As far along `motion` as it goes, after what moved it before in this tick, and what it met // @move
-    GodotCollision2D MoveAndCollide(Box2D.Physics physics, mut Box2D.Body body, GodotCharacter2D c, float2 motion, float dt, Box2D.QueryFilter meets = default) // @move
-    { // @move
-        mut var filter = meets; // @move
-        filter.oneWay = true; // @move
-        float2 from = body.position + body.velocity * dt; // @move
-        mut GodotCollision2D met = default; // @move
-        mut float2 travel = motion; // @move
-        if (Math.LengthSq(motion) < NoMoveSq) return met; // @move
-        if (CastCharacter(physics, body, c, from, motion, out var hit, filter)) // @move
-        { // @move
-            float2 n = StartsIn(hit) ? -Math.Normalize(motion) : hit.normal; // @move
-            if (Math.Dot(n, motion) < 0.0) // @move
-            { // @move
-                travel = motion * hit.fraction + n * Slop; // @move
-                met = GodotCollision2D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = motion - travel }; // @move
-            } // @move
-        } // @move
-        body.velocity += travel / dt; // @move
-        return met; // @move
-    } // @move
- // @move
-    bool CastCharacter(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, out Box2D.RayHit hit, Box2D.QueryFilter filter)
-    {
-        if (c.shape == 1) return physics.Cast(Box2D.Circle { radius = c.radius, offset = c.offset }, from, body.angle, from + motion, out hit, body, false, filter);
-        if (c.shape == 2) return physics.Cast(Box2D.Capsule { a = c.a, b = c.b, radius = c.radius }, from, body.angle, from + motion, out hit, body, false, filter);
-        return physics.Cast(Box2D.Box { size = c.size, offset = c.offset }, from, body.angle, from + motion, out hit, body, false, filter);
-    }
-
-    // All of what it meets on that way, the nearest first
-    bool CastAllCharacter(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, out List<Box2D.RayHit> hits, Box2D.QueryFilter filter)
-    {
-        if (c.shape == 1) return physics.CastAll(Box2D.Circle { radius = c.radius, offset = c.offset }, from, body.angle, from + motion, out hits, body, false, filter);
-        if (c.shape == 2) return physics.CastAll(Box2D.Capsule { a = c.a, b = c.b, radius = c.radius }, from, body.angle, from + motion, out hits, body, false, filter);
-        return physics.CastAll(Box2D.Box { size = c.size, offset = c.offset }, from, body.angle, from + motion, out hits, body, false, filter);
-    }
-
-    // It starts in what it met, or as close as a slop to it: no normal says which way is out
-    bool StartsIn(Box2D.RayHit hit)
-    {
-        return Math.LengthSq(hit.normal) < NoNormalSq;
-    }
-
-    // The shortest way out of a part it starts in to the gap it keeps, a share of it: from where it is, as the last step left the part
-    float2 WayOutOf(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, Entity part)
-    {
-        var apart = physics.Distance(body, at, body.angle, part);
-        float2 n = apart.overlapped ? -apart.normal : apart.normal;
-        // No step has had it yet, so nothing says which way is out
-        if (!apart.valid || Math.LengthSq(n) < NoNormalSq) return c.up * Gap;
-        return n * ((Gap - apart.distance) * WayOutShare);
-    }
-
-    float2 NormalOf(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, Box2D.RayHit hit)
-    {
-        return StartsIn(hit) ? Math.Normalize(WayOutOf(physics, body, c, at, hit.part)) : hit.normal;
-    }
-
-    // The way out of all it starts in, as far as nothing else is in the way: between two on either side of it
-    float2 WayOut(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 at, float2 motion, Box2D.QueryFilter filter)
-    {
-        mut float2 least = float2(0.0, 0.0);
-        mut float2 most = float2(0.0, 0.0);
-        CastAllCharacter(physics, body, c, at, motion, out var inside, filter);
-        foreach (var each in inside)
-        {
-            if (!StartsIn(each)) continue;
-            float2 wayOut = WayOutOf(physics, body, c, at, each.part);
-            least = Math.Min(least, wayOut);
-            most = Math.Max(most, wayOut);
-        }
-        float2 way = least + most;
-        if (Math.LengthSq(way) < NoMoveSq) return way;
-        CastAllCharacter(physics, body, c, at, way, out var ahead, filter);
-        foreach (var each in ahead)
-        {
-            if (!StartsIn(each)) return way * each.fraction + each.normal * (Gap - Slop);
-        }
-        return way;
-    }
-
-    // As CastCharacter, but on past `on`, and past what it starts in where it goes out of it
-    bool CastPast(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, float2 from, float2 motion, Entity on, out Box2D.RayHit hit, Box2D.QueryFilter filter)
-    {
-        if (!CastCharacter(physics, body, c, from, motion, out hit, filter)) return false;
-        if (hit.entity != on && !StartsIn(hit)) return true;
-        CastAllCharacter(physics, body, c, from, motion, out var hits, filter);
-        foreach (var each in hits)
-        {
-            if (each.entity == on || StartsIn(each) && Math.Dot(NormalOf(physics, body, c, from, each), motion) > -AlongIt) continue;
-            hit = each;
-            return true;
-        }
-        hit = default;
-        return false;
-    }
-
-    // What the next piece of its move meets, once it's out of what it starts in
-    bool Meets(Box2D.Physics physics, Box2D.Body body, GodotCharacter2D c, mut float2 at, float2 motion, mut bool freed, out Box2D.RayHit hit, Box2D.QueryFilter filter)
-    {
-        if (!CastCharacter(physics, body, c, at, motion, out hit, filter)) return false;
-        if (!StartsIn(hit)) return true;
-        if (!freed) at += WayOut(physics, body, c, at, motion, filter);
-        freed = true;
-        return CastPast(physics, body, c, at, motion, default, out hit, filter);
-    }
-
-    bool MoveAndSlide(Box2D.Physics physics, mut Box2D.Body body, mut GodotCharacter2D c, float dt, Box2D.QueryFilter meets = default)
-    {
-        mut var filter = meets;
-        filter.oneWay = true; // Up through a one-way platform, and onto it
-        if (c.floating) return MoveFloating(physics, body, c, dt, filter); // @float
-        float floor = Math.Cos(c.floorMaxAngle) - 0.0001;
-        bool was = c.onFloor;
-        c.onFloor = false;
-        c.onWall = false;
-        c.onCeiling = false;
-        mut bool collided = false;
-        mut float2 at = body.position;
-        mut float2 motion = c.velocity * dt;
-        mut bool freed = false; // It's been moved out of what it started in
-        c.slid.Clear(); // @slid
-        c.lastMotion = float2(0.0, 0.0); // @last
-        for (mut int i = 0; i < c.slides; i++)
-        {
-            if (Math.LengthSq(motion) < NoMoveSq) break;
-            if (!Meets(physics, body, c, at, motion, freed, out var hit, filter))
-            {
-                c.lastMotion = motion; // @last
-                at += motion;
-                break;
-            }
-            collided = true;
-            float2 n = NormalOf(physics, body, c, at, hit);
-            float2 travel = motion * hit.fraction + hit.normal * (Gap - Slop);
-            at += travel;
-            mut float2 rest = motion * (1.0 - hit.fraction);
-            c.lastMotion = travel; // @last
-            c.slid.Add(GodotCollision2D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = rest }); // @slid
-            float up = Math.Dot(n, c.up);
-            if (up >= floor)
-            {
-                c.onFloor = true;
-                c.floorNormal = n;
-                c.floor = hit.entity;
-                // What pulls it down doesn't slide it down a floor
-                if (c.stopOnSlope && Math.Dot(rest, c.up) < 0.0) rest -= c.up * Math.Dot(rest, c.up);
-            }
-            else if (-up >= floor)
-            {
-                c.onCeiling = true;
-            }
-            else
-            {
-                c.onWall = true;
-                c.wallNormal = n;
-            }
-            motion = rest - n * Math.Dot(rest, n);
-            float into = Math.Dot(c.velocity, n);
-            if (into < 0.0) c.velocity -= n * into;
-        }
-        // On the floor it stood on, while it doesn't go up: down to it by as much as floor_snap_length
-        if (!c.onFloor && was && Math.Dot(c.velocity, c.up) <= 0.0)
-        {
-            float2 down = c.up * -(c.snap + Gap);
-            bool met = Meets(physics, body, c, at, down, freed, out var under, filter);
-            float2 n = met ? NormalOf(physics, body, c, at, under) : float2(0.0, 0.0);
-            if (met && Math.Dot(n, c.up) >= floor)
-            {
-                at += down * under.fraction + under.normal * (Gap - Slop);
-                c.onFloor = true;
-                c.floorNormal = n;
-                c.floor = under.entity;
-            }
-        }
-        body.velocity = (at - body.position) / dt;
-        if (was && !c.onFloor)
-        {
-            // It jumps or walks off with the speed of what it stood on (Platform On Leave: Add Velocity)
-            c.velocity += c.floorVelocity;
-            body.velocity += c.floorVelocity;
-        }
-        c.realVelocity = body.velocity; // @real
-        return collided;
-    }""" % [_float(2.0 * slop), _float(slop)]) + _floating(true) + "\n}", "", 0)
-
-
-func _character_3d_code() -> void:
-	_emit(_only_asked("""
-// What a move met: Godot's KinematicCollision3D // @move|slid
-struct GodotCollision3D // @move|slid
-{ // @move|slid
-    bool there; // @move|slid
-    Entity entity; // @move|slid
-    float3 point; // @move|slid
-    float3 normal; // @move|slid
-    float3 travel; // @move|slid
-    float3 remainder; // @move|slid
-} // @move|slid
- // @move|slid
-// A CharacterBody3D's velocity, Godot's move_and_slide settings, the shape it's cast as and what its last move met
-component GodotCharacter3D
-{
-    float3 velocity;
-    float3 up = float3(0.0, 1.0, 0.0);
-    float floorMaxAngle = 0.785398;
-    long meets = -1; // What its mask has, of the bodies' layers (Box3D.QueryFilter's mask), -1 for every body
-    float snap = 0.1;
-    float margin = 0.001;
-    int slides = 4;
-    bool stopOnSlope = true;
-    int shape = 2; // 0 a box (size, offset), 1 a sphere (radius, offset), 2 a capsule (radius, height, offset)
-    float3 size = float3(1.0, 2.0, 1.0);
-    float3 offset;
-    float radius = 0.5;
-    float height = 2.0;
-    bool onFloor;
-    bool onWall;
-    bool onCeiling;
-    float3 floorNormal;
-    float3 wallNormal;
-    Entity floor; // What its move in this tick left it standing on, until Godot_Character3DRides has read it
-    float3 floorVelocity; // How fast that goes, which it keeps as it leaves it
-    bool floating; // Motion Mode's Floating: no floor and no ceiling, all it meets is a wall // @float
-    float wallMinSlide; // @float
-    List<GodotCollision3D> slid; // @slid
-    float3 realVelocity; // @real
-    float3 lastMotion; // @last
-}
-
-// A 3D character moves only by move_and_slide, in the tick it's called
-[After(Box3D.PhysicsStages.Step)]
-system Godot_Character3DStill(mut Box3D.Body body, with GodotCharacter3D)
-{
-    body.velocity = float3(0.0, 0.0, 0.0);
-}
-
-// What moves under a character takes it along. Every script has run, so what they moved in this tick is known, whichever
-// ran first. What it stands on is still where the last step left it, so only what else is in the way stops it
-[Stage(Box3D.PhysicsStages.Step, -1)]
-system Godot_Character3DRides(Box3D.Physics physics, mut Box3D.Body body, mut GodotCharacter3D character, World world, Time time,
-    query (with Box3D.Target, Box3D.Body obstacle, Box3D.Box box, without Box3D.Off, without Far) boxes)
-{
-    Entity support = character.floor;
-    GodotRide3D(physics, body, character, world, time);
-    if (character.shape != 2 || body.rotation.value.x != 0 || body.rotation.value.z != 0) return;
-    mut var filter = Box3D.QueryFilter { };
-    if (character.meets != -1) filter = Box3D.QueryFilter { category = 0x4000000000000000, mask = character.meets };
-    foreach (var row in boxes)
-    {
-        if (row.entity == support || row.obstacle.id == body.id) continue;
-        float3 at = body.position + body.velocity * time.dt;
-        float3 push = Box3D.IncomingCapsulePush(world, row.entity, row.obstacle, row.box,
-            at + Math.Rotate(body.rotation, character.offset), character.radius, character.height, filter);
-        if (Math.LengthSq(push) < 0.00000001) continue;
-        float length = Math.Length(push);
-        float reach = length + 0.008;
-        float fraction = Godot.Characters3D.Travel(physics, body, character, at, push * (reach / length), row.entity);
-        float3 speed = push * Math.Min(1.0, fraction * reach / length) / time.dt;
-        body.velocity += speed;
-        character.realVelocity += speed; // @real
-    }
-}
-
-void GodotRide3D(Box3D.Physics physics, mut Box3D.Body body, mut GodotCharacter3D character, World world, Time time)
-{
-    Entity on = character.floor;
-    character.floor = default;
-    if (on == default || !world.TryGet<Box3D.Body>(on, out var under) || under.type == Box3D.BodyType.Static)
-    {
-        character.floorVelocity = float3(0.0, 0.0, 0.0);
-        return;
-    }
-    float3 at = body.position + body.velocity * time.dt;
-    float3 arm = at - under.stepPosition;
-    mut float3 ride = (under.velocity + Math.Cross(under.angularVelocity, arm)) * time.dt;
-    if (under.position != under.stepPosition || under.rotation.value != under.stepRotation.value)
-    {
-        ride = under.position + Math.Rotate(under.rotation, Math.Rotate(Math.Inverse(under.stepRotation), arm)) - at;
-    }
-    character.floorVelocity = ride / time.dt;
-    if (Math.LengthSq(ride) < 0.00000001) return;
-    ride *= Godot.Characters3D.Travel(physics, body, character, at, ride, on);
-    body.velocity += ride / time.dt;
-    character.realVelocity += ride / time.dt; // @real
-}
-
-namespace Godot.Characters3D
-{
-    GodotCollision3D LastSlid(GodotCharacter3D c) // @slid
-    { // @slid
-        if (c.slid.count == 0) return default; // @slid
-        return c.slid[c.slid.count - 1]; // @slid
-    } // @slid
- // @slid
-    // As far along `motion` as it goes, after what moved it before in this tick, and what it met // @move
-    GodotCollision3D MoveAndCollide(Box3D.Physics physics, mut Box3D.Body body, GodotCharacter3D c, float3 motion, float dt) // @move
-    { // @move
-        float3 from = body.position + body.velocity * dt; // @move
-        mut GodotCollision3D met = default; // @move
-        mut float3 travel = motion; // @move
-        if (Math.LengthSq(motion) < 0.0000000001) return met; // @move
-        if (CastCharacter(physics, body, c, from, motion, out var hit)) // @move
-        { // @move
-            float3 n = Math.LengthSq(hit.normal) < 0.5 ? -Math.Normalize(motion) : hit.normal; // @move
-            if (Math.Dot(n, motion) < 0.0) // @move
-            { // @move
-                travel = motion * hit.fraction + n * Math.Max(c.margin, 0.002); // @move
-                met = GodotCollision3D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = motion - travel }; // @move
-            } // @move
-        } // @move
-        body.velocity += travel / dt; // @move
-        return met; // @move
-    } // @move
- // @move
-    // The old platform pose can hide a wall. Only collect more hits if the closest is the support itself.
-    float Travel(Box3D.Physics physics, Box3D.Body body, GodotCharacter3D c, float3 at, float3 ride, Entity on)
-    {
-        if (!CastCharacter(physics, body, c, at, ride, out var hit)) return 1.0;
-        float skin = Math.Max(c.margin, c.shape == 0 ? 0.002 : 0.008);
-        if (hit.entity != on) return Math.Max(0.0, hit.fraction - skin / Math.Length(ride));
-        mut var filter = Box3D.QueryFilter { };
-        if (c.meets != -1) filter = Box3D.QueryFilter { category = 0x4000000000000000, mask = c.meets };
-        mut List<Box3D.RayHit> hits = [];
-        if (c.shape == 1) physics.CastAll(Box3D.Sphere { radius = c.radius, offset = c.offset }, at, body.rotation, at + ride, out hits, body, false, filter);
-        else if (c.shape == 2) physics.CastAll(Box3D.Capsule { radius = c.radius, height = c.height, offset = c.offset }, at, body.rotation, at + ride, out hits, body, false, filter);
-        else physics.CastAll(Box3D.Box { size = c.size, offset = c.offset }, at, body.rotation, at + ride, out hits, body, false, filter);
-        foreach (var other in hits)
-        {
-            if (other.entity == on) continue;
-            return Math.Max(0.0, other.fraction - skin / Math.Length(ride));
-        }
-        return 1.0;
-    }
-
-    bool CastCharacter(Box3D.Physics physics, Box3D.Body body, GodotCharacter3D c, float3 from, float3 motion, out Box3D.RayHit hit)
-    {
-        mut var filter = Box3D.QueryFilter { };
-        if (c.meets != -1) filter = Box3D.QueryFilter { category = 0x4000000000000000, mask = c.meets };
-        if (c.shape == 1) return physics.Cast(Box3D.Sphere { radius = c.radius, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
-        if (c.shape == 2) return physics.Cast(Box3D.Capsule { radius = c.radius, height = c.height, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
-        return physics.Cast(Box3D.Box { size = c.size, offset = c.offset }, from, body.rotation, from + motion, out hit, body, false, true, filter);
-    }
-
-    bool MoveAndSlide(Box3D.Physics physics, mut Box3D.Body body, mut GodotCharacter3D c, float dt)
-    {
-        if (c.floating) return MoveFloating(physics, body, c, dt); // @float
-        // Rounded shape casts target 5 mm inside the surface, with 1.25 mm tolerance.
-        float gap = Math.Max(c.margin, 0.002);
-        float skin = c.shape == 0 ? gap : Math.Max(gap, 0.008);
-        float floor = Math.Cos(c.floorMaxAngle) - 0.0001;
-        bool was = c.onFloor;
-        bool sliding = c.onWall && Math.Dot(c.wallNormal, c.up) > 0.0;
-        bool jumping = Math.Dot(c.velocity, c.up) > 0.0;
-        c.onFloor = false;
-        c.onWall = false;
-        c.onCeiling = false;
-        mut bool collided = false;
-        mut bool recovered = false;
-        mut float3 at = body.position;
-        mut float3 motion = c.velocity * dt;
-        c.slid.Clear(); // @slid
-        c.lastMotion = float3(0.0, 0.0, 0.0); // @last
-        for (mut int i = 0; i < c.slides; i++)
-        {
-            if (Math.LengthSq(motion) < 0.000001) break;
-            bool met = CastCharacter(physics, body, c, at, motion, out var hit);
-            if (!met)
-            {
-                c.lastMotion = motion; // @last
-                at += motion;
-                break;
-            }
-            collided = true;
-            if (Math.LengthSq(hit.normal) < 0.5)
-            {
-                if (!recovered && c.snap > 0.0 && Math.Dot(motion, c.up) <= 0.0)
-                {
-                    mut float3 rise = c.up * Math.Min(c.snap, 0.05);
-                    mut bool found = CastCharacter(physics, body, c, at + rise, -rise, out mut var support);
-                    if (i == 0 && c.shape == 2 && c.radius > 0.05 && found
-                        && support.entity == hit.entity && support.part == hit.part && Math.LengthSq(support.normal) < 0.5)
-                    {
-                        rise = c.up * Math.Min(c.radius, 0.25);
-                        found = CastCharacter(physics, body, c, at + rise, -rise, out support);
-                    }
-                    if (found
-                        && support.entity == hit.entity && support.part == hit.part
-                        && Math.LengthSq(support.normal) >= 0.5 && Math.Dot(support.normal, c.up) >= floor)
-                    {
-                        recovered = true;
-                        at += rise * (1.0 - support.fraction) + c.up * gap;
-                        continue;
-                    }
-                }
-                float3 hMotion = motion - c.up * Math.Dot(motion, c.up);
-                if (Math.LengthSq(hMotion) > 0.000001)
-                {
-                    float3 back = -Math.Normalize(hMotion);
-                    at += back * (gap * 2.0);
-                    c.lastMotion = back * (gap * 2.0); // @last
-                    c.slid.Add(GodotCollision3D { there = true, entity = hit.entity, point = hit.point, normal = back, travel = back * (gap * 2.0), remainder = motion }); // @slid
-                    c.onWall = true;
-                    c.wallNormal = back;
-                    float intoW = Math.Dot(c.velocity, back);
-                    if (intoW < 0.0) c.velocity -= back * intoW;
-                    motion = c.up * Math.Dot(motion, c.up);
-                    continue;
-                }
-                if (!recovered)
-                {
-                    recovered = true;
-                    float3 lifted = at + c.up * (gap * 2.0);
-                    bool stillIn = CastCharacter(physics, body, c, lifted, motion, out var checkHit);
-                    if (!stillIn || Math.LengthSq(checkHit.normal) >= 0.5)
-                    {
-                        at = lifted;
-                        continue;
-                    }
-                }
-                break;
-            }
-            float3 n = hit.normal;
-            float up = Math.Dot(n, c.up);
-            if (up >= floor && c.stopOnSlope && Math.LengthSq(motion - c.up * Math.Dot(motion, c.up)) < 0.000001)
-            {
-                c.onFloor = true;
-                c.floorNormal = n;
-                c.floor = hit.entity;
-                float downDist = -Math.Dot(motion, c.up) * hit.fraction - skin;
-                if (downDist > 0.0) at -= c.up * downDist;
-                c.lastMotion = c.up * -Math.Max(downDist, 0.0); // @last
-                c.slid.Add(GodotCollision3D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = c.up * -Math.Max(downDist, 0.0), remainder = motion * (1.0 - hit.fraction) }); // @slid
-                float intoF = Math.Dot(c.velocity, c.up);
-                if (intoF < 0.0) c.velocity -= c.up * intoF;
-                break;
-            }
-            at += motion * hit.fraction + n * skin;
-            mut float3 rest = motion * (1.0 - hit.fraction);
-            c.lastMotion = motion * hit.fraction + n * skin; // @last
-            c.slid.Add(GodotCollision3D { there = true, entity = hit.entity, point = hit.point, normal = n, travel = motion * hit.fraction + n * skin, remainder = rest }); // @slid
-            if (up >= floor)
-            {
-                c.onFloor = true;
-                c.floorNormal = n;
-                c.floor = hit.entity;
-                if (c.stopOnSlope && Math.Dot(rest, c.up) < 0.0) rest -= c.up * Math.Dot(rest, c.up);
-            }
-            else if (-up >= floor)
-            {
-                c.onCeiling = true;
-            }
-            else
-            {
-                c.onWall = true;
-                c.wallNormal = n;
-            }
-            motion = rest - n * Math.Dot(rest, n);
-            float into = Math.Dot(c.velocity, n);
-            if (into < 0.0) c.velocity -= n * into;
-        }
-        if (!c.onFloor && Math.Dot(c.velocity, c.up) <= 0.0)
-        {
-            float probe = was ? (c.snap + skin) : (skin * 2.0);
-            float3 down = c.up * -probe;
-            mut Box3D.RayHit under = default;
-            mut bool met = CastCharacter(physics, body, c, at, down, out under);
-            mut float distance = under.fraction * probe;
-            // A turning seam can enter the cast tolerance. Confirm the same part from above.
-            if ((was || sliding) && met && Math.LengthSq(under.normal) < 0.5 && c.snap > 0.0)
-            {
-                float lift = Math.Min(c.snap, 0.05);
-                if (CastCharacter(physics, body, c, at + c.up * lift, down - c.up * lift, out var surface)
-                    && surface.entity == under.entity && surface.part == under.part)
-                {
-                    under = surface;
-                    distance = surface.fraction * (probe + lift) - lift;
-                }
-            }
-            // A steep edge can mask the floor. Keep the rounded shape clear of the edge and probe again.
-            if (was && met && c.snap > 0.0 && c.shape != 0)
-            {
-                float slope = Math.Dot(under.normal, c.up);
-                if (slope > 0.0 && slope < floor && distance * slope < skin)
-                {
-                    float3 away = under.normal * (skin - distance * slope);
-                    at += away * Travel(physics, body, c, at, away, under.entity);
-                    met = CastCharacter(physics, body, c, at, down, out under);
-                    distance = under.fraction * probe;
-                }
-            }
-            if (met && Math.LengthSq(under.normal) >= 0.5 && Math.Dot(under.normal, c.up) >= floor)
-            {
-                float drop = distance - skin;
-                if (drop > 0.0) at -= c.up * drop;
-                else if (was && c.snap > 0.0 && drop < -0.00001)
-                {
-                    float3 rise = c.up * Math.Min(-drop, c.snap);
-                    at += rise * Travel(physics, body, c, at, rise, under.entity);
-                }
-                c.onFloor = true;
-                c.floorNormal = under.normal;
-                c.floor = under.entity;
-            }
-            else if (sliding && met && c.shape != 0 && Math.LengthSq(under.normal) >= 0.5)
-            {
-                // A steep facet still needs clearance when a short fall ends inside the cast tolerance.
-                float slope = Math.Dot(under.normal, c.up);
-                float missing = skin - distance * slope;
-                if (slope > 0.0 && missing > 0.0 && (distance < 0.0 || Math.Dot(at - body.position, under.normal) < 0.0))
-                {
-                    float3 away = under.normal * missing;
-                    at += away * Travel(physics, body, c, at, away, under.entity);
-                }
-            }
-        }
-        // Sliding uphill changes this step's displacement, not the next step's jump speed.
-        if (c.onFloor && !jumping && Math.Dot(c.velocity, c.up) > 0.0) c.velocity -= c.up * Math.Dot(c.velocity, c.up);
-        body.velocity = (at - body.position) / dt;
-        if (was && !c.onFloor)
-        {
-            // It jumps or walks off with the speed of what it stood on (Platform On Leave: Add Velocity)
-            c.velocity += c.floorVelocity;
-            float3 inherited = c.floorVelocity * dt;
-            if (Math.LengthSq(inherited) >= 0.00000001)
-                body.velocity += c.floorVelocity * Travel(physics, body, c, at, inherited, default);
-            else body.velocity += c.floorVelocity;
-        }
-        c.realVelocity = body.velocity; // @real
-        return collided;
-    }""") + _floating(false) + "\n}", "", 0)
-
-
-# Godot's move_and_slide in Floating motion mode, for a character in 2D or 3D, where a scene has one: stopped where it
-# meets something, then along it with the length its move had left, the speed kept as the script set it; not along what
-# it meets more squarely than wall_min_slide_angle
-func _floating(is_flat: bool) -> String:
-	if not _asked.has("float"):
-		return ""
-	var text := _only_asked("""
-
-    bool MoveFloating(@Box@.Physics physics, mut @Box@.Body body, mut GodotCharacter@D@ c, float dt@takes@)
-    {
-        c.onFloor = false;
-        c.onWall = false;
-        c.onCeiling = false;
-        c.floor = default;
-        mut bool collided = false;
-        mut @float@ at = body.position;
-        mut @float@ motion = c.velocity * dt;
-        c.slid.Clear(); // @slid
-        c.lastMotion = default; // @last
-        for (mut int i = 0; i < c.slides; i++)
-        {
-            float length = Math.Length(motion);
-            if (length < 0.00001) break;
-            if (!CastCharacter(physics, body, c, at, motion, out var hit@gives@))
-            {
-                c.lastMotion = motion; // @last
-                at += motion;
-                break;
-            }
-            collided = true;
-            // It starts touching something: back the way it came, as nothing says which way out is
-            bool touching = Math.LengthSq(hit.normal) < 0.5;
-            @float@ n = touching ? motion / -length : hit.normal;
-            // As far as leaves the gap it keeps, or out to it: what's left of the move is slid, so the gap costs no speed
-            float gap = @gap@;
-            float facing = Math.Max(-Math.Dot(n, motion), 0.00001); // How much nearer the whole move takes it
-            float near = touching ? 0.0 : hit.fraction * facing;
-            float went = Math.Max(near - gap, 0.0) / facing;
-            @float@ travel = motion * went + n * Math.Max(gap - near, 0.0);
-            @float@ rest = motion * (1.0 - went);
-            at += travel;
-            c.lastMotion = travel; // @last
-            c.slid.Add(GodotCollision@D@ { there = true, entity = hit.entity, point = hit.point, normal = n, travel = travel, remainder = rest }); // @slid
-            c.onWall = true;
-            c.wallNormal = n;
-            if (c.wallMinSlide > 0.0 && -Math.Dot(n, c.velocity) > Math.Cos(c.wallMinSlide + 0.01) * Math.Length(c.velocity)) break;
-            @float@ along = rest - n * Math.Dot(rest, n);
-            float left = Math.Length(along);
-            if (left < 0.00001) break;
-            motion = i == 0 ? along * (length * (1.0 - went) / left) : along;
-            if (Math.Dot(motion, c.velocity) <= 0.0) break;
-        }
-        body.velocity = (at - body.position) / dt;
-        c.realVelocity = body.velocity; // @real
-        return collided;
-    }""")
-	var gap := _float(0.005 * PIXELS_PER_METER) if is_flat else "Math.Max(c.margin, 0.002)"
-	var parts := {"@Box@": "Box2D" if is_flat else "Box3D", "@D@": "2D" if is_flat else "3D", "@float@": "float2" if is_flat else "float3", "@gap@": gap,
-		"@takes@": ", Box2D.QueryFilter filter" if is_flat else "", "@gives@": ", filter" if is_flat else ""}
-	for part in parts:
-		text = text.replace(part, parts[part])
-	return text
-
-
 func _godot_helpers() -> void:
 	if _helpers_used.is_empty() and _extra_helpers.is_empty() and _body_tags.is_empty():
 		return
+	var before := _out.size()
 	_emit("\n// What the scripts call of Godot's nodes, on another entity\nnamespace Godot\n{", "", 0)
+	var opened := _out.size()
 	for tag in _body_tags:
-		_emit("    component %s { }" % tag, "", 0)
+		if tag != "Area":   # which is packages/godot's
+			_emit("    component %s { }" % tag, "", 0)
+	# `Expected(e);` is for a helper that would stay silent of a node that isn't there: purrc says so at the script's line,
+	# where nothing tested it (notes/language/untested.md)
 	if _helpers_used.has("OwnerOf"):
-		_emit("    PlayerID OwnerOf(World world, Entity e)\n    {\n        if (world.TryGet<Owner>(e, out var o)) return o.player;\n        return default;\n    }", "", 0)
+		_emit("    PlayerID OwnerOf(World world, Entity e)\n    {\n        Expected(e);\n        if (world.TryGet<Owner>(e, out var o)) return o.player;\n        return default;\n    }", "", 0)
 	if _helpers_used.has("IsPhysicsBody"):
 		_emit("    bool IsPhysicsBody(World world, Entity e)\n    {\n        return world.Has<%s.Body>(e) && !world.Has<Godot.Area>(e);\n    }" % box(), "", 0)
 	if _helpers_used.has("TurnBack"):
@@ -6327,14 +4952,14 @@ func _godot_helpers() -> void:
 		_emit("    float3 Within(World world, Entity e, Transform t, float3 p) // Node3D.to_local: p by the node's own axes\n    {\n        var above = world.ParentToWorld(e);\n        float3 x = t.localRotation * float3(t.localScale.x, 0.0, 0.0);\n        float3 y = t.localRotation * float3(0.0, t.localScale.y, 0.0);\n        float3 z = t.localRotation * float3(0.0, 0.0, t.localScale.z);\n        float3 a = above.c0.xyz * x.x + above.c1.xyz * x.y + above.c2.xyz * x.z;\n        float3 b = above.c0.xyz * y.x + above.c1.xyz * y.y + above.c2.xyz * y.z;\n        float3 c = above.c0.xyz * z.x + above.c1.xyz * z.y + above.c2.xyz * z.z;\n        float3 o = t.localPosition;\n        float3 d = p - (above.c3.xyz + above.c0.xyz * o.x + above.c1.xyz * o.y + above.c2.xyz * o.z);\n        float3 bc = Math.Cross(b, c);\n        return float3(Math.Dot(d, bc), Math.Dot(d, Math.Cross(c, a)), Math.Dot(d, Math.Cross(a, b))) / Math.Dot(a, bc);\n    }", "", 0)
 	var wheels := func(helper: String) -> String: return PurrLowerVehicle.placed(helper) if uses_vehicles else ""
 	if _helpers_used.has("WithinOf"):
-		_emit("    float3 WithinOf(World world, Entity e, float3 p)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return Godot.Within(world, e, t, p);\n        return default;\n    }" % (("        if (world.TryGet<Box3D.Body>(e, out var b)) return Math.Inverse(b.rotation) * (p - b.position);\n" if physics else "") + wheels.call("WithinOf")), "", 0)
+		_emit("    float3 WithinOf(World world, Entity e, float3 p)\n    {\n        Expected(e);\n%s        if (world.TryGet<Transform>(e, out var t)) return Godot.Within(world, e, t, p);\n        return default;\n    }" % (("        if (world.TryGet<Box3D.Body>(e, out var b)) return Math.Inverse(b.rotation) * (p - b.position);\n" if physics else "") + wheels.call("WithinOf")), "", 0)
 	var of_body := "        if (world.TryGet<Box3D.Body>(e, out var b)) return b.rotation * v;\n" if physics else ""
 	if _helpers_used.has("BasisOf"):
-		_emit("    float3 BasisOf(World world, Entity e, float3 v)\n    {\n%s        if (world.TryGet<Transform>(e, out var t)) return t.localRotation * (t.localScale * v);\n        return default;\n    }" % (of_body + wheels.call("BasisOf")), "", 0)
+		_emit("    float3 BasisOf(World world, Entity e, float3 v)\n    {\n        Expected(e);\n%s        if (world.TryGet<Transform>(e, out var t)) return t.localRotation * (t.localScale * v);\n        return default;\n    }" % (of_body + wheels.call("BasisOf")), "", 0)
 	if _helpers_used.has("GlobalBasisOf"):
-		_emit("    float3 GlobalBasisOf(World world, Entity e, float3 v)\n    {\n%s        if (!world.Has<Transform>(e)) return default;\n        var at = world.LocalToWorld(e);\n        return at.c0.xyz * v.x + at.c1.xyz * v.y + at.c2.xyz * v.z;\n    }" % (of_body + wheels.call("GlobalBasisOf")), "", 0)
+		_emit("    float3 GlobalBasisOf(World world, Entity e, float3 v)\n    {\n        Expected(e);\n%s        if (!world.Has<Transform>(e)) return default;\n        var at = world.LocalToWorld(e);\n        return at.c0.xyz * v.x + at.c1.xyz * v.y + at.c2.xyz * v.z;\n    }" % (of_body + wheels.call("GlobalBasisOf")), "", 0)
 	if _helpers_used.has("GlobalRotationOf"):
-		_emit("    quaternion GlobalRotationOf(World world, Entity e)\n    {\n%s        if (!world.Has<Transform>(e)) return quaternion.identity;\n        var at = world.LocalToWorld(e);\n        return quaternion.LookRotation(at.c2.xyz, at.c1.xyz);\n    }" % (of_body.replace("b.rotation * v", "b.rotation") + wheels.call("GlobalRotationOf")), "", 0)
+		_emit("    quaternion GlobalRotationOf(World world, Entity e)\n    {\n        Expected(e);\n%s        if (!world.Has<Transform>(e)) return quaternion.identity;\n        var at = world.LocalToWorld(e);\n        return quaternion.LookRotation(at.c2.xyz, at.c1.xyz);\n    }" % (of_body.replace("b.rotation * v", "b.rotation") + wheels.call("GlobalRotationOf")), "", 0)
 	# Another 2D node's place and angle: a body's is its body's (in the world, under nothing), any other's its
 	# Transform's, the world's through LocalToWorld (zero once it's gone)
 	var body_2d := "        if (world.TryGet<Box2D.Body>(e, out var b)) return b.%s;\n" if flat else ""
@@ -6345,7 +4970,7 @@ func _godot_helpers() -> void:
 	for name in reads_2d:
 		if _helpers_used.has(name):
 			var r: Array = reads_2d[name]
-			_emit("    %s %s(World world, Entity e)\n    {\n%s        %s\n        return %s;\n    }" % [r[0], name, body_2d % r[1] if flat else "", r[2], r[3]], "", 0)
+			_emit("    %s %s(World world, Entity e)\n    {\n        Expected(e);\n%s        %s\n        return %s;\n    }" % [r[0], name, body_2d % r[1] if flat else "", r[2], r[3]], "", 0)
 	var set_body_2d := "        if (world.Has<Box2D.Body>(e))\n        {\n            world.Edit<Box2D.Body>(e, b) { b.%s = v; }\n            return;\n        }\n" if flat else ""
 	var sets_2d := {"SetPositionOf2D": ["float2", "position", "", "t.position = float3(v.x, v.y, t.position.z);"],
 		"SetLocalPositionOf2D": ["float2", "position", "", "t.localPosition = float3(v.x, v.y, t.localPosition.z);"],
@@ -6365,7 +4990,7 @@ func _godot_helpers() -> void:
 		if _helpers_used.has(name):
 			var p: Array = places[name]
 			var body: String = (("        if (world.TryGet<Box3D.Body>(e, out var b)) return b.%s;\n" % p[1]) if physics else "") + wheels.call(name)
-			_emit("    %s %s(World world, Entity e)\n    {\n%s        %s\n        return %s;\n    }" % [
+			_emit("    %s %s(World world, Entity e)\n    {\n        Expected(e);\n%s        %s\n        return %s;\n    }" % [
 				p[0], name, body, p[2], "quaternion.identity" if p[0] == "quaternion" else "default"], "", 0)
 	# Another node's place set: its body's (a body is in the world, under nothing), or its Transform's
 	var sets := {"SetPositionOf": ["float3", "position", "position"], "SetLocalPositionOf": ["float3", "position", "localPosition"],
@@ -6379,11 +5004,13 @@ func _godot_helpers() -> void:
 	for key in _calls:
 		_emit(_calls[key], "", 0)
 	if _helpers_used.has("Impulse"):
-		_emit("    void Impulse(mut World world, Entity e, %s impulse)\n    {\n        if (world.Has<%s.Body>(e)) world.Edit<%s.Body>(e, b) { b.impulse += impulse; }\n    }" % ["float2" if flat else "float3", box(), box()], "", 0)
+		_emit("    void Impulse(mut World world, Entity e, %s impulse)\n    {\n        Expected(e);\n        if (world.Has<%s.Body>(e)) world.Edit<%s.Body>(e, b) { b.impulse += impulse; }\n    }" % ["float2" if flat else "float3", box(), box()], "", 0)
 	for key in _extra_helpers:
 		_emit(_extra_helpers[key], "", 0)
-	if not _layer_ops.is_empty():
-		_emit("@@layer-filters@@", "", 0)   # Filter(layer, mask, area), written when every layer is known (_resolve_filters)
+	if _out.size() == opened:   # All it uses is packages/godot's own
+		_out.resize(before)
+		_from.resize(before)
+		return
 	_emit("}", "", 0)
 
 
@@ -6427,6 +5054,12 @@ static func _quat(q: Quaternion) -> String:
 	return "quaternion(%s, %s, %s, %s)" % [_float(q.x), _float(q.y), _float(q.z), _float(q.w)]
 
 
+## The ticks a second of a game that says no rate of its own: Godot's (Project Settings > Physics > Common > Physics
+## Ticks per Second), in both languages
+static func tick_rate() -> int:
+	return maxi(Engine.physics_ticks_per_second, 1)
+
+
 ## A float as Purr reads it back to the same 32-bit value
 ## (GDScript's float is 64-bit: it's rounded to the 32-bit value the match holds, and written as the shortest text
 ## that reads back to it)
@@ -6435,42 +5068,6 @@ static func _float(f: float) -> String:
 	if not ("." in s or "e" in s or "inf" in s or "nan" in s):
 		s += ".0"
 	return s
-
-
-# ---------------------------------------------------------------------------
-# Godot's InputMap: an action the code reads is a function of the devices
-
-const KEYS := {
-	KEY_SPACE: "space", KEY_ENTER: "enter", KEY_KP_ENTER: "numpadEnter", KEY_ESCAPE: "escape", KEY_TAB: "tab",
-	KEY_BACKSPACE: "backspace", KEY_INSERT: "insert", KEY_DELETE: "delete", KEY_HOME: "home", KEY_END: "end",
-	KEY_PAGEUP: "pageUp", KEY_PAGEDOWN: "pageDown", KEY_UP: "upArrow", KEY_DOWN: "downArrow", KEY_LEFT: "leftArrow",
-	KEY_RIGHT: "rightArrow", KEY_SHIFT: "leftShift", KEY_CTRL: "leftCtrl", KEY_ALT: "leftAlt", KEY_CAPSLOCK: "capsLock",
-	KEY_MINUS: "minus", KEY_EQUAL: "equals", KEY_BRACKETLEFT: "leftBracket", KEY_BRACKETRIGHT: "rightBracket",
-	KEY_BACKSLASH: "backslash", KEY_SEMICOLON: "semicolon", KEY_APOSTROPHE: "quote", KEY_COMMA: "comma",
-	KEY_PERIOD: "period", KEY_SLASH: "slash", KEY_QUOTELEFT: "backquote",
-	KEY_KP_ADD: "numpadPlus", KEY_KP_SUBTRACT: "numpadMinus", KEY_KP_MULTIPLY: "numpadMultiply",
-	KEY_KP_DIVIDE: "numpadDivide", KEY_KP_PERIOD: "numpadPeriod",
-}
-const JOY_BUTTONS := {JOY_BUTTON_A: "buttonSouth", JOY_BUTTON_B: "buttonEast", JOY_BUTTON_X: "buttonWest",
-	JOY_BUTTON_Y: "buttonNorth", JOY_BUTTON_LEFT_SHOULDER: "leftShoulder", JOY_BUTTON_RIGHT_SHOULDER: "rightShoulder",
-	JOY_BUTTON_LEFT_STICK: "leftStickButton", JOY_BUTTON_RIGHT_STICK: "rightStickButton", JOY_BUTTON_START: "start",
-	JOY_BUTTON_BACK: "select", JOY_BUTTON_DPAD_UP: "dpad.up", JOY_BUTTON_DPAD_DOWN: "dpad.down",
-	JOY_BUTTON_DPAD_LEFT: "dpad.left", JOY_BUTTON_DPAD_RIGHT: "dpad.right"}
-const MOUSE_BUTTONS := {MOUSE_BUTTON_LEFT: "left", MOUSE_BUTTON_RIGHT: "right", MOUSE_BUTTON_MIDDLE: "middle",
-	MOUSE_BUTTON_XBUTTON1: "back", MOUSE_BUTTON_XBUTTON2: "forward"}
-
-
-## Purr's name of a Godot key (purr/devices.h, PURR_KEYBOARD_KEYS), "" for one it hasn't
-static func key_name(key: int) -> String:
-	if key >= KEY_A and key <= KEY_Z:
-		return char(key + 32)
-	if key >= KEY_0 and key <= KEY_9:
-		return "digit%d" % (key - KEY_0)
-	if key >= KEY_F1 and key <= KEY_F12:
-		return "f%d" % (key - KEY_F1 + 1)
-	if key >= KEY_KP_0 and key <= KEY_KP_9:
-		return "numpad%d" % (key - KEY_KP_0)
-	return KEYS.get(key, "")
 
 
 # ---------------------------------------------------------------------------
@@ -6541,7 +5138,7 @@ func _declare_input(c: Dictionary) -> void:
 	if not _input.is_empty() and _input.file != c.file:
 		_error(c.line, 1, "PGD0117", "%s and %s (%s) both extend SimulatedInput, and a game has one input: what a player does in a tick. Move the fields into one of them." % [c.name, _input.name, _input.file.get_file()])
 		return
-	if c.name in RESERVED_TYPES or c.name in RESERVED_WORDS or c.name.begins_with("purr_"):
+	if _reserved_class(c.name):
 		_error(c.line, 1, "PGD0102", "`%s` is reserved for a simulation type. Rename the class, for example to `Game%s`." % [c.name, c.name])
 	for b in c.bindings + c.commands + c.view_calls + c.misplaced_bindings:
 		_error(b.line, b.col, "PGD0117", "%s is the player's input, which nothing is bound on. Bind it in the node's script, whose function takes the input as a parameter." % c.name)
@@ -6657,7 +5254,7 @@ func _input_fields() -> Array:
 	var out := []
 	_file = _input.file
 	for f in _input.fields.values():
-		var line := "    %s%s %s" % ["[%s] " % f.guess if f.has("guess") else "", _purr_type(f.type, _input.name), f.name]
+		var line := "    %s%s %s" % ["[%s] " % f.guess if f.has("guess") else "", _purr_type(f.type, _input.name), word(f.name)]
 		if f.value != null and f.value.k != "null":
 			var v := _expr_const(f.value, f.type, _input.name)
 			if v != "":
@@ -6791,95 +5388,20 @@ func screen_sampler() -> Dictionary:
 	return {"singleton": SCREEN_SINGLETON, "numbers": at, "source": "\n".join(src) + "\n"}
 
 
-## The Purr name of an action's functions
+## The Purr name of an action's functions (PurrLowerInputs)
 func use_action(name: String) -> String:
 	_input_used[name] = true
-	return "Godot.Actions." + _ident(name)
+	return "Godot.Actions." + PurrLowerInputs.ident(name)
 
 
-static func _ident(name: String) -> String:
-	var out := ""
-	for ch in name:
-		out += ch if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_" \
-			else "__%04X" % ch.unicode_at(0)
-	return out if out != "" and not (out[0] >= "0" and out[0] <= "9") else "_" + out
+## An action as lower() was handed it: {deadzone, events}, or its events alone; null for one the Input Map hasn't
+func action_named(name: String) -> Variant:
+	return _action_map.get(name)
 
 
-## An action's deadzone as the InputMap has it (Godot's default, 0.5, for one that says none)
-func action_deadzone(name: String) -> float:
-	var action = _action_map.get(name, [])
-	return float(action.get("deadzone", 0.5)) if action is Dictionary else 0.5
-
-
-func _actions(actions: Dictionary) -> void:
-	if _vector_used:
-		_emit("\n// Input.get_vector's, as Godot's: nothing inside the deadzone's circle, the stick's length from there to the\n// end, and as long as a stick's at the most\nnamespace Godot\n{", "", 0)
-		_emit("    float2 Vector(float2 v, float deadzone)\n    {\n        float length = Math.Length(v);\n        if (length <= deadzone) return float2(0.0, 0.0);\n        if (length > 1.0) return v / length;\n        return v * ((length - deadzone) / (1.0 - deadzone) / length);\n    }\n}", "", 0)
-	var axes_used := false
+func _actions() -> void:
 	for name in _input_used:
-		var held := PackedStringArray()
-		var down := PackedStringArray()
-		var up := PackedStringArray()
-		var axes := PackedStringArray()   # each stick or trigger direction's raw value, 0 to 1 that way
-		# An action is {deadzone, events} as Project Settings keeps it, or its events alone
-		var action = actions.get(name, [])
-		var events: Array = action.get("events", []) if action is Dictionary else action
-		var deadzone := _float_text(minf(float(action.get("deadzone", 0.5)) if action is Dictionary else 0.5, 0.99))
-		for ev in events:
-			if ev is InputEventJoypadMotion and JOY_AXES.has(ev.axis) and ev.axis_value != 0.0:
-				var a: Array = JOY_AXES[ev.axis]
-				# Godot's stick y is down and Purr's up; a trigger is pulled one way
-				var sign: float = (1.0 if ev.axis_value > 0.0 else -1.0) * a[1]
-				if a[2] and sign < 0.0:
-					continue
-				axes.append("%sdevices.gamepad.%s" % ["-" if sign < 0.0 else "", a[0]])
-				continue
-			var path := ""
-			if ev is InputEventKey:
-				var k: String = key_name(ev.physical_keycode if ev.physical_keycode != KEY_NONE else ev.keycode)
-				if k != "":
-					path = "devices.keyboard." + k
-			elif ev is InputEventMouseButton and MOUSE_BUTTONS.has(ev.button_index):
-				path = "devices.mouse." + MOUSE_BUTTONS[ev.button_index]
-			elif ev is InputEventJoypadButton and JOY_BUTTONS.has(ev.button_index):
-				path = "devices.gamepad." + JOY_BUTTONS[ev.button_index]
-			if path != "":
-				held.append(path + ".pressed")
-				down.append(path + ".down")
-				up.append(path + ".up")
-		var buttons := " || ".join(held) if not held.is_empty() else "false"
-		var all_held := held.duplicate()
-		var strength := "Held(devices) ? 1.0 : 0.0"
-		var raw_strength := "%s ? 1.0 : 0.0" % buttons   # Godot's raw strength: no deadzone, for get_vector's own
-		if not axes.is_empty():
-			axes_used = true
-			strength = "%s ? 1.0 : 0.0" % buttons
-			for raw in axes:
-				all_held.append("Godot.AxisHeld(%s, %s)" % [raw, deadzone])
-				strength = "Math.Max(%s, Godot.Axis(%s, %s))" % [strength, raw, deadzone]
-				raw_strength = "Math.Max(%s, Math.Clamp(%s, 0.0, 1.0))" % [raw_strength, raw]
-		_emit("\n// The project's InputMap action \"%s\", as Godot's Input reads it\nnamespace Godot.Actions.%s\n{" % [name, _ident(name)], "", 0)
-		_emit("    bool Held(Devices devices) { return %s; }" % (" || ".join(all_held) if not all_held.is_empty() else "false"), "", 0)
-		_emit("    bool Down(Devices devices) { return %s; }" % (" || ".join(down) if not down.is_empty() else "false"), "", 0)
-		_emit("    bool Up(Devices devices) { return %s; }" % (" || ".join(up) if not up.is_empty() else "false"), "", 0)
-		_emit("    float Strength(Devices devices) { return %s; }" % strength, "", 0)
-		_emit("    float Raw(Devices devices) { return %s; }\n}" % raw_strength, "", 0)
-	if axes_used:
-		_emit("\n// A stick's or a trigger's direction of an action, as Godot's Input reads it: held past the action's deadzone, and\n// its strength from there to the end\nnamespace Godot\n{", "", 0)
-		_emit("    bool AxisHeld(float raw, float deadzone) { return raw > 0.0 && raw >= deadzone; }", "", 0)
-		_emit("    float Axis(float raw, float deadzone) { return AxisHeld(raw, deadzone) ? Math.Clamp((raw - deadzone) / (1.0 - deadzone), 0.0, 1.0) : 0.0; }\n}", "", 0)
-
-
-## Godot's JoyAxis: [Purr's gamepad value, 1 or -1 to turn Godot's way into Purr's, a trigger (pulled one way)]
-const JOY_AXES := {JOY_AXIS_LEFT_X: ["leftStick.x", 1.0, false], JOY_AXIS_LEFT_Y: ["leftStick.y", -1.0, false],
-	JOY_AXIS_RIGHT_X: ["rightStick.x", 1.0, false], JOY_AXIS_RIGHT_Y: ["rightStick.y", -1.0, false],
-	JOY_AXIS_TRIGGER_LEFT: ["leftTrigger", 1.0, true], JOY_AXIS_TRIGGER_RIGHT: ["rightTrigger", 1.0, true]}
-
-
-## A float as Purr writes one: 0.2, 1.0
-static func _float_text(v: float) -> String:
-	var s := str(snappedf(v, 0.0001))
-	return s if "." in s else s + ".0"
+		_emit(PurrLowerInputs.code(name, _action_map[name]), "", 0)
 
 
 # ---------------------------------------------------------------------------
@@ -6944,7 +5466,9 @@ func _system_class(c: Dictionary) -> void:
 					types.append(_ctx_type(p.type))
 				_system_handler(sys, f, b.purr_event, "e", fields, types, b)
 			"global_event":
-				_system_handler(sys, f, b.purr_event, "e", ["player"], ["PlayerID"], b)
+				var takes := _player_event(f, b.purr_event)
+				_system_handler(sys, f, b.purr_event, "e", takes.map(func(t: Dictionary) -> String: return t.name),
+					takes.map(func(t: Dictionary) -> String: return t.type), b)
 			"world_signal":
 				var fields := []
 				var types := []
@@ -7013,7 +5537,7 @@ func _bind_system_params(ctx: RefCounted, sys: Dictionary, f: Dictionary, start_
 	return true
 
 
-func _system_params(ctx: RefCounted, filter_cls := "", rows = null) -> Array:
+func _system_params(ctx: RefCounted, filter_cls := "") -> Array:
 	var out := []
 	var included_cls := {}
 	for pid in ctx.sys_param_order:
@@ -7039,14 +5563,14 @@ func _system_params(ctx: RefCounted, filter_cls := "", rows = null) -> Array:
 			elif sp.mode == 1:
 				out.append("Box2D.Body %s" % pid)
 			elif ctx.needs.character == 0:
-				out.append("with GodotCharacter2D")
+				out.append("with Godot.Character2D")
 		elif sp.kind == "character3d":
 			if sp.mode == 2:
 				out.append("mut Box3D.Body %s" % pid)
 			elif sp.mode == 1:
 				out.append("Box3D.Body %s" % pid)
 			elif ctx.needs.character3d == 0:
-				out.append("with GodotCharacter3D")
+				out.append("with Godot.Character3D")
 		elif sp.kind == "animator":
 			if sp.mode == 2:
 				out.append("mut Animator.Animated %s" % pid)
@@ -7061,33 +5585,29 @@ func _system_params(ctx: RefCounted, filter_cls := "", rows = null) -> Array:
 	for p in n.parents:
 		if not included_cls.has(p):
 			out.append("%s%s %s" % ["mut " if n.parents[p] == 2 else "", p, _comp_name(p)])
-	if rows != null:
-		rows.append_array(out)
-		out.clear()
 	for st in n.statics:
-		out.append("%s%sStatics %sStatics" % ["mut " if n.statics[st] == 2 else "", st, _comp_name(st)])
-	var parts: Array = out if rows == null else rows
+		out.append("%s%s %s" % ["mut " if n.statics[st] == 2 else "", _statics_type(st), _statics_name(st)])
 	if n.xf > 0 and ctx.sys_body_param == "":
 		var is_body: bool = ctx.sys_body_base != "" and BASES.get(ctx.sys_body_base, "") != ""
 		var xf := "%s.Body body" % box() if is_body else "Transform transform"
-		parts.append(("mut " if n.xf == 2 else "") + xf)
+		out.append(("mut " if n.xf == 2 else "") + xf)
 		for sp: Dictionary in ctx.sys_params.values():
 			if sp.cls != "":
 				note_place(sp.cls, ctx.firsts.get("xf", {}), ctx.info.get("file", _classes[sp.cls].file))
 				_place_asked[sp.cls] = true
 	if n.character > 0:
-		parts.append(("mut " if n.character == 2 else "") + "GodotCharacter2D character")
+		out.append(("mut " if n.character == 2 else "") + "Godot.Character2D character")
 	if n.character3d > 0:
-		parts.append(("mut " if n.character3d == 2 else "") + "GodotCharacter3D character")
+		out.append(("mut " if n.character3d == 2 else "") + "Godot.Character3D character")
 	if n.vehicle > 0:
-		parts.append(("mut " if n.vehicle == 2 else "") + "Vehicles.Vehicle vehicle")
+		out.append(("mut " if n.vehicle == 2 else "") + "Vehicles.Vehicle vehicle")
 	elif ctx.sys_param_order.any(func(pid: String) -> bool: return ctx.sys_params[pid].kind == "body" and ctx.sys_params[pid].base == PurrLowerVehicle.BASE):
-		parts.append("with Vehicles.Vehicle")   # `car: SimulatedVehicleBody3D` takes the cars alone
+		out.append("with Vehicles.Vehicle")   # `car: SimulatedVehicleBody3D` takes the cars alone
 		uses_vehicles = true
 	if n.time:
 		out.append("Time time")
-	if n.match_time > 0:
-		out.append("%sGodot.MatchTime matchTime" % ("mut " if n.match_time == 2 else ""))
+	if n.time_scale > 0:
+		out.append("%sTime.Scale timeScale" % ("mut " if n.time_scale == 2 else ""))
 	if n.devices:
 		out.append("Devices devices")
 	if n.screen or n.input:
@@ -7099,10 +5619,10 @@ func _system_params(ctx: RefCounted, filter_cls := "", rows = null) -> Array:
 	if n.view_time:
 		out.append("ViewTime viewTime")
 	if n.layers == 2:
-		parts.append("mut GodotLayers layers")
-		parts.append("mut %s.CollisionFilter filter" % box())
+		out.append("mut Godot.Layers layers")
+		out.append("mut %s.CollisionFilter filter" % box())
 	elif n.layers == 1:
-		parts.append("GodotLayers layers")
+		out.append("Godot.Layers layers")
 	if n.chunks_streaming > 0:
 		out.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
 	for q in n.queries:
@@ -7121,11 +5641,7 @@ func _system_func(sys: Dictionary, f: Dictionary, binding: Dictionary) -> void:
 	if not _bind_system_params(ctx, sys, f, 0):
 		return
 	ctx.run(f.body)
-	var sys_anim_mode: int = ctx.needs.animator
-	for pid in ctx.sys_param_order:
-		if ctx.sys_params[pid].kind == "animator":
-			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
-	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode, _needs_physics_step(ctx))
+	var attrs := _order_attrs(sys, binding)
 	_emit_body(ctx, f, sys.file, "\n%ssystem %s(%s)" % [attrs, binding.sys_name, ", ".join(_system_params(ctx))], [])
 
 
@@ -7134,7 +5650,6 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 		_error(f.line, 1, "PGD0053", "`%s` must start with %d parameter%s for its event (%s), then any component parameters." % [f.name, fields.size(), "" if fields.size() == 1 else "s", ", ".join(fields)])
 		return
 	var ctx := _ctx_of({}, "event")
-	ctx.fixed_side = event in ["Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 	ctx.fname = f.name
 	ctx.fclass = sys.name
 	ctx.const_class = sys.name
@@ -7162,79 +5677,13 @@ func _system_handler(sys: Dictionary, f: Dictionary, event: String, var_name: St
 	if filter_cls != "":
 		ctx.is_global_sys = false
 	var per_row: bool = (binding.kind in ["global_event", "world_signal"] or binding.get("world", false)) and not ctx.is_global_sys
-	if per_row and binding.kind == "changed":
-		for p in f.params.slice(0, fields.size()):
-			ctx.renamed.erase(p.name)
-	if per_row:
-		ctx.kind = "helper"
 	ctx.run(f.body)
-	if (per_row or binding.kind in ["global_event", "world_signal"]) and ctx.needs.input and _refuse_per_node(sys, ctx, f, _heard_by(event)):
+	if (per_row or binding.kind in ["global_event", "world_signal"]) and ctx.needs.input and _refuse_per_node(ctx, f, _heard_by(event)):
 		return
-	var sys_anim_mode: int = ctx.needs.animator
-	for pid in ctx.sys_param_order:
-		if ctx.sys_params[pid].kind == "animator":
-			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
-	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
+	# A match's event has no target: every entity with the components it takes hears it
+	var attrs := _order_attrs(sys, binding) + ("[Each]\n" if per_row else "")
 	var head := "event(%s%s)" % [event, (" " + var_name) if var_name != "" else ""]
-	if per_row:
-		_system_global(ctx, sys, f, binding, attrs, head, event, var_name)
-		return
 	_emit_body(ctx, f, sys.file, "\n%s%s %s(%s)" % [attrs, head, binding.sys_name, ", ".join(_system_params(ctx, filter_cls))], [])
-
-
-# Match signals have no target. Select the same rows as a tick and edit only written components.
-func _system_global(ctx: RefCounted, sys: Dictionary, f: Dictionary, binding: Dictionary, attrs: String, head: String, event: String, var_name: String) -> void:
-	var parts := []
-	var shared := _system_params(ctx, "", parts)
-	var taken := []
-	var args := []
-	if binding.kind == "changed":
-		for i in binding.count:
-			taken.append(purr_of_ctx(binding.field_type) + " " + f.params[i].name)
-			args.append(var_name + (".old" if i == 0 and binding.count == 2 else ".value"))
-	else:
-		taken.append(event + " " + var_name)
-		args.append(var_name)
-	var rows := []
-	var edits := []
-	for part: String in parts:
-		if part.begins_with("with "):
-			rows.append(part)
-			continue
-		var words := part.split(" ")
-		var id := words[-1]
-		taken.append(part)
-		if words[0] == "mut":
-			rows.append("with " + words[1])
-			edits.append("world.Edit<%s>(each.entity, %s)" % [words[1], id])
-			args.append(id)
-		else:
-			rows.append(part)
-			args.append("each." + id)
-	for param: String in shared:
-		taken.append(param)
-		args.append(param.get_slice(" ", param.get_slice_count(" ") - 1))
-	if ctx.needs.me:
-		taken.append("Entity me")
-		args.append("each.entity")
-	if not edits.is_empty():
-		if ctx.needs.world == 0:
-			shared.append("mut World world")
-		elif ctx.needs.world == 1:
-			shared[shared.find("World world")] = "mut World world"
-	var helper: String = binding.sys_name + "_Each"
-	_emit_body(ctx, f, sys.file, "\nvoid %s(%s)" % [helper, ", ".join(taken)], [])
-	shared.push_front("query (%s) matches" % ", ".join(rows))
-	_emit("\n%s%s %s(%s)\n{\n    foreach (var each in matches)" % [attrs, head, binding.sys_name, ", ".join(shared)], sys.file, f.line)
-	var indent := "        "
-	for edit: String in edits:
-		_emit(indent + edit + "\n" + indent + "{", sys.file, f.line)
-		indent += "    "
-	_emit(indent + "%s(%s);" % [helper, ", ".join(args)], sys.file, f.line)
-	for _edit in edits:
-		indent = indent.substr(4)
-		_emit(indent + "}", sys.file, f.line)
-	_emit("}", sys.file, f.line)
 
 
 # A context for a SimulatedSystem's static function that isn't bound: its parameters are its locals
@@ -7473,66 +5922,15 @@ func _chunk_handler(info: Dictionary, f: Dictionary, event: String, binding: Dic
 	if f.params.size() != 1:
 		_error(f.line, 1, "PGD0053", "`%s` must take the chunk: `func %s(chunk: Chunks.Chunk) -> void:`." % [f.name, f.name])
 		return
-	var ctx := _new_ctx(info, f, "helper")
+	var ctx := _new_ctx(info, f, "event")
 	var pname: String = f.params[0].name
 	ctx.locals[pname] = "Chunks.Chunk"
 	ctx.run(f.body)
-	var n: RefCounted = ctx.needs
-	var attrs := _order_attrs(info, binding, false)
-	if n.comp > 0 or n.me or n.input or _through_world(n):
-		if _refuse_per_node(info, ctx, f, _heard_by(event)):
-			return
-		var each := "%s_Each" % binding.sys_name
-		var hparams := ["Chunks.Chunk " + pname]
-		hparams.append_array(_params(info, n, "helper"))
-		_emit_body(ctx, f, info.file, "\n%svoid %s(%s)" % ["async " if ctx.awaits else "", each, ", ".join(hparams)], [])
-		if _through_world(n):
-			var p_w := ["Chunks.Chunk " + pname, "query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-			p_w.append_array(_params(info, _outer_through_world(n), "helper"))
-			_emit("%sevent(%s) %s(%s)\n{\n%s\n}" % [attrs, event, binding.sys_name, ", ".join(p_w), _each_through_world(info, n, [pname], each)], info.file, f.line)
-			return
-		var outer := _needs_new()
-		outer.merge(n)
-		outer.comp = 0
-		outer.me = false
-		var args := [pname]
-		if n.comp == 2:
-			args.append(_comp_name(info.name))
-			args.append_array(_args(info, outer, ""))
-			if n.me:
-				args.append("each.entity")
-			outer.world = 2
-			var p := ["Chunks.Chunk " + pname, "query (%s) every" % ", ".join(["with " + info.name] + _withouts(info, f.name))]
-			p.append_array(_params(info, outer, "helper"))
-			_emit("%sevent(%s) %s(%s)\n{\n    foreach (var each in every)\n        world.Edit<%s>(each.entity, %s) { %s(%s); }\n}" % [
-				attrs, event, binding.sys_name, ", ".join(p), info.name, _comp_name(info.name), each, ", ".join(args)], info.file, f.line)
-			return
-		if n.comp == 1:
-			args.append("each.%s" % _comp_name(info.name))
-		args.append_array(_args(info, outer, ""))
-		if n.me:
-			args.append("each.entity")
-		var p := ["Chunks.Chunk " + pname, "query (%s) every" % ", ".join([("%s %s" % [info.name, _comp_name(info.name)]) if n.comp == 1 else "with " + info.name] + _withouts(info, f.name))]
-		p.append_array(_params(info, outer, "helper"))
-		_emit("%sevent(%s) %s(%s)\n{\n    foreach (var each in every) %s(%s);\n}" % [
-			attrs, event, binding.sys_name, ", ".join(p), each, ", ".join(args)], info.file, f.line)
+	if _refuse_per_node(ctx, f, _heard_by(event)):
 		return
-	var params := ["Chunks.Chunk " + pname]
-	for st in n.statics:
-		params.append("%s%sStatics %sStatics" % ["mut " if n.statics[st] == 2 else "", st, _comp_name(st)])
-	if n.time:
-		params.append("Time time")
-	if n.match_time > 0:
-		params.append("%sGodot.MatchTime matchTime" % ("mut " if n.match_time == 2 else ""))
-	if n.world > 0:
-		params.append(("mut " if n.world == 2 else "") + "World world")
-	if n.physics:
-		params.append("%s.Physics physics" % box())
-	if n.chunks_streaming > 0:
-		params.append("%sChunks.Streaming chunksStreaming" % ("mut " if n.chunks_streaming == 2 else ""))
-	for q in n.queries:
-		params.append("query (%s) every%s" % [("%s %s" % [q, _comp_name(q)]) if n.queries[q] else "with " + q, q])
-	_emit_body(ctx, f, info.file, "\n%sevent(%s) %s(%s)" % [attrs, event, binding.sys_name, ", ".join(params)], [])
+	# What the package says to the match of a chunk, which every node of the class hears
+	_emit_body(ctx, f, info.file, "\n%s[Each]\n%sevent(%s purrHeard) %s(%s)" % [_order_attrs(info, binding), "async " if ctx.awaits else "", event.replace("Chunks.", "Chunks.Chunk"),
+		binding.sys_name, ", ".join(_params(info, ctx.needs, "event") + _withouts(info, f.name))], ["Chunks.Chunk %s = Chunks.ChunkOf(purrHeard.chunk);" % pname])
 
 
 func _chunk_system_handler(sys: Dictionary, f: Dictionary, event: String, binding: Dictionary) -> void:
@@ -7550,15 +5948,11 @@ func _chunk_system_handler(sys: Dictionary, f: Dictionary, event: String, bindin
 	ctx.is_global_sys = false
 	_name_input(ctx, f)
 	ctx.run(f.body)
-	if ctx.needs.input and _refuse_per_node(sys, ctx, f, _heard_by(event)):
+	if ctx.needs.input and _refuse_per_node(ctx, f, _heard_by(event)):
 		return
 	var params := ["Chunks.Chunk " + pname]
 	params.append_array(_system_params(ctx))
-	var sys_anim_mode: int = ctx.needs.animator
-	for pid in ctx.sys_param_order:
-		if ctx.sys_params[pid].kind == "animator":
-			sys_anim_mode = maxi(sys_anim_mode, ctx.sys_params[pid].mode)
-	var attrs := _order_attrs(sys, binding, ctx.needs.match_time > 0, sys_anim_mode)
+	var attrs := _order_attrs(sys, binding)
 	_emit_body(ctx, f, sys.file, "\n%sevent(%s) %s(%s)" % [attrs, event, binding.sys_name, ", ".join(params)], [])
 
 
@@ -7579,81 +5973,77 @@ func _discover_behavior_trees(ordered: Array) -> void:
 			if sf.type != "BehaviorTree" and not _is_bt_expr(sf.value):
 				continue
 			info.statics.erase(sf.name)
+			var key := "%s.%s" % [c.name, sf.name]
+			var bti := {
+				"cls": c.name, "field": sf.name, "key": key, "place": "purrTree_" + sf.name, "run": "%s_%s_Run" % [c.name, sf.name],
+				"root": {}, "leaves": [], "used": false, "bad": true, "file": c.file, "line": sf.line, "col": sf.get("col", 1),
+			}
+			# One refused stays known, so what calls it says nothing more of it
+			_behavior_trees[key] = bti
 			if sf.value == null:
 				_error(sf.line, sf.col, "PGD0101", "Initialize `%s` with `BehaviorTree.selector(...)` or `BehaviorTree.sequence(...)`." % sf.name)
 				continue
-			var key := "%s.%s" % [c.name, sf.name]
-			var prefix := "%s_%s" % [c.name, sf.name]
-			var bti := {
-				"cls": c.name, "field": sf.name, "key": key,
-				"holder": prefix + "_Holder", "param": "bt_" + prefix, "run": prefix + "_Run",
-				"build_ops": [], "leaves": [], "used": false, "file": c.file, "line": sf.line,
-			}
-			if _parse_bt_node(sf.value, bti):
-				uses_behaviortrees = true
-				_behavior_trees[key] = bti
-				_behavior_agent_classes[c.name] = true
+			bti.root = _parse_bt_node(sf.value, bti)
+			bti.bad = bti.root.is_empty() or not _check_form_functions(bti, bti.leaves)
 
 
-func _parse_bt_node(e: Dictionary, bti: Dictionary) -> bool:
+# A tree's node, {head: "Selector", "Repeat (3)" or "" for a leaf, leaf, children, line}; {} after saying what's wrong.
+# What's wrong with the tree's shape (a composite with no child) is purrc's to say.
+func _parse_bt_node(e: Dictionary, bti: Dictionary) -> Dictionary:
 	if e.k == "paren":
 		return _parse_bt_node(e.e, bti)
 	if e.k == "lambda":
 		return _parse_bt_leaf_lambda(e, bti)
 	if e.k == "call" and e.callee.k == "attr" and e.callee.obj.k == "name" and e.callee.obj.id == "BehaviorTree":
 		var op: String = e.callee.name
-		match op:
-			"selector", "sequence":
-				var items: Array = e.args[0].items if (e.args.size() == 1 and e.args[0].k == "array") else e.args
-				if items.is_empty():
-					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` needs at least one child node." % op)
-					return false
-				var purr_op := "Selector" if op == "selector" else "Sequence"
-				bti.build_ops.append("holder.tree.%s();" % purr_op)
-				for ch in items:
-					if not _parse_bt_node(ch, bti):
-						return false
-				bti.build_ops.append("holder.tree.End();")
-				return true
-			"inverter", "succeeder":
-				if e.args.size() != 1:
-					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` takes one child node." % op)
-					return false
-				var purr_op := "Inverter" if op == "inverter" else "Succeeder"
-				bti.build_ops.append("holder.tree.%s();" % purr_op)
-				if not _parse_bt_node(e.args[0], bti):
-					return false
-				bti.build_ops.append("holder.tree.End();")
-				return true
-			"repeat", "cooldown":
-				if e.args.size() != 2 or e.args[0].k != "num" or e.args[0].is_float:
-					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` takes a constant integer and one child node." % op)
-					return false
-				var purr_op := "Repeat" if op == "repeat" else "Cooldown"
-				bti.build_ops.append("holder.tree.%s(%s);" % [purr_op, str(e.args[0].text)])
-				if not _parse_bt_node(e.args[1], bti):
-					return false
-				bti.build_ops.append("holder.tree.End();")
-				return true
-			"wait":
-				if e.args.size() != 1 or e.args[0].k != "num" or e.args[0].is_float:
-					_error(e.line, e.col, "PGD0101", "`BehaviorTree.wait` takes a constant tick count.")
-					return false
-				bti.build_ops.append("holder.tree.Wait(%s);" % str(e.args[0].text))
-				return true
-			"leaf":
-				if e.args.size() != 1:
-					_error(e.line, e.col, "PGD0101", "`BehaviorTree.leaf` takes a lambda such as `func(g): return g.see()`.")
-					return false
-				return _parse_bt_node(e.args[0], bti)
+		if op == "leaf" and e.args.size() == 1:
+			return _parse_bt_node(e.args[0], bti)
+		if op in ["selector", "sequence", "inverter", "succeeder", "repeat", "cooldown", "wait"]:
+			var node := {"head": op.capitalize(), "leaf": "", "children": [], "line": e.line}
+			var items: Array = e.args
+			if op in ["repeat", "cooldown", "wait"]:
+				var count := _bt_count(e.args[0], bti.cls) if not e.args.is_empty() else ""
+				if count == "":
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.%s` takes a constant number of %s first: an integer, or a `const` of %s that is one." % [
+						op, "times" if op == "repeat" else "ticks", bti.cls])
+					return {}
+				node.head += " (%s)" % count
+				items = e.args.slice(1)
+				if op == "wait" and not items.is_empty():
+					_error(e.line, e.col, "PGD0101", "`BehaviorTree.wait` takes only a number of ticks. Put what follows it after it in a `BehaviorTree.sequence`.")
+					return {}
+			elif op in ["selector", "sequence"] and e.args.size() == 1 and e.args[0].k == "array":
+				items = e.args[0].items
+			for ch in items:
+				var child := _parse_bt_node(ch, bti)
+				if child.is_empty():
+					return {}
+				node.children.append(child)
+			return node
 	_error(e.line, e.col, "PGD0101", "Use a BehaviorTree builder or a leaf like `func(g): return g.method()`.")
-	return false
+	return {}
 
 
-func _parse_bt_leaf_lambda(e: Dictionary, bti: Dictionary) -> bool:
+# How many times or ticks, as Purr has it: an integer, or a `const` of the class's or an ancestor's that is one. ""
+# for anything else.
+func _bt_count(e: Dictionary, cls: String) -> String:
+	if e.k == "paren":
+		return _bt_count(e.e, cls)
+	if e.k == "num" and not e.is_float:
+		return str(e.text)
+	if e.k == "name" or (e.k == "attr" and e.obj.k == "name" and _classes.has(e.obj.id)):
+		var of: String = cls if e.k == "name" else e.obj.id
+		var name: String = e.id if e.k == "name" else e.name
+		var owner := declaring(of, "consts", name)
+		if owner != "" and _bt_count(_classes[owner].consts[name].value, owner) != "":
+			return "%s_%s" % [owner, name]
+	return ""
+
+
+func _parse_bt_leaf_lambda(e: Dictionary, bti: Dictionary) -> Dictionary:
 	if e.params.size() != 1:
 		_error(e.line, e.col, "PGD0101", "A BehaviorTree leaf takes one parameter: `func(g): return g.method()`.")
-		return false
+		return {}
 	var pname: String = e.params[0].name
 	var toks: Array = e.toks
 	# Accept `return <p>.<method>()` or `<p>.<method>()`
@@ -7669,15 +6059,34 @@ func _parse_bt_leaf_lambda(e: Dictionary, bti: Dictionary) -> bool:
 		var fn := _find_func_any(bti.cls, mname)
 		if fn.is_empty() or not fn.read or not fn.params.is_empty():
 			_error(e.line, e.col, "PGD0101", "`%s.%s()` can't be a BehaviorTree leaf. It must be a simulated function on %s with no parameters that returns `BehaviorTree.Status`." % [bti.cls, mname, bti.cls])
-			return false
-		var leaf_idx: int = bti.leaves.find(mname)
-		if leaf_idx < 0:
-			leaf_idx = bti.leaves.size()
+			return {}
+		if not bti.leaves.has(mname):
 			bti.leaves.append(mname)
-		bti.build_ops.append("holder.tree.Leaf(%d);" % leaf_idx)
-		return true
+		return {"head": "", "leaf": mname, "children": [], "line": e.line}
 	_error(e.line, e.col, "PGD0101", "A BehaviorTree leaf must call a method on `%s` with no arguments, e.g. `func(g): return g.attack()`." % bti.cls)
-	return false
+	return {}
+
+
+# A tree or a machine runs the functions of its own script (`used`): an override in a script under it wouldn't run, so
+# it's refused. So is a function with the name of its Run, which is one of the class's in the match and would be written
+# twice.
+func _check_form_functions(form: Dictionary, used: Array) -> bool:
+	var ok := true
+	for f in _classes[form.cls].funcs:
+		if f.name == form.field + "_Run":
+			_error(f.line, f.get("col", 1), "PGD0101", "`%s.%s` has the name of `%s`'s own function in the match. Rename one of them." % [form.cls, f.name, form.field])
+			ok = false
+	for under in _classes:
+		var chain: Array = _classes[under].chain
+		if under == form.cls or not chain.has(form.cls):
+			continue
+		for f in _classes[under].funcs:
+			if used.has(f.name):
+				var file := _file
+				_file = _classes[under].file
+				_error(f.line, f.get("col", 1), "PGD0101", "`%s` is a function %s's `%s` runs, and it runs %s's own: this one in %s wouldn't run there. Give it its own name." % [f.name, form.cls, form.field, form.cls, under])
+				_file = file
+	return ok
 
 
 func _bt_leaf_union(bti: Dictionary) -> RefCounted:
@@ -7686,33 +6095,35 @@ func _bt_leaf_union(bti: Dictionary) -> RefCounted:
 		var k := "%s.%s" % [bti.cls, leaf]
 		if _needs.has(k):
 			u.merge(_needs[k])
+	u.comp = 2
+	u.time = true
 	return u
 
 
 func _emit_behavior_trees() -> void:
 	for key in _behavior_trees:
 		var bti: Dictionary = _behavior_trees[key]
-		if not bti.used:
+		if bti.bad or not bti.used:
 			continue
-		var info: Dictionary = _classes[bti.cls]
-		var u := _bt_leaf_union(bti)
-		var init_lines := "\n".join(bti.build_ops.map(func(op): return "    " + op))
-		_emit("\nsingleton %s\n{\n    BehaviorTrees.Tree tree;\n}\n\nevent(EarlySpawned) %s_Init(with Main, mut %s holder)\n{\n%s\n}" % [
-			bti.holder, bti.holder, bti.holder, init_lines], bti.file, bti.line)
-		var u_params := ["mut BehaviorTrees.Agent purrAgent", "%s holder" % bti.holder, "Time time"]
-		var u_no_time := _needs_new()
-		u_no_time.merge(u)
-		u_no_time.time = false
-		u_params.append_array(_params(info, u_no_time, "helper"))
-		var cases := PackedStringArray()
-		for i in bti.leaves.size():
-			var leaf: String = bti.leaves[i]
-			var ln: RefCounted = _needs.get("%s.%s" % [bti.cls, leaf], _needs_new())
-			var call_args := _args(info, ln, "me")
-			cases.append("            %d => %s_%s(%s)," % [i, bti.cls, leaf, ", ".join(call_args)])
-		cases.append("            _ => BehaviorTrees.Status.Failure")
-		_emit("\nBehaviorTrees.Status %s(%s)\n{\n    while (purrAgent.Next(holder.tree, time.tick, out var purrLeaf))\n    {\n        BehaviorTrees.Status purrStatus = purrLeaf switch\n        {\n%s\n        };\n        purrAgent.Report(holder.tree, purrStatus);\n    }\n    return purrAgent.last;\n}" % [
-			bti.run, ", ".join(u_params), "\n".join(cases)], bti.file, bti.line)
+		var place := "%s.%s" % [_comp_name(bti.cls), bti.place]
+		_emit("\nBehaviorTrees.Status %s(%s)\n{\n    tree (%s, time.tick)\n    {" % [bti.run,
+			", ".join(_params(_classes[bti.cls], _bt_leaf_union(bti), "helper")), place], bti.file, bti.line)
+		_emit_bt_node(bti, bti.root, "        ")
+		_emit("    }\n    return %s.last;\n}" % place, bti.file, bti.line)
+
+
+# A node and what's under it, each at the line that builds it
+func _emit_bt_node(bti: Dictionary, node: Dictionary, pad: String) -> void:
+	if node.head == "":
+		_emit("%s%s;" % [pad, _form_call(bti, node.leaf)], bti.file, node.line)
+		return
+	if node.head.begins_with("Wait"):
+		_emit("%s%s;" % [pad, node.head], bti.file, node.line)
+		return
+	_emit("%s%s\n%s{" % [pad, node.head, pad], bti.file, node.line)
+	for child in node.children:
+		_emit_bt_node(bti, child, pad + "    ")
+	_emit(pad + "}", bti.file, node.line)
 
 
 # ---------------------------------------------------------------------------
@@ -7748,13 +6159,11 @@ func _discover_state_machines(ordered: Array) -> void:
 			var key := "%s.%s" % [c.name, sf.name]
 			var smi := {
 				"cls": c.name, "field": sf.name, "key": key, "state": "", "enum": "",
-				"machine": "purrMachine_" + sf.name, "run": "%s_%s_Run" % [c.name, sf.name],
-				"which": "%s_%s_Which" % [c.name, sf.name], "states": [], "used": false, "touched": false,
+				"place": "purrMachine_" + sf.name, "run": "%s_%s_Run" % [c.name, sf.name], "states": [], "used": false,
 				"file": c.file, "line": sf.line, "col": sf.get("col", 1), "at": {}, "bad": false,
 			}
 			# One refused stays known, so what calls it says nothing more of it
 			smi.bad = not _parse_state_machine(sf.value, smi)
-			uses_statemachines = uses_statemachines or not smi.bad
 			_state_machines[key] = smi
 
 
@@ -7816,10 +6225,6 @@ func _parse_state_machine(e: Dictionary, smi: Dictionary) -> bool:
 		return false
 	smi.state = field
 	smi.enum = enum_key
-	if calls.is_empty():
-		_error(e.line, e.col, "PGD0101", "`%s` has no states. Add `.state(%s.<VALUE>, enter, simulate, exit)` for each." % [smi.field, _enums[enum_key].name])
-		return false
-	var seen := {}
 	for c in calls:
 		var args: Array = c.args
 		if args.is_empty() or args.size() > 4:
@@ -7829,45 +6234,14 @@ func _parse_state_machine(e: Dictionary, smi: Dictionary) -> bool:
 		if member == "":
 			_error(args[0].line, args[0].col, "PGD0101", "A state is a value of `%s`, like `%s.%s`." % [_enums[enum_key].name, _enums[enum_key].name, _enums[enum_key].order[0].name])
 			return false
-		if seen.has(member):
-			_error(args[0].line, args[0].col, "PGD0101", "`%s` already has the state `%s`. Give each state one `.state(...)`." % [smi.field, member])
-			return false
-		seen[member] = true
-		# Which state a value is goes by the value: two members of one value would be one state
-		var value := int(_enums[enum_key].members[member])
-		for s in smi.states:
-			if s.value == value:
-				_error(args[0].line, args[0].col, "PGD0101", "`%s.%s` has the value of `%s.%s`, so `%s` couldn't tell their states apart. Give each member its own value." % [_enums[enum_key].name, member, _enums[enum_key].name, s.member, smi.field])
-				return false
 		var methods := ["", "", ""]
 		for k in range(1, args.size()):
 			var m: Variant = _sm_method(args[k], smi)
 			if m == null:
 				return false
 			methods[k - 1] = m
-		smi.states.append({"member": member, "value": value,
-			"enter": methods[0], "simulate": methods[1], "exit": methods[2]})
-	# Its Run and Which are functions of the class's in the match: a function of that name would be written twice
-	for f in info.funcs:
-		if f.name in [smi.field + "_Run", smi.field + "_Which"]:
-			_error(f.line, f.get("col", 1), "PGD0101", "`%s.%s` has the name of `%s`'s own function in the match. Rename the function, or the machine." % [cls, f.name, smi.field])
-	# A state runs the script's own function: an override in a script under it wouldn't run, so it's refused
-	var used := {}
-	for s in smi.states:
-		for m in [s.enter, s.simulate, s.exit]:
-			if m != "":
-				used[m] = true
-	for under in _classes:
-		var chain: Array = _classes[under].chain
-		if under == cls or not chain.has(cls):
-			continue
-		for f in _classes[under].funcs:
-			if used.has(f.name):
-				var file := _file
-				_file = _classes[under].file
-				_error(f.line, f.get("col", 1), "PGD0101", "`%s` is a state's function of %s's `%s`, which runs %s's own: this one in %s wouldn't run there. Give it its own name." % [f.name, cls, smi.field, cls, under])
-				_file = file
-	return true
+		smi.states.append({"member": member, "line": args[0].line, "enter": methods[0], "simulate": methods[1], "exit": methods[2]})
+	return _check_form_functions(smi, smi.at.keys())
 
 
 # `Mode.CHASE` (or `Guard.Mode.CHASE`): the member's name, or "" when it isn't one of the enum's
@@ -7927,47 +6301,24 @@ func _sm_union(smi: Dictionary) -> RefCounted:
 	return u
 
 
-func _sm_call(smi: Dictionary, m: String) -> String:
-	var info: Dictionary = _classes[smi.cls]
-	var ln: RefCounted = _needs.get("%s.%s" % [smi.cls, m], _needs_new())
-	return "%s_%s(%s)" % [smi.cls, m, ", ".join(_args(info, ln, "me"))]
+# A call of a state's function or of a tree's leaf, from the machine's or the tree's Run
+func _form_call(form: Dictionary, m: String) -> String:
+	var ln: RefCounted = _needs.get("%s.%s" % [form.cls, m], _needs_new())
+	return "%s_%s(%s)" % [form.cls, m, ", ".join(_args(_classes[form.cls], ln, "me"))]
 
 
 func _emit_state_machines() -> void:
 	for key in _state_machines:
 		var smi: Dictionary = _state_machines[key]
-		if smi.bad:
+		if smi.bad or not smi.used:
 			continue
-		if not smi.used and smi.touched:
-			var file := _file
-			_file = smi.file
-			_error(smi.line, smi.col, "PGD0101", "`%s` is restarted or read but never run, so its states never run. Call `%s.run(self)` from %s's tick." % [smi.field, smi.field, smi.cls])
-			_file = file
-		if not smi.used:
-			continue
-		var info: Dictionary = _classes[smi.cls]
 		var comp := _comp_name(smi.cls)
-		var purr_enum: String = _enums[smi.enum].purr
-		var which := PackedStringArray()
-		for i in smi.states.size():
-			which.append("    if (purrState == %s.%s) return %d;" % [purr_enum, smi.states[i].member, i])
-		_emit("\nint %s(%s purrState)\n{\n%s\n    return -1;\n}" % [smi.which, purr_enum, "\n".join(which)], smi.file, smi.line)
-		var has_exit := false
+		_emit("\nvoid %s(%s)\n{\n    machine (%s.%s, %s.%s, time.tick)\n    {" % [smi.run,
+			", ".join(_params(_classes[smi.cls], _sm_union(smi), "helper")), comp, smi.place, comp, smi.state], smi.file, smi.line)
 		for s in smi.states:
-			has_exit = has_exit or s.exit != ""
-		var body := PackedStringArray()
-		body.append("    if (%s.%s.Change(%s(%s.%s), time.tick, %s))" % [comp, smi.machine, smi.which, comp, smi.state,
-			"out var purrFrom" if has_exit else "out _"])
-		body.append("    {")
-		for i in smi.states.size():
-			if smi.states[i].exit != "":
-				body.append("        if (purrFrom == %d) %s;" % [i, _sm_call(smi, smi.states[i].exit)])
-		for i in smi.states.size():
-			if smi.states[i].enter != "":
-				body.append("        if (%s.%s.entered == %d) %s;" % [comp, smi.machine, i, _sm_call(smi, smi.states[i].enter)])
-		body.append("    }")
-		for i in smi.states.size():
-			if smi.states[i].simulate != "":
-				body.append("    if (%s.%s.entered == %d) %s;" % [comp, smi.machine, i, _sm_call(smi, smi.states[i].simulate)])
-		_emit("\nvoid %s(%s)\n{\n%s\n}" % [smi.run, ", ".join(_params(info, _sm_union(smi), "helper")), "\n".join(body)],
-			smi.file, smi.line)
+			var parts := ["        case %s.%s:" % [_enums[smi.enum].purr, s.member]]
+			for part in ["enter", "simulate", "exit"]:
+				if s[part] != "":
+					parts.append("%s %s;" % [part, _form_call(smi, s[part])])
+			_emit(" ".join(parts), smi.file, s.line)
+		_emit("    }\n}", smi.file, smi.line)

@@ -12,8 +12,6 @@ namespace PurrNet.Cheetah
 {
     public partial class PurrCSharpAuthenticator : RefCounted
     {
-        const string Broke = "The host couldn't check this player. Try again."; // PurrAuthentication.BROKE
-
         Type? kind;
         MatchAuthenticator? made;
         Task<byte[]>? proving;
@@ -89,7 +87,7 @@ namespace PurrNet.Cheetah
             checking.Add((id, task));
         }
 
-        /// <summary>The checks that ended since: each one's id, its account ("" where it isn't let in) and its message.</summary>
+        /// <summary>The checks that ended since: each one's id, its account ("" where it isn't let in) and its message, null for a check that broke.</summary>
         public Godot.Collections.Array Checked()
         {
             var said = new Godot.Collections.Array();
@@ -101,7 +99,7 @@ namespace PurrNet.Cheetah
                 var thrown = Thrown(task);
                 if (thrown != null) GD.PushError(thrown.ToString());
                 var accepted = thrown == null && task.Result.accepted;
-                said.Add(new Godot.Collections.Array { id, accepted ? task.Result.account : "", accepted ? "" : thrown != null ? Broke : task.Result.message ?? "" });
+                said.Add(new Godot.Collections.Array { id, accepted ? task.Result.account : "", thrown != null ? default(Variant) : accepted ? "" : task.Result.message ?? "" });
             }
             return said;
         }

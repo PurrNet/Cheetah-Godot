@@ -1,7 +1,7 @@
 ## GDScript's array and dictionary methods in the match beyond Purr's own (PurrLowerCtx has those): the ones that take
 ## no function are written in Purr once a type, in the game's `namespace Godot`, with Godot's answers
-## (core/variant/array.cpp); the ones that take one (`tags.filter(func(t): return t > 3)`) are a loop written before the
-## line that asks, with the function's value in it, so nothing is called through a pointer.
+## (core/variant/array.cpp); the ones that take one (`tags.filter(func(t): return t > 3)`) are Purr's methods that take a
+## block, `tags.Where(t) { return t > 3; }`, so nothing is called through a pointer (notes/language/list-blocks.md).
 @tool
 class_name PurrLowerLists
 extends RefCounted
@@ -224,7 +224,8 @@ static func map_method(ctx: PurrLowerCtx, e: Dictionary, map: String, type: Stri
 	return ["%s = %s" % [map, texts[0]], "void"]
 
 
-## `list.filter(fn)` and the others that take a function: a loop ahead of the line, and the local it leaves its answer in
+## `list.filter(fn)` and the others that take a function: Purr's own method of the list, the function's value in its block,
+## which purrc writes as a loop where it's asked
 static func with_function(ctx: PurrLowerCtx, e: Dictionary, list: String, type: String, name: String) -> Array:
 	var elem: String = PurrLower.parse_generic(type)[1]
 	var most: int = 2 if name in ["reduce", "find_custom"] else 1
@@ -233,77 +234,62 @@ static func with_function(ctx: PurrLowerCtx, e: Dictionary, list: String, type: 
 	var fn: Dictionary = e.args[0]
 	var at := "%d_%d" % [e.line, e.col]
 	var one := "one__" + at
-	var kept := "%s__%s" % [{"filter": "kept", "map": "made", "reduce": "sum", "find_custom": "found"}.get(name, name), at]
 	if name == "sort_custom":
-		var before := ctx._ahead.size()
-		var less := _applied(ctx, fn, name, [["a__" + at, elem], ["b__" + at, elem]])
-		if less[0] == "":
-			return ["", ""]
-		var first := ""
-		for l in ctx._ahead.slice(before):
-			first += l.text + " "
-		ctx._ahead.resize(before)
-		return ["%s.Sort(a__%s, b__%s) { %sreturn %s; }" % [list, at, at, first, less[0]], "void"]
-	if name in ["reduce", "find_custom"] and "(" in list:   # read at every turn, so worked out once
-		list = ctx._kept_ahead(e, list, type, "list")
-	var from := ctx._ahead.size()
-	var start := []
-	var loop := "foreach (var %s in %s)" % [one, list]
+		var less := _block(ctx, fn, name, [["a__" + at, elem], ["b__" + at, elem]])
+		return ["%s.Sort(a__%s, b__%s) %s" % [list, at, at, less[0]], "void"] if less[0] != "" else ["", ""]
 	var given := [[one, elem]]
-	if name == "reduce":
+	var start := []
+	if name == "reduce":   # with no value to start from, it starts with the first element and goes on from the second
 		if e.args.size() > 1:
 			start = ctx.expr(e.args[1])
 			if start[0] == "":
 				return ["", ""]
-		else:   # it starts with the first element, and goes on from the second
-			start = ["%s[0]" % list, elem]
-			loop = "for (mut int at__%s = 1; at__%s < %s.count; at__%s++)" % [at, at, list, at]
-			given = [["%s[at__%s]" % [list, at], elem]]
-		given.push_front([kept, start[1]])
-		from = ctx._ahead.size()
-	elif name == "find_custom":
-		var begins: String = ctx.expr(e.args[1])[0] if e.args.size() > 1 else "0"
-		loop = "for (mut int at__%s = %s; at__%s < %s.count; at__%s++)" % [at, begins, at, list, at]
-		given = [["%s[at__%s]" % [list, at], elem]]
-		from = ctx._ahead.size()
-	var r := _applied(ctx, fn, name, given)
-	if name == "reduce" and start[1] == "int" and r[1] == "float":   # `0` to begin with, and floats added
+		given.push_front(["sum__" + at, elem if start.is_empty() else start[1]])
+	var r := _block(ctx, fn, name, given)
+	if not start.is_empty() and start[1] == "int" and r[1] == "float":   # `0` to begin with, and floats added
 		given[0][1] = "float"
 		start = ["float(%s)" % start[0], "float"]
-		ctx._ahead.resize(from)
-		r = _applied(ctx, fn, name, given)
-	var inside := ctx._ahead.slice(from)
-	ctx._ahead.resize(from)
+		r = _block(ctx, fn, name, given)
 	if r[0] == "":
 		return ["", ""]
-	var made := ctx.lower.purr_of_ctx(r[1] if name == "map" else start[1] if name == "reduce" else elem)
+	var result: String = {"filter": type, "map": "Array[%s]" % r[1], "any": "bool", "all": "bool", "find_custom": "int", "reduce": given[0][1]}[name]
+	var made := ctx.lower.purr_of_ctx(r[1] if name == "map" else given[0][1])
 	if made == "":
 		ctx.err(fn, "PGD0022", "The match can't hold what this function returns. Return a number, a bool, a String, a vector, an enum or a node.")
 		return ["", ""]
-	var result := {"filter": type, "map": "Array[%s]" % r[1], "any": "bool", "all": "bool", "find_custom": "int"}.get(name, "") as String
-	var last := ""
 	match name:
 		"filter":
-			ctx._ahead.append({"text": "mut List<%s> %s = [];" % [made, kept], "line": e.line})
-			last = "if (%s) %s.Add(%s);" % [r[0], kept, one]
+			return ["%s.Where(%s) %s" % [list, one, r[0]], result]
 		"map":
-			ctx._ahead.append({"text": "mut List<%s> %s = [];" % [made, kept], "line": e.line})
-			last = "%s.Add(%s);" % [kept, r[0]]
+			return ["%s.Select<%s>(%s) %s" % [list, made, one, r[0]], result]
 		"any":
-			ctx._ahead.append({"text": "mut bool %s = false;" % kept, "line": e.line})
-			last = "if (%s) { %s = true; break; }" % [r[0], kept]
+			return ["%s.Any(%s) %s" % [list, one, r[0]], result]
 		"all":
-			ctx._ahead.append({"text": "mut bool %s = true;" % kept, "line": e.line})
-			last = "if (!(%s)) { %s = false; break; }" % [r[0], kept]
+			return ["%s.All(%s) %s" % [list, one, r[0]], result]
 		"find_custom":
-			ctx._ahead.append({"text": "mut int %s = -1;" % kept, "line": e.line})
-			last = "if (%s) { %s = at__%s; break; }" % [r[0], kept, at]
-		"reduce":
-			ctx._ahead.append({"text": "mut %s %s = %s;" % [made, kept, start[0]], "line": e.line})
-			last = "%s = %s;" % [kept, r[0]]
-			result = start[1]
-	ctx._ahead_block(loop, inside, last, e.line)
-	return [kept, result]
+			var from := ""
+			if e.args.size() > 1:
+				from = ctx.expr(e.args[1])[0]
+				if not from.is_valid_int() or from.to_int() < 0:   # below 0 Godot finds nothing
+					var begins := ctx._kept_ahead(e, from, "int", "from")
+					from = "(%s < 0 ? 2147483647 : %s)" % [begins, begins]
+				from = ", from: " + from
+			return ["%s.FindIndex(%s%s) %s" % [list, one, from, r[0]], result]
+	if start.is_empty():
+		return ["%s.Reduce(%s, %s) %s" % [list, given[0][0], one, r[0]], result]
+	return ["%s.Fold<%s>(%s, %s, %s) %s" % [list, made, start[0], given[0][0], one, r[0]], result]
+
+
+# The block that gives what the function `fn` does for these values, and its type; what its value needs ahead of it goes
+# in the block
+static func _block(ctx: PurrLowerCtx, fn: Dictionary, name: String, given: Array) -> Array:
+	var from := ctx._ahead.size()
+	var r := _applied(ctx, fn, name, given)
+	var first := ""
+	for l in ctx._ahead.slice(from):
+		first += l.text.strip_edges() + " "
+	ctx._ahead.resize(from)
+	return ["{ %sreturn %s; }" % [first, r[0]], r[1]] if r[0] != "" else ["", ""]
 
 
 # What the function `fn` gives for these values ([its Purr, its type] each): a lambda's `return`, or a call of the

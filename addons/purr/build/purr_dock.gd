@@ -84,7 +84,7 @@ func show_result(build: PurrBuild, full: bool) -> void:
 	var root := _list.create_item()
 	var errors := 0
 	var warnings := 0
-	for d in build.diagnostics:
+	for d in build.diagnostics + build.hints:
 		if d.severity == "error":
 			errors += 1
 		else:

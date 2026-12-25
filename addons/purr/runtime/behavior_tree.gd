@@ -10,6 +10,8 @@
 class_name BehaviorTree
 extends RefCounted
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 enum Status { RUNNING, SUCCESS, FAILURE }
 
 
@@ -46,9 +48,9 @@ static func leaf(_fn: Callable) -> BehaviorTree:
 
 
 func run(_agent: Object = null) -> Status:
-	push_error("Purr: BehaviorTree.run only works in simulated code.")
+	_Only.say("BehaviorTree.run")
 	return Status.FAILURE
 
 
 func reset(_agent: Object = null) -> void:
-	push_error("Purr: BehaviorTree.reset only works in simulated code.")
+	_Only.say("BehaviorTree.reset")

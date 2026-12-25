@@ -76,6 +76,10 @@ func _ready() -> void:
 
 
 func _join(player: int) -> void:
+	for mover: Mover in Simulated.find_all(Mover):
+		if mover.owner_id == player:
+			return   # They came back, and still have theirs
+
 	var body := player_scene.instantiate() as Mover
 	body.position = Vector3(joined * 2.0, 0.0, 0.0)
 	body.give_ownership(player)   # Their input moves it

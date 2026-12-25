@@ -1,9 +1,14 @@
-// Deterministic navigation mesh (`Navigation.NavMesh`, `Navigation.PathStatus`) in Godot C# simulated code:
+// Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
+// Deterministic navigation mesh (`Navigation.NavMesh`, `Navigation.PathStatus`) in simulated code:
 // lowers to packages/navigation (`Navigation.NavMesh`, `Navigation.PathStatus`).
+// notes/navigation.md.
 
-using System;
 using System.Collections.Generic;
+#if GODOT
 using Godot;
+#else
+using UnityEngine;
+#endif
 
 namespace PurrNet.Cheetah
 {
@@ -18,21 +23,32 @@ namespace PurrNet.Cheetah
 
         public struct NavMesh
         {
+#if GODOT
             public List<Vector3> Vertices;
             public List<int> Indices;
             public List<int> Areas;
             public List<float> Costs;
             public bool Built;
 
-            public int TriangleCount() => throw new InvalidOperationException("Navigation.NavMesh.TriangleCount only works in simulated code.");
-            public bool Build() => throw new InvalidOperationException("Navigation.NavMesh.Build only works in simulated code.");
-            public int Nearest(Vector3 p, int mask, out Vector3 point) => throw new InvalidOperationException("Navigation.NavMesh.Nearest only works in simulated code.");
-            public int Nearest(Vector3 p, out Vector3 point) => throw new InvalidOperationException("Navigation.NavMesh.Nearest only works in simulated code.");
-            public PathStatus FindPath(Vector3 from, Vector3 to, int mask, List<Vector3> corners) => throw new InvalidOperationException("Navigation.NavMesh.FindPath only works in simulated code.");
-            public PathStatus FindPath(Vector3 from, Vector3 to, List<Vector3> corners) => throw new InvalidOperationException("Navigation.NavMesh.FindPath only works in simulated code.");
-            public bool Raycast(Vector3 from, Vector3 to, int mask, out Vector3 hit) => throw new InvalidOperationException("Navigation.NavMesh.Raycast only works in simulated code.");
-            public bool Raycast(Vector3 from, Vector3 to, out Vector3 hit) => throw new InvalidOperationException("Navigation.NavMesh.Raycast only works in simulated code.");
-            public static NavMesh FromMesh(Geometry.Mesh mesh) => throw new InvalidOperationException("Navigation.NavMesh.FromMesh only works in simulated code.");
+            public int TriangleCount() => (Indices?.Count ?? 0) / 3;
+#else
+            public List<Vector3> vertices;
+            public List<int> indices;
+            public List<int> areas;
+            public List<float> costs;
+            public bool built;
+
+            public int TriangleCount() => (indices?.Count ?? 0) / 3;
+#endif
+
+            public bool Build() => throw PlainCSharp.Simulated("Navigation.NavMesh.Build");
+            public int Nearest(Vector3 p, int mask, out Vector3 point) => throw PlainCSharp.Simulated("Navigation.NavMesh.Nearest");
+            public int Nearest(Vector3 p, out Vector3 point) => throw PlainCSharp.Simulated("Navigation.NavMesh.Nearest");
+            public PathStatus FindPath(Vector3 from, Vector3 to, int mask, List<Vector3> corners) => throw PlainCSharp.Simulated("Navigation.NavMesh.FindPath");
+            public PathStatus FindPath(Vector3 from, Vector3 to, List<Vector3> corners) => throw PlainCSharp.Simulated("Navigation.NavMesh.FindPath");
+            public bool Raycast(Vector3 from, Vector3 to, int mask, out Vector3 hit) => throw PlainCSharp.Simulated("Navigation.NavMesh.Raycast");
+            public bool Raycast(Vector3 from, Vector3 to, out Vector3 hit) => throw PlainCSharp.Simulated("Navigation.NavMesh.Raycast");
+            public static NavMesh FromMesh(Geometry.Mesh mesh) => throw PlainCSharp.Simulated("Navigation.NavMesh.FromMesh");
         }
     }
 }

@@ -16,7 +16,9 @@ alongside those objects.
 In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
 points. To do more than that, write your own.
 
-Hear each player join, make their object, and give it to them:
+Hear each player join, make their object, and give it to them. A player who comes back, or who joins a match loaded
+from a checkpoint, may still have theirs ([A player who comes back](events.md#a-player-who-comes-back)), so look for it
+first:
 
 ```csharp
 public partial class Arena : SimulatedIdentity
@@ -27,6 +29,9 @@ public partial class Arena : SimulatedIdentity
     [On<Events.PlayerJoined>]
     void Join(Events.PlayerJoined e)
     {
+        foreach (var body in FindAll<Player>())
+            if (body.OwnerId == e.Player) return;        // they still have theirs
+
         var player = PlayerScene.Instantiate<Player>();  // 1. give it its type
         player.Position = new Vector3(Joined * 4f, 1f, 0f);   // 2. set it up: its place, its fields, its owner
         player.Number = Joined;
@@ -164,6 +169,15 @@ stays valid after the object is gone, and tests as gone. An entity is sent event
 (`entity.Destroy()`) and snapped (`entity.Snap()`, below).
 
 A node's own is its `Entity`.
+
+A reference to an object that is gone, or that was never set, names nothing. A read through it gives zeros, a change
+through it does nothing and the match goes on. While you develop, the line logs an error once that names the reference.
+Test it first, and it says nothing:
+
+```csharp
+if (Target == null) return;
+Target.Hurt(1);
+```
 
 ## Changing the parent
 

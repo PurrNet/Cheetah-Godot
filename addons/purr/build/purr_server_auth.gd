@@ -29,29 +29,33 @@ var _system := ""        # The server's: "windows", "linux", "macos"
 var _purr := ""          # What has Linux' programs, for a server built for it elsewhere; "" where this system's own do
 
 
-## Puts the check beside the built `server` (its path with no extension on any system), or takes an older build's away
-## where the project names none. `system` is the server's ("" for this one) and `purr` the one that built it. False with
-## `problems` where it can't.
-func publish(server: String, release: bool, system := "", purr := "") -> bool:
+## Puts the check beside the built `server` (its path with no extension on any system), where the project names one.
+## `system` is the server's ("" for this one) and `purr` the one that built it, which took an older build's away and
+## starts this one as the server will. False with `problems` where it can't.
+func publish(server: String, release: bool, system: String, purr: String) -> bool:
 	_system = system if system != "" else PurrTargets.here()
 	if _system == "linux" and not (PurrTargets.here() == "linux" and Engine.get_architecture_name() == "x86_64"):
 		_purr = purr
 	var stem := ProjectSettings.globalize_path(server)
-	if DirAccess.dir_exists_absolute(stem + ".auth"):
-		var kept := _remove(stem + ".auth")
-		if kept != "":
-			return _problem("Purr: can't remove %s from an older build. Stop the server that uses it, then build again." % kept)
-	if FileAccess.file_exists(stem + ".authenticator") and DirAccess.remove_absolute(stem + ".authenticator") != OK:
-		return _problem("Purr: can't remove %s.authenticator from an older build. Stop the server that uses it, then build again." % stem)
 	var path := PurrAuthentication.named()
 	if path == "":
-		return _csharp(stem, release)
+		return _csharp(stem, release) and (not FileAccess.file_exists(stem + ".authenticator") or _tried(stem, purr, "dotnet"))
 	var why := PurrAuthentication.problem(path)
 	if why != "":
 		return _problem(why)
 	if ClassDB.class_exists(&"CSharpScript"):
 		return _problem("Purr: %s can't run beside a server built with Godot's .NET version. Build the server with the standard Godot. Or write the authenticator in C# (class SteamAuth : MatchAuthenticator<string>), name it with [assembly: Settings(authenticator = typeof(SteamAuth))] and clear the setting." % path)
-	return _gdscript(stem, path)
+	return _gdscript(stem, path) and _tried(stem, purr, OS.get_executable_path())
+
+
+# Whether purr can start the check as the server will. Linux' programs run there alone, so a server built elsewhere is
+# tried with this system's own, `with`
+func _tried(stem: String, purr: String, with: String) -> bool:
+	var said := []
+	if OS.execute(purr, ["server-check", stem] + (["--with", with] if _purr != "" else []), said, true) == 0:
+		return true
+	DirAccess.remove_absolute(stem + ".authenticator")   # The server doesn't start with a check that can't run
+	return _problem("Purr: the authenticator doesn't run beside the server:\n%s" % "".join(said).strip_edges())
 
 
 func _problem(message: String, file := "", line := 0, col := 0, code := "") -> bool:
@@ -282,25 +286,6 @@ func _write(path: String, text: String) -> bool:
 	file.store_string(text)
 	file.close()
 	return true
-
-
-# A folder this made and all in it: "" once it's gone, or what stayed. A link in it goes, and not what it leads to
-static func _remove(folder: String) -> String:
-	var dir := DirAccess.open(folder)
-	if dir == null:
-		return folder
-	dir.include_hidden = true
-	for sub in dir.get_directories():
-		if not dir.is_link(sub):
-			var stayed := _remove(folder.path_join(sub))
-			if stayed != "":
-				return stayed
-		elif dir.remove(sub) != OK:
-			return folder.path_join(sub)
-	for file in dir.get_files():
-		if dir.remove(file) != OK:
-			return folder.path_join(file)
-	return "" if DirAccess.remove_absolute(folder) == OK else folder
 
 
 # ---- A C# one's: the game's assembly on a .NET of its own ----

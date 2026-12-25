@@ -10,6 +10,7 @@ var accepted := false
 var account := ""
 ## What the player is told, if they can't join.
 var message := ""
+var _broke := false   # accepted as nobody
 
 
 ## Lets the player in. `who` must be unique to the player and never change, like a Steam ID. A player who joins again
@@ -18,7 +19,7 @@ static func accept(who: String) -> AuthenticationResult:
 	var result := new()
 	if who == "":
 		push_error("Purr: AuthenticationResult.accept() needs the player's account, like a Steam ID. If the check found no one, return AuthenticationResult.deny(\"why\").")
-		result.message = PurrAuthentication.BROKE
+		result._broke = true
 		return result
 	result.accepted = true
 	result.account = who

@@ -165,6 +165,10 @@ var keys = new List<int>(Prices.Keys);
 keys.Sort();
 ```
 
+**What is in a collection isn't blended between ticks.** A frame sees its latest tick, so a position kept in a list moves in
+steps on screen. Make each thing that moves [a simulated object of its own](views.md#motion-between-ticks-is-drawn-for-you),
+and it's drawn smoothly with no code of yours.
+
 **Sorting** is stable: equal elements keep their order. Text is sorted ordinally, by each character's number in
 Unicode, the same on every machine: every capital comes before every small letter, so `"Banana"` comes before
 `"apple"`.
@@ -184,6 +188,6 @@ the same element .NET's does among equal ones.
 | `GetEnumerator()` | an enumerator is how `foreach` walks a collection | write the `foreach` |
 | `LinkedList`, `SortedDictionary`, `SortedSet`, `PriorityQueue` | .NET's own | a `List`, `Dictionary` or `HashSet`, sorted where read in order |
 | `IList<T>`, `IEnumerable<T>`, `IDictionary<K, V>` and the like, for a local, a parameter or a field | the simulation holds a collection it knows | the concrete one: `List<T>`, `Dictionary<K, V>` (a property that hands on your field as one of them works, above) |
-| `count = list.RemoveAll(...)` behind `&&`, `||` or `?:` | the loop runs before the line | `int removed = list.RemoveAll(...);` on a line of its own, then the test |
+| `count = set.RemoveWhere(...)` behind `&&`, `||` or `?:` | the loop runs before the line | `int removed = set.RemoveWhere(...);` on a line of its own, then the test |
 
 Every message names the line and says what to write.

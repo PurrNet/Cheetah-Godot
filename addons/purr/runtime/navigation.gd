@@ -3,6 +3,8 @@
 class_name Navigation
 extends RefCounted
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 enum PathStatus {
 	COMPLETE = 0,
 	PARTIAL = 1,
@@ -41,24 +43,29 @@ class _NavMesh extends RefCounted:
 
 	## Builds a NavMesh from a [Geometry.MeshData] surface.
 	static func from_mesh(_mesh: Geometry.MeshData) -> _NavMesh:
+		_Only.say("Navigation.NavMesh.from_mesh")
 		return new()
 
 	## Number of triangles in the mesh.
 	func triangle_count() -> int:
-		return 0
+		return indices.size() / 3
 
 	## Prepares the mesh for queries. Returns false if its triangles are invalid.
 	func build() -> bool:
+		_Only.say("Navigation.NavMesh.build")
 		return false
 
 	## Nearest point on a walkable triangle matching [param mask] (-1 matches every area).
 	func nearest(_point: Vector3, _mask: int = -1) -> _NearestPoint:
+		_Only.say("Navigation.NavMesh.nearest")
 		return _NearestPoint.new()
 
 	## Finds the shortest path from [param from] to [param to] and writes it into [param corners].
 	func find_path(_from: Vector3, _to: Vector3, _corners: Array[Vector3], _mask: int = -1) -> PathStatus:
+		_Only.say("Navigation.NavMesh.find_path")
 		return PathStatus.INVALID
 
 	## Casts a ray along the walkable surface from [param from] to [param to].
 	func raycast(_from: Vector3, _to: Vector3, _mask: int = -1) -> _Hit:
+		_Only.say("Navigation.NavMesh.raycast")
 		return _Hit.new()

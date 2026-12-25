@@ -42,8 +42,8 @@ func _enter_tree() -> void:
 	ProjectSettings.set_as_basic(PurrAuthentication.SETTING, true)
 	ProjectSettings.add_property_info({"name": PurrAuthentication.SETTING, "type": TYPE_STRING, "hint": PROPERTY_HINT_FILE, "hint_string": "*.gd"})
 	if not ProjectSettings.has_setting(PurrBuild.MAX_PLAYERS):
-		ProjectSettings.set_setting(PurrBuild.MAX_PLAYERS, 4)
-	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, 4)
+		ProjectSettings.set_setting(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)
+	ProjectSettings.set_initial_value(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)
 	ProjectSettings.set_as_basic(PurrBuild.MAX_PLAYERS, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.MAX_PLAYERS, "type": TYPE_INT, "hint": PROPERTY_HINT_RANGE, "hint_string": "1,256,1,or_greater"})
 	# Consensus unless one was picked (opens_consensus reads the same where nothing is saved)
@@ -149,7 +149,8 @@ func _process(_delta: float) -> void:
 		_scanning = _libraries
 		_scan_task = WorkerThreadPool.add_task(_scanning.scan)
 	var own: PurrToolchain = PurrToolchain.the()
-	match own.phase:
+	var phase := own.phase
+	match phase:
 		PurrToolchain.Phase.FETCHING:
 			_watching = true
 			var now := snappedf(own.progress(), 0.01)
@@ -163,7 +164,7 @@ func _process(_delta: float) -> void:
 			_watching = false
 			_fetching_shown = -1.0
 			_dock.show_note("")
-			if own.phase == PurrToolchain.Phase.FAILED:
+			if phase == PurrToolchain.Phase.FAILED:
 				_play_when_fetched = false
 				_run(false)   # says the fetch's failure, in the panel and as a toast
 			elif _play_when_fetched:
@@ -175,7 +176,7 @@ func _process(_delta: float) -> void:
 
 
 # Whether Godot is done with the project's first scan, for a moment by now. Then a released addon's own purr is fetched,
-# the first time it's needed on this machine, without asking.
+# the first time it's needed on this machine, without asking. Whoever named a purr of their own needs no other.
 func _settle() -> bool:
 	if EditorInterface.get_resource_filesystem().is_scanning():
 		_quiet_since = -1
@@ -188,7 +189,10 @@ func _settle() -> bool:
 		return false
 	_settled = true
 	_dock.add_project_link()
-	PurrToolchain.the().begin()
+	if PurrBuild.named_purr()[0] == "":
+		var own: PurrToolchain = PurrToolchain.the()
+		own.begin()
+		_watching = own.phase == PurrToolchain.Phase.FAILED # At once: the extension isn't there to fetch it
 	return true
 
 
@@ -240,6 +244,8 @@ func _build() -> bool:
 		var built := build.run(true)
 		for line in PurrDock._headless_lines(built, build.diagnostics, build.output):
 			printerr(line)
+		for hint in build.hints:
+			print(PurrDock.line_of(hint))
 		_libraries = build.shared.watch
 		if built:
 			_built(build)   # a headless editor's Play too: its games take the host's edits (notes/shared-play.md)
@@ -441,7 +447,7 @@ func _built(build: PurrBuild) -> void:
 
 func _present_result(build: PurrBuild, full: bool, ok: bool) -> void:
 	_dock.show_result(build, full)
-	_tints.show(build.diagnostics, build.texts)
+	_tints.show(build.diagnostics + build.hints, build.texts)
 	var errors := 0
 	for d in build.diagnostics:
 		if d.severity == "error":

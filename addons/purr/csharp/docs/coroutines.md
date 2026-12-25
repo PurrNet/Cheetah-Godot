@@ -4,8 +4,9 @@
 
 Simulated code can wait: a mine that arms itself after a moment, a reload, a door that closes three seconds after it
 opened. A wait runs in the match's time, the same on every machine. It is rolled back and replayed with the match,
-and what the code changes after it is checked every tick like the rest. A wait in seconds counts whole ticks; it holds
-while the match is paused and slows with it ([The match clock](time-scale.md)).
+and what the code changes after it is checked every tick like the rest. A wait in seconds counts whole ticks, at least one,
+so a loop with a wait of 0 seconds in it goes round once a tick. It holds while the match is paused and slows with it
+([The match clock](time-scale.md)).
 
 ```csharp
 public partial class TimedMine : SimulatedIdentity
@@ -36,7 +37,8 @@ count, the loop can see its previous value even when you call the helper on anot
 everyone's counts, include your own directly and skip your row, or do the sum next tick.
 `Wait.NextTick()` waits one tick. Godot's own waits are the match's too in simulated code:
 `await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout)` waits in the match's time, and
-`await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame)` waits a tick.
+`await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame)` waits for the next physics step, a tick away at full speed.
+`CreateTimer(seconds, ignoreTimeScale: true)` goes on through a pause.
 
 ## Who runs code that waits
 

@@ -62,6 +62,8 @@ public partial class Chunk : SimulatedIdentity
   the line.
 - **A worker returns what it made**, and only that comes back.
 - **What a worker and the match both need** goes in a plain helper both call. A worker itself is only awaited.
+- **If the game is built again while a worker runs**, the new build starts it again with the same values, and the
+  `await` goes on with its result.
 
 - **A worker takes and returns values**: numbers, text, structs, arrays, lists, dictionaries, sets, and `T?` for one
   that may find nothing.

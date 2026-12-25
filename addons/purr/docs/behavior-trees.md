@@ -84,3 +84,5 @@ place in the tree:
 ```gdscript
 brain.reset(self)
 ```
+
+Given another guard, it starts that one over.

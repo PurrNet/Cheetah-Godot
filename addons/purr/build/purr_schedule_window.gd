@@ -7,7 +7,7 @@ extends Window
 var tree: Tree
 var _summary: Label
 var _packages: CheckButton
-var _built := -1   # schedule.txt's time, as read
+var _built := -1   # schedule.json's time, as read
 var _since := 0.0
 
 
@@ -59,8 +59,7 @@ func _process(delta: float) -> void:
 	if not visible or (_built >= 0 and _since < 0.5):
 		return
 	_since = 0.0
-	var path := PurrSchedule.FOLDER.path_join("schedule.txt")
-	var built := int(FileAccess.get_modified_time(path)) if FileAccess.file_exists(path) else 0
+	var built := int(FileAccess.get_modified_time(PurrSchedule.FILE)) if FileAccess.file_exists(PurrSchedule.FILE) else 0
 	if built != _built:
 		_built = built
 		show_schedule(PurrSchedule.of())
@@ -79,7 +78,7 @@ func show_schedule(schedule: Dictionary) -> void:
 		var row := tree.create_item(root)
 		row.set_text(0, s.name + ("   %s:%d" % [s.path.get_file(), s.line] if s.path != "" else ""))
 		row.set_text(1, str(s.stage))
-		row.set_text(2, s.how)
+		row.set_text(2, s.how.trim_prefix("(").trim_suffix(")"))
 		row.set_metadata(0, {"path": s.path, "line": s.line})
 		_lines(row, s.lines)
 		row.collapsed = s.package
@@ -90,12 +89,13 @@ func show_schedule(schedule: Dictionary) -> void:
 		row.collapsed = true
 
 
+# A line opens what it names, and its system's place where it names nothing of the game's
 func _lines(row: TreeItem, lines: Array) -> void:
 	for line in lines:
 		var sub := tree.create_item(row)
-		sub.set_text(0, line)
-		sub.set_tooltip_text(0, line)
-		sub.set_metadata(0, row.get_metadata(0))
+		sub.set_text(0, line.text)
+		sub.set_tooltip_text(0, line.text)
+		sub.set_metadata(0, {"path": line.path, "line": line.line} if line.path != "" else row.get_metadata(0))
 
 
 func _open() -> void:

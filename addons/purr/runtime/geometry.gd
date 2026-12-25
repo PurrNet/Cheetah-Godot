@@ -7,6 +7,8 @@
 class_name Geometry
 extends Object
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 
 const Bounds = _Bounds
 # (the class itself is _Bounds: Godot refuses an inner class named like a game's own class_name)
@@ -41,40 +43,42 @@ class _MeshData:
 		indices.clear()
 
 	func add_box(_center: Vector3, _size: Vector3) -> void:
-		pass
+		_Only.say("Geometry.MeshData.add_box")
 
 	func add_grid(_center: Vector3, _size: Vector2, _cells: Vector2i, _heights: Array[float] = []) -> void:
-		pass
+		_Only.say("Geometry.MeshData.add_grid")
 
 	func add_sphere(_center: Vector3, _radius: float, _segments: int, _rings: int) -> void:
-		pass
+		_Only.say("Geometry.MeshData.add_sphere")
 
 	func add_cylinder(_center: Vector3, _radius: float, _height: float, _segments: int) -> void:
-		pass
+		_Only.say("Geometry.MeshData.add_cylinder")
 
 	func append(_other: _MeshData) -> void:
-		pass
+		_Only.say("Geometry.MeshData.append")
 
 	func weld(_tolerance: float = 0.0) -> void:
-		pass
+		_Only.say("Geometry.MeshData.weld")
 
 	func recalculate_normals() -> void:
-		pass
+		_Only.say("Geometry.MeshData.recalculate_normals")
 
 	func recalculate_tangents() -> void:
-		pass
+		_Only.say("Geometry.MeshData.recalculate_tangents")
 
 	func transform(_offset: Vector3, _rotation: Quaternion, _scale: Vector3) -> void:
-		pass
+		_Only.say("Geometry.MeshData.transform")
 
 	func flip_winding() -> void:
-		pass
+		_Only.say("Geometry.MeshData.flip_winding")
 
 	func triangle_count() -> int:
 		return indices.size() / 3
 
 	func get_bounds() -> _Bounds:
+		_Only.say("Geometry.MeshData.get_bounds")
 		return _Bounds.new()
 
 	func valid() -> bool:
-		return true
+		_Only.say("Geometry.MeshData.valid")
+		return false

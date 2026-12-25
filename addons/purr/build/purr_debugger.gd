@@ -34,7 +34,7 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 		return true
 	if message != PurrProfile.NAME + ":profile" or data.is_empty():
 		return false
-	_tabs[session_id].take(data[0])
+	_tabs[session_id].take(data)
 	return true
 
 
@@ -42,28 +42,14 @@ func _capture(message: String, data: Array, session_id: int) -> bool:
 # signed in here, which the game never sees
 func _register(session_id: int, project: String, build: String, players: int) -> void:
 	var worker := Thread.new()
+	var purr := PurrBuild.find_purr()   # The editor's settings are the main thread's
 	worker.start(func() -> void:
-		var why := register(project, build, players)
+		var why := str(PurrRegistration.register(purr, [build, "--players", str(players), "--project", project]).why)
 		(func() -> void:
 			worker.wait_to_finish()
 			var session := get_session(session_id)
 			if session and session.is_active():
 				session.send_message(PurrConsensus.NAME + ":registered", [build, why])).call_deferred())
-
-
-const BUILDS := "res://addons/purrnet/purrnet_builds.gd"
-
-## Registers a build with the PurrNet project a game's Consensus rooms are in. "" or why it couldn't be. It waits for
-## purrnet.dev. An export's `offer` says whether it wants the build's replay file (PurrNetBuilds)
-static func register(project: String, build: String, players: int, platform := "", publisher := "", offer: Variant = null) -> String:
-	if not ResourceLoader.exists(BUILDS):
-		return "The PurrNet addon, which signs in and registers builds, isn't in this project. Copy addons/purrnet from the Cheetah release beside addons/purr."
-	return load(BUILDS).register(project, build, players, platform, publisher, offer)
-
-
-## Sends the replay file an `offer` asked for. "" or why it couldn't be. It waits for purrnet.dev
-static func send_replay(offer: Dictionary, file: String) -> String:
-	return load(BUILDS).send_replay(offer, file)
 
 
 func _setup_session(session_id: int) -> void:

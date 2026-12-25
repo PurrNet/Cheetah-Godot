@@ -143,10 +143,9 @@ public partial class Wolf : SimulatedIdentity
 
 A tick that changes a body or queries physics runs before the physics step. A tick that sets its animator runs
 before the animator step. One that only reads its animator runs after it. Ordering ticks against each other
-keeps those defaults unless the order puts a tick on the other side of a step.
-
-`After(Stages.Tick)` runs after every ordinary tick, including `Land`. If the method needs to run before a step,
-it skips ticks that run after that step.
+keeps those defaults unless the order puts a tick on the other side of a step. One set to
+run after every other tick runs after those that follow the physics step too. If it changes a body, it still
+runs before that step, and skips the ticks after it.
 
 A simulated method can write another live simulated object's match fields through a reference.
 For example, a crane can set `tool.Holder = this` and increment `tool.Grabs`. The compiler accounts
@@ -177,6 +176,17 @@ nothing of it. Marking one of them `[Simulate]` or `[On<T>]` is refused (PGC0001
 
 A method with no mark is a helper: the match's code calls it, and it runs in the match where it's called. It can call
 another object's methods through a reference (see [Spawning](spawning.md)).
+
+One that nothing in the match calls runs on this machine alone. It reads the match, and changing the match there would do
+nothing that lasts, so it's an error where the change is written, a call's too:
+
+```csharp
+public void Refill() => gold = 100;           // PCS0506: nothing the simulation runs calls Refill
+public override void _ExitTree() => coins.Clear();  // PCS0506: _ExitTree runs only on this machine
+```
+
+Give it the mark it's missing, call it from a method that has one, or make it a command for a player to send. What an object
+does as it goes belongs in the method that hears it destroyed ([When it is made, and destroyed](#when-it-is-made-and-destroyed)).
 
 A method nothing in the match calls is plain C#, this machine's.
 
@@ -311,8 +321,12 @@ public struct PlayerRow : IRow
 public static class ArenaSystems
 {
     [On<Events.PlayerJoined>]
-    public static void OnJoined(Events.PlayerJoined e) =>
+    public static void OnJoined(Events.PlayerJoined e, Query<PlayerRow> players)
+    {
+        foreach (var row in players)
+            if (row.Owner.player == e.Player) return;   // they came back, and still have theirs
         Match.Spawn(new PlayerState { Health = 3 }, new Owner { player = e.Player });
+    }
 
     [On<Events.PlayerLeft>]
     public static void OnLeft(Events.PlayerLeft e, Query<PlayerRow> players)

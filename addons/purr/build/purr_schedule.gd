@@ -1,62 +1,94 @@
-## Purr's own schedule of the game, as the last build wrote it (res://.godot/purr/schedule.txt), read into what the
-## Schedule window lists: each system under its stage, named as its script has it, with the line that writes it.
-## notes/godot/schedule.md.
+## The game's schedule as purr writes it with each build and each check (res://.godot/purr/schedule.json), in the
+## script's own names, each with its place: what the Schedule window lists, where the profiler's rows are, and the hints
+## of what a line costs its function. notes/godot/schedule.md, notes/language/schedule-text.md.
 class_name PurrSchedule
 extends RefCounted
 
-const FOLDER := "res://.godot/purr"
+const FILE := "res://.godot/purr/schedule.json"
+const FORMAT := 1
+## What the C# analyzer is handed of the last build, in an IDE and in each compile (csharp/PurrNet.Cheetah.Godot.props)
+const IDE := "res://.godot/purr/ide/PurrNet.Cheetah.schedule.txt"
 
 
-## The systems a tick runs, in order, each {stage, name (its script's: `Player._step`), purr (purr's name), how ("per
-## entity"), package (a package's or the build's own, not the game's), path, line (res://, or "" and 0), lines}; and
-## what follows them (views, event handlers, loops), each {title, lines}. {} with no build.
-static func of(folder := FOLDER) -> Dictionary:
-	var text := FileAccess.get_file_as_string(folder.path_join("schedule.txt"))
-	if text == "":
+## The systems a tick runs, in order, each {stage, name (its script's: `Player._step`), purr (purr's name), how ("(per
+## entity)"), package (a package's or the build's own, not the game's), path, line (res://, or "" and 0), lines}; and
+## what follows them (views, event handlers, loops), each {title, lines}. A line is {text, path, line}: the place of the
+## first name or line it says. {} with no build.
+static func of(file := FILE) -> Dictionary:
+	var made := read(file)
+	if made.is_empty():
 		return {}
-	var outline = JSON.parse_string(FileAccess.get_file_as_string(folder.path_join("outline.json")))
-	var places := {}
-	if outline is Dictionary:
-		for d in outline.get("declarations", []):
-			places[d.name] = {"file": d.file, "line": int(d.line), "kind": d.kind}
-	return read(text, places, PurrProfile.read_map(folder.path_join("src/game.purr.map")))
-
-
-static func read(text: String, places: Dictionary, map: Dictionary) -> Dictionary:
 	var out := {"summary": "", "systems": [], "sections": []}
-	var head := RegEx.create_from_string("^stage (\\d+)\\s+(\\S+)\\s+\\((.*)\\)$")
 	var into: Array = []
-	for raw in text.split("\n"):
-		var line := raw.strip_edges(false, true)
-		if line == "":
+	for line: Dictionary in made.lines:
+		var text := "".join(line.spans.map(func(s: Dictionary) -> String: return s.text)).strip_edges(false, true)
+		if text == "":
 			continue
-		var found := head.search(line)
-		if found:
-			var at := _place(found.get_string(2), places, map)
+		if line.has("system"):
+			var system: Dictionary = made.systems[int(line.system)]
 			into = []
-			out.systems.append({"stage": int(found.get_string(1)), "name": at.name, "purr": found.get_string(2),
-				"how": found.get_string(3), "package": at.path == "", "path": at.path, "line": at.line, "lines": into})
-		elif line.begins_with(" "):
-			into.append(line.strip_edges())
+			out.systems.append({"stage": int(line.stage), "name": system.name, "purr": system.purr, "how": system.kind,
+				"package": not system.has("file"), "path": path(system), "line": int(system.get("line", 0)), "lines": into})
+		elif text.begins_with(" "):
+			var placed: Array = line.spans.filter(func(s: Dictionary) -> bool: return s.has("file"))
+			into.append({"text": text.strip_edges(), "path": path(placed[0]) if placed else "", "line": int(placed[0].line) if placed else 0})
 		elif out.summary == "":
-			out.summary = line
-		elif line.ends_with(":"):
+			out.summary = text
+		elif text.ends_with(":"):
 			into = []
-			out.sections.append({"title": line.trim_suffix(":"), "lines": into})
+			out.sections.append({"title": text.trim_suffix(":"), "lines": into})
 		# what's left explains the list: the window says it in its tooltip
 	return out
 
 
-# A system's script and line, and its name as the script has it: the lowering writes `_step` of Player as Player__step
-static func _place(purr: String, places: Dictionary, map: Dictionary) -> Dictionary:
-	var d: Dictionary = places.get(purr, {})
-	var at := PurrProfile.place(d.get("file", ""), d.get("line", 0), map)
-	if at.is_empty() or not String(at.path).begins_with("res://"):
-		return {"name": purr, "path": "", "line": 0}
-	var shown := purr
-	var longest := 0
-	for other: String in places:
-		if places[other].kind == "component" and other.length() > longest and purr.begins_with(other + "_"):
-			longest = other.length()
-			shown = other + "." + purr.substr(longest + 1)
-	return {"name": shown, "path": at.path, "line": int(at.line)}
+## Where each system and view is written now, by its name: {path, line}
+static func places(file := FILE) -> Dictionary:
+	var out := {}
+	for system: Dictionary in read(file).get("systems", []):
+		if system.has("file"):
+			out[system.name] = {"path": path(system), "line": int(system.line)}
+	return out
+
+
+## What the schedule keeps on one thread for a line of a script, as PurrBuild has it (`hints`)
+static func hints(file := FILE) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for hint: Dictionary in read(file).get("hints", []):
+		if hint.asked:   # the others the compile of the C# said already
+			out.append({"file": path(hint), "line": int(hint.get("line", 0)), "col": int(hint.get("column", 1)), "severity": "hint",
+				"code": hint.id, "message": hint.message, "notes": []})
+	return out
+
+
+## Writes the C# analyzer's file from the schedule, as Unity's package does (Editor/PurrIde.cs): a line a system with what
+## keeps it on one thread, and one a use of a reference nothing tested, as purr wrote it. Left alone where it says the same
+static func write_ide(file := FILE) -> void:
+	var made := read(file)
+	if made.is_empty():
+		return
+	var text := ""
+	for system: Dictionary in made.systems:
+		if system.kind != "(a view)":
+			text += "%s\t%s\n" % [system.purr, system.threads]
+	for use: Dictionary in made.get("untested", []):
+		if use.has("ide"):
+			text += str(use.ide) + "\n"
+	if FileAccess.file_exists(IDE) and FileAccess.get_file_as_string(IDE) == text:
+		return
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(IDE.get_base_dir()))
+	var out := FileAccess.open(IDE, FileAccess.WRITE)
+	if out:
+		out.store_string(text)
+
+
+## The file as it is, or {} for none, or one of another purr than this addon's
+static func read(file := FILE) -> Dictionary:
+	if not FileAccess.file_exists(file):
+		return {}
+	var made = JSON.parse_string(FileAccess.get_file_as_string(file))
+	return made if made is Dictionary and int(made.get("format", 0)) == FORMAT else {}
+
+
+## A place's file by its res:// path where it's the project's
+static func path(place: Dictionary) -> String:
+	return PurrLineMap.res_path(place.file) if place.has("file") else ""

@@ -286,6 +286,7 @@ namespace PurrNet.Cheetah
                 thread.waiting.CompleteAdding();
             }) { IsBackground = true };
             reading.Start();
+            Console.Out.WriteLine("purr-auth ready");
             foreach (var (call, state) in thread.waiting.GetConsumingEnumerable()) call(state);
             return 0;
         }
@@ -300,7 +301,8 @@ namespace PurrNet.Cheetah
             catch (Exception e)
             {
                 Console.Error.WriteLine($"purr: {authenticator.GetType().Name}.ValidateClientPayload failed, so the player was refused{Why(e)}: {e}");
-                result = AuthenticationResult.Deny("The server couldn't check this player. Try again.");
+                Console.Out.WriteLine($"purr-auth fail {id} "); // The server has the words the player is told
+                return;
             }
             var text = Convert.ToBase64String(Encoding.UTF8.GetBytes((result.accepted ? result.account : result.message) ?? ""));
             Console.Out.WriteLine($"purr-auth {(result.accepted ? "accept" : "deny")} {id} {text}");

@@ -1,4 +1,5 @@
-// PurrNet.Cheetah API for Godot 4 .NET (C#).
+// PurrNet.Cheetah API for Godot 4 .NET (C#): what is Godot's own. What Unity's has too is one file for both, under the
+// names those have in Unity's package (compiler/csharp/Analyzer/build.mjs).
 // Compiled by Godot .NET projects via addons/purr/csharp/PurrNet.Cheetah.Godot.props and by purr-cs --host godot.
 // Simulated methods lower to Purr at build time; plain C# ([View], [On<T>, Local], _Process, UI buttons) calls
 // PurrGodotBridge against the /root/Purr autoload.
@@ -12,163 +13,6 @@ using Godot;
 
 namespace PurrNet.Cheetah
 {
-    // ---- Marker interfaces ----
-    public interface IComponent { }
-    public interface ISingleton { }
-    public interface IEvent { }
-    public interface IInput { }
-    public interface IScene { }
-    public interface IRow { }
-
-    // ---- Attributes ----
-
-    [AttributeUsage(AttributeTargets.Assembly)]
-    public sealed class SettingsAttribute : Attribute
-    {
-        public Type startScene;
-        public float maxRewind;
-        public string title;
-        public int tickRate;
-        public int maxPlayers;
-        public string appId;
-        public string version;
-        public bool hostMigration;
-        public Prediction prediction;
-        public float predictionRange;
-        public bool stats;
-        public bool shards;
-        public float reach;
-        public bool debugViews;
-        /// <summary>Checks who can join, as a <see cref="MatchAuthenticator{T}"/>. Without it, anyone can join.</summary>
-        public Type authenticator;
-    }
-
-    public enum Prediction { Rollback = 0, Delay = 1 }
-
-    [AttributeUsage(AttributeTargets.Method)] public sealed class DevAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method)] public sealed class SimulateAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method)] public sealed class ViewAttribute : Attribute { }
-    /// <summary>
-    /// Makes a call of this method from simulated code a view: <c>PlayHit(amount);</c> means <c>View(() =>
-    /// PlayHit(amount));</c>. The arguments are worked out at the call, and the method runs once on each machine after
-    /// the tick, as plain C# that can use Godot's nodes but can't change the match. Add <c>[Verified]</c> to wait until
-    /// the server confirms the tick. Called on another simulated node it runs on that node; a static one runs once on
-    /// each machine. From a <c>[View]</c>, an <c>[On&lt;T&gt;, Local]</c> method or plain C#, it is an ordinary call.
-    /// </summary>
-    [AttributeUsage(AttributeTargets.Method)] public sealed class ViewCallAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method)] public sealed class NativeAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method)] public sealed class CommandAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Parameter)] public sealed class SenderAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Parameter | AttributeTargets.Field)] public sealed class VerifiedAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class PreviousAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct)] public sealed class WithOwnershipAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct)] public sealed class WithoutOwnershipAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Struct | AttributeTargets.Field | AttributeTargets.Method | AttributeTargets.Parameter)] public sealed class LocalAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Struct)] public sealed class SparseAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class PositionAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class AbsoluteAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class DontExtrapolateAttribute : Attribute { }
-    [Obsolete("[DontPredict] is now [DontExtrapolate]", true), System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    [AttributeUsage(AttributeTargets.Field)] public sealed class DontPredictAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class SnapAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Field)] public sealed class RotationAttribute : Attribute { }
-    [AttributeUsage(AttributeTargets.Method)] public sealed class UnorderedAttribute : Attribute { }
-    /// <summary>
-    /// Keeps a [Command] on the server. No other player gets what it was called with, even one who sees its target.
-    /// They get its results, of what they can see. In a game that hides nothing it changes nothing.
-    /// </summary>
-    [AttributeUsage(AttributeTargets.Method)] public sealed class SecretAttribute : Attribute { }
-
-    [AttributeUsage(AttributeTargets.Method)]
-    public sealed class OnAttribute<T> : Attribute where T : struct, IEvent { }
-
-    /// <summary>
-    /// Runs when a simulated field changes. The method takes (), (T newValue) or (T oldValue, T newValue).
-    /// Add <see cref="LocalAttribute"/> to run it on this machine, and <see cref="VerifiedAttribute"/> to wait for the server.
-    /// </summary>
-    [AttributeUsage(AttributeTargets.Method)]
-    public sealed class OnChangedAttribute : Attribute
-    {
-        public string Field { get; }
-        public OnChangedAttribute(string field) => Field = field;
-    }
-
-    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
-    public sealed class BeforeAttribute<T> : Attribute where T : class { }
-
-    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
-    public sealed class AfterAttribute<T> : Attribute where T : class { }
-
-    /// <summary>Only entities that have <typeparamref name="T"/>, like <c>[With&lt;Owner&gt;]</c> for those a player owns.</summary>
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
-    public sealed class WithAttribute<T> : Attribute { public bool Local; }
-
-    /// <summary>Only entities that don't have <typeparamref name="T"/>.</summary>
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
-    public sealed class WithoutAttribute<T> : Attribute { public bool Local; }
-
-    // The typeof form still compiles, but completion offers only [With<T>] and [Without<T>]
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
-    public sealed class WithAttribute : Attribute
-    {
-        public WithAttribute(Type component) { }
-        public bool Local;
-    }
-
-    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct | AttributeTargets.Parameter, AllowMultiple = true)]
-    public sealed class WithoutAttribute : Attribute
-    {
-        public WithoutAttribute(Type component) { }
-        public bool Local;
-    }
-
-    public enum Stages { Tick, Physics }
-
-    [AttributeUsage(AttributeTargets.Method)]
-    public sealed class StageAttribute : Attribute { public StageAttribute(object phase, int offset = 0) { } }
-
-    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
-    public sealed class BeforeAttribute : Attribute { public BeforeAttribute(object what) { } }
-
-    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
-    public sealed class AfterAttribute : Attribute { public AfterAttribute(object what) { } }
-
-    [AttributeUsage(AttributeTargets.Field)]
-    public sealed class DefaultAttribute : Attribute
-    {
-        public DefaultAttribute(float value) { }
-        public DefaultAttribute(int value) { }
-        public DefaultAttribute(bool value) { }
-        public DefaultAttribute(params float[] components) { }
-        public DefaultAttribute(string value) { }
-        public DefaultAttribute(object member) { }
-        public DefaultAttribute(int[] items) { }
-        public DefaultAttribute(string[] items) { }
-    }
-
-    [AttributeUsage(AttributeTargets.Field | AttributeTargets.Parameter)]
-    public sealed class ClampAttribute : Attribute { public ClampAttribute(float min, float max) { } }
-
-    [AttributeUsage(AttributeTargets.Field | AttributeTargets.Parameter)]
-    public sealed class MaxAttribute : Attribute { public MaxAttribute(float max) { } }
-
-    [AttributeUsage(AttributeTargets.Field)]
-    public sealed class LengthAttribute : Attribute { public LengthAttribute(int length) { } }
-
-    [AttributeUsage(AttributeTargets.Method)]
-    public sealed class ChannelAttribute : Attribute { public ChannelAttribute(object channel) { } }
-
-    [AttributeUsage(AttributeTargets.Method)]
-    public sealed class NativeNameAttribute : Attribute { public NativeNameAttribute(string name) { } }
-
-    [AttributeUsage(AttributeTargets.Field)]
-    public sealed class NameAttribute : Attribute { public NameAttribute(string name) { } }
-
-    [AttributeUsage(AttributeTargets.Field)]
-    public sealed class AssetAttribute : Attribute { public AssetAttribute(string path) { } }
-
     // ---- Core value types ----
 
     [Serializable]
@@ -183,36 +27,6 @@ namespace PurrNet.Cheetah
         public override string ToString() => _id == 0 ? "None" : _id.ToString();
         public static bool operator ==(PlayerID a, PlayerID b) => a._id == b._id;
         public static bool operator !=(PlayerID a, PlayerID b) => a._id != b._id;
-    }
-
-    [Serializable]
-    public struct Entity : IEquatable<Entity>
-    {
-        public readonly ulong birth;
-        public readonly ulong lineage;
-
-        public Entity(ulong birth, ulong lineage) { this.birth = birth; this.lineage = lineage; }
-        public void Destroy() { }
-        public void Send<T>(T value) where T : struct, IEvent { }
-        public static bool operator ==(Entity a, Entity b) => a.birth == b.birth && a.lineage == b.lineage;
-        public static bool operator !=(Entity a, Entity b) => !(a == b);
-        public bool Equals(Entity other) => this == other;
-        public override bool Equals(object other) => other is Entity e && this == e;
-        public override int GetHashCode() => unchecked(birth.GetHashCode() * 397 ^ lineage.GetHashCode());
-    }
-
-    [Serializable]
-    public struct LocalEntity : IEquatable<LocalEntity>
-    {
-        public readonly ulong birth;
-        public readonly ulong lineage;
-
-        public LocalEntity(ulong birth, ulong lineage) { this.birth = birth; this.lineage = lineage; }
-        public static bool operator ==(LocalEntity a, LocalEntity b) => a.birth == b.birth && a.lineage == b.lineage;
-        public static bool operator !=(LocalEntity a, LocalEntity b) => !(a == b);
-        public bool Equals(LocalEntity other) => this == other;
-        public override bool Equals(object other) => other is LocalEntity e && this == e;
-        public override int GetHashCode() => unchecked(birth.GetHashCode() * 397 ^ lineage.GetHashCode());
     }
 
     public struct Owner : IComponent
@@ -256,7 +70,12 @@ namespace PurrNet.Cheetah
         public struct Destroyed : IEvent { }
         public struct Shown : IEvent { }
         public struct Hidden : IEvent { }
-        public struct PlayerJoined : IEvent { public PlayerID Player; }
+        public struct PlayerJoined : IEvent
+        {
+            public PlayerID Player;
+            /// <summary>Whether they were in this match before. False for somebody new, even one given the number of a player who left.</summary>
+            public bool Rejoined;
+        }
         public struct PlayerLeft : IEvent { public PlayerID Player; }
 
         /// <summary>This machine left a match, was removed from it, or couldn't join it. Only sent on this machine.</summary>
@@ -267,28 +86,76 @@ namespace PurrNet.Cheetah
             public string Message;
         }
 
+        /// <summary>
+        /// Two bodies started touching, or one entered an area. Sent to both, once for each pair of their shapes. Like
+        /// <c>body_entered</c>, in the match.
+        /// </summary>
         public struct Touched : IEvent
         {
+            /// <summary>The other body or area.</summary>
             public Node3D Other;
+            /// <summary>Whether one of the two is an area.</summary>
             public bool Trigger;
         }
 
+        /// <summary>Two bodies stopped touching, or one left an area. Like <c>body_exited</c>, in the match.</summary>
         public struct Parted : IEvent
         {
+            /// <summary>The other body or area, or null if it was destroyed.</summary>
             public Node3D Other;
+            /// <summary>Whether one of the two is an area.</summary>
             public bool Trigger;
         }
 
+        /// <summary>
+        /// Two bodies hit each other faster than 1 meter per second. Sent to both every tick they keep hitting that fast.
+        /// </summary>
+        public struct Hit : IEvent
+        {
+            /// <summary>The other body.</summary>
+            public Node3D Other;
+            /// <summary>Where they hit, in the world.</summary>
+            public Vector3 Point;
+            /// <summary>The direction this body was pushed.</summary>
+            public Vector3 Normal;
+            /// <summary>How fast they approached each other, in meters per second.</summary>
+            public float Speed;
+        }
+
+        /// <summary>
+        /// Two bodies started touching, or one entered an area. Sent to both, once for each pair of their shapes. Like
+        /// <c>body_entered</c>, in the match.
+        /// </summary>
         public struct Touched2D : IEvent
         {
+            /// <summary>The other body or area.</summary>
             public Node2D Other;
+            /// <summary>Whether one of the two is an area.</summary>
             public bool Trigger;
         }
 
+        /// <summary>Two bodies stopped touching, or one left an area. Like <c>body_exited</c>, in the match.</summary>
         public struct Parted2D : IEvent
         {
+            /// <summary>The other body or area, or null if it was destroyed.</summary>
             public Node2D Other;
+            /// <summary>Whether one of the two is an area.</summary>
             public bool Trigger;
+        }
+
+        /// <summary>
+        /// Two bodies hit each other faster than 100 pixels per second. Sent to both every tick they keep hitting that fast.
+        /// </summary>
+        public struct Hit2D : IEvent
+        {
+            /// <summary>The other body.</summary>
+            public Node2D Other;
+            /// <summary>Where they hit, in the world.</summary>
+            public Vector2 Point;
+            /// <summary>The direction from this body to the other.</summary>
+            public Vector2 Normal;
+            /// <summary>How fast they approached each other, in pixels per second.</summary>
+            public float Speed;
         }
 
         public struct JointBroke : IEvent
@@ -309,36 +176,12 @@ namespace PurrNet.Cheetah
             public Vector3 localScale;
             public Vector3 position;
         }
-
-        [AttributeUsage(AttributeTargets.Field | AttributeTargets.Parameter)]
-        public sealed class MinAttribute : Attribute { public MinAttribute(float min) { } }
     }
 
-    // ---- Match clock, world operations & Session ----
+    // ---- The match's clock, which plain C# reads too, and Session ----
 
-    public static class Match
+    public static partial class Match
     {
-        public static Entity Spawn<T1>(T1 a) where T1 : IComponent => default;
-        public static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c) where T1 : IComponent where T2 : IComponent where T3 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => default;
-        public static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => default;
-        public static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent => default;
-        public static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk) where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => default;
-        public static void Send<T>(T value) where T : struct, IEvent { }
-
-        /// <summary>
-        /// Mark this simulation tick as the last one. The rest of the tick runs, and a prediction can still
-        /// roll back. Keep the outcome in game state.
-        /// </summary>
-        public static void Finish() => throw new InvalidOperationException(
-            "Match.Finish() needs simulated code. Call it from a [Simulate] method. To leave this machine's session, use Session.Leave().");
-
-        public static Found<T> FindAll<T>() => PurrGodotBridge.FindAll<T>();
-
         /// <summary>The tick's length in seconds, scaled by <see cref="TimeScale"/>. In fixed-step code, the fixed step's full length.</summary>
         public static float DeltaTime => PurrGodotBridge.DeltaTime();
         /// <summary>The length of a tick and fixed step in seconds, without <see cref="TimeScale"/>.</summary>
@@ -353,9 +196,9 @@ namespace PurrNet.Cheetah
         public static float TimeSinceLevelLoad => PurrGodotBridge.TimeSinceLevelLoad();
         /// <summary>The match's time at the last fixed step in seconds.</summary>
         public static float FixedTime => PurrGodotBridge.FixedTime();
-        /// <summary>The tick's length in seconds, not scaled. Only in a match that sets <see cref="TimeScale"/>.</summary>
+        /// <summary>The tick's length in seconds, not scaled.</summary>
         public static float UnscaledDeltaTime => PurrGodotBridge.UnscaledDeltaTime();
-        /// <summary>Seconds since the match started, not scaled. Only in a match that sets <see cref="TimeScale"/>.</summary>
+        /// <summary>Seconds since the match started, not scaled.</summary>
         public static float UnscaledTime => PurrGodotBridge.UnscaledTime();
         /// <summary>The match's time scale: 0 pauses, 1 is full speed. Only simulated code can set it.</summary>
         public static float TimeScale
@@ -464,13 +307,15 @@ namespace PurrNet.Cheetah
 
     public static class Simulated
     {
-        public static PhysicsDirectSpaceState3D Rewind3D() => null;
-        public static PhysicsDirectSpaceState2D Rewind2D() => null;
+        public static PhysicsDirectSpaceState3D Rewind3D() => throw PlainCSharp.Simulated("Simulated.Rewind3D");
+        public static PhysicsDirectSpaceState2D Rewind2D() => throw PlainCSharp.Simulated("Simulated.Rewind2D");
     }
 
     // ---- Deterministic Math, Random, Debug, Wait ----
 
-    public static class Math
+    // What computes in plain C# too. Every other member, which only simulated code can call, is in
+    // PurrNet.Cheetah.Builtins.g.cs
+    public static partial class Math
     {
         public const float PI = 3.1415927f;
         public static float Sin(float x) => (float)System.Math.Sin(x);
@@ -522,7 +367,7 @@ namespace PurrNet.Cheetah
         public static float Dot(Vector3 a, Vector3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
         public static Vector3 Cross(Vector3 a, Vector3 b)
             => new Vector3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
-        public static float Perlin(Vector2 p) => Perlin2D(p, 0);
+        public static float Perlin(Vector2 point, int seed = 0) => Perlin2D(point, seed);
         public static int AsInt(float x) => BitConverter.SingleToInt32Bits(x);
 
         const uint XxhP2 = 0x85EBCA77u;
@@ -588,34 +433,47 @@ namespace PurrNet.Cheetah
         }
     }
 
+    /// <summary>The match's random numbers, the same on every machine.</summary>
     public static class Random
     {
-        public static float NextFloat() => throw new InvalidOperationException("Random.NextFloat only works in simulated code ([Simulate], [On<T>] or [Command]).");
-        public static int NextInt() => throw new InvalidOperationException("Random.NextInt only works in simulated code ([Simulate], [On<T>] or [Command]).");
-        public static int Range(int min, int max) => throw new InvalidOperationException("Random.Range only works in simulated code ([Simulate], [On<T>] or [Command]).");
-        public static float Range(float min, float max) => throw new InvalidOperationException("Random.Range only works in simulated code ([Simulate], [On<T>] or [Command]).");
+        /// <summary>A random number from 0 to 1.</summary>
+        public static float NextFloat() => throw PlainCSharp.Simulated("Random.NextFloat");
+        /// <summary>A random whole number from 0 up.</summary>
+        public static int NextInt() => throw PlainCSharp.Simulated("Random.NextInt");
+        /// <summary>A random whole number from <paramref name="min"/> up to, but not including, <paramref name="max"/>.</summary>
+        public static int Range(int min, int max) => throw PlainCSharp.Simulated("Random.Range");
+        /// <summary>A random number from <paramref name="min"/> to <paramref name="max"/>.</summary>
+        public static float Range(float min, float max) => throw PlainCSharp.Simulated("Random.Range");
+        /// <summary>A random number from 0 to 1.</summary>
+        public static float Value => throw PlainCSharp.Simulated("Random.Value");
+        /// <summary>A random direction, as a vector of length 1.</summary>
+        public static Vector3 OnUnitSphere => throw PlainCSharp.Simulated("Random.OnUnitSphere");
+        /// <summary>A random point in a circle of radius 1.</summary>
+        public static Vector2 InsideUnitCircle => throw PlainCSharp.Simulated("Random.InsideUnitCircle");
+        /// <summary>A random point in a sphere of radius 1.</summary>
+        public static Vector3 InsideUnitSphere => throw PlainCSharp.Simulated("Random.InsideUnitSphere");
+        /// <summary>A random rotation.</summary>
+        public static Quaternion Rotation => throw PlainCSharp.Simulated("Random.Rotation");
     }
 
     public static class Debug
     {
+        /// <summary>Writes to the Output panel, in the match and in plain C#.</summary>
         public static void Log(object message) => GD.Print(message);
+        /// <summary>Reports an error with <paramref name="message"/> if <paramref name="condition"/> is false. The match goes on.</summary>
+        public static void Assert(bool condition, string message = "")
+        {
+            if (!condition) GD.PushError(string.IsNullOrEmpty(message) ? "Debug.Assert failed" : message);
+        }
     }
 
-    public static class Wait
+    public static partial class Wait
     {
-        public static PurrTask Seconds(float seconds) => default;
-        public static PurrTask Ticks(int ticks) => default;
-        public static PurrTask NextTick() => default;
+        /// <summary>Waits until the next tick.</summary>
+        public static PurrTask NextTick() => throw PlainCSharp.Simulated("Wait.NextTick");
     }
 
-    // ---- Queries, World, Devices, Tasks, Commands, Found ----
-
-    public struct World
-    {
-        public T Get<T>(Entity entity) where T : struct, IComponent => default;
-        public bool Has<T>(Entity entity) where T : struct, IComponent => false;
-        public void Set<T>(Entity entity, T value) where T : struct, IComponent { }
-    }
+    // ---- Devices, Found ----
 
     public struct Devices
     {
@@ -650,30 +508,22 @@ namespace PurrNet.Cheetah
         public bool up;
     }
 
-    public struct Query<TRow> : IEnumerable<TRow> where TRow : struct, IRow
-    {
-        public Query<TRow> Indexed() => this;
-        public Enumerator GetEnumerator() => default;
-        IEnumerator<TRow> IEnumerable<TRow>.GetEnumerator() => throw new InvalidOperationException("Queries only work in simulated code.");
-        IEnumerator IEnumerable.GetEnumerator() => throw new InvalidOperationException("Queries only work in simulated code.");
-        public struct Enumerator
-        {
-            readonly TRow[] row;
-            Enumerator(TRow[] row) => this.row = row;
-            public ref TRow Current => ref row[0];
-            public bool MoveNext() => throw new InvalidOperationException("Queries only work in simulated code.");
-        }
-    }
-
     public readonly struct Found<T> : IEnumerable<T>
     {
         readonly T[] items; // Kept for every FindAll<T> until the match's nodes change: nothing writes to it
         readonly byte[] bytes;
-        internal Found(T[] items) { this.items = items; bytes = null; }
-        internal Found(byte[] bytes) { items = null; this.bytes = bytes; }
+        readonly long step; // The frame the bytes are of, by the runner's count
+        internal Found(T[] items) { this.items = items; bytes = null; step = 0; }
+        internal Found(byte[] bytes, long step) { items = null; this.bytes = bytes; this.step = step; }
         ReadOnlySpan<T> Rows => bytes == null ? default : PurrGodotBridge.Component<T>.Cast(bytes);
         public int Count => items?.Length ?? Rows.Length;
         public T this[int i] => items != null ? items[i] : Rows[i];
+        /// <summary>The entity of row <paramref name="i"/>. Ask in the frame <c>FindAll</c> ran in.</summary>
+        public Entity Entity(int i)
+        {
+            if ((uint)i >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(i));
+            return items != null ? items[i] is ISimulatedNode node ? node.Entity : default : PurrGodotBridge.EntityOf<T>(i, step);
+        }
         public Found<T> Indexed() => this;
         public IEnumerable<T> Parallel() => this;
         public delegate void ReadAction(ReadOnlySpan<T> rows);
@@ -724,16 +574,6 @@ namespace PurrNet.Cheetah
         }
     }
 
-    public static class Commands
-    {
-        public static Action<string, Entity?, object[]> Sink;
-        public static void Submit(string command, Entity? entity, object[] values)
-        {
-            if (Sink != null) { Sink(command, entity, values); return; }
-            PurrGodotBridge.SubmitCommand(command, entity, values);
-        }
-    }
-
     public static class PurrEvents
     {
         public static void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent
@@ -744,56 +584,6 @@ namespace PurrNet.Cheetah
             => PurrGodotBridge.SubscribeGlobal<T>(handler, verified);
         public static void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent
             => PurrGodotBridge.UnsubscribeGlobal<T>(handler, verified);
-    }
-
-    public static class Local
-    {
-        public static LocalEntity Spawn<T1>(T1 a) where T1 : IComponent => default;
-        public static LocalEntity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => default;
-    }
-
-    public delegate void RefAction<T>(ref T value);
-
-    public static class Parallel
-    {
-        public static void ForEach<TRow>(Query<TRow> rows, Action<TRow> step) where TRow : struct, IRow { }
-        public static void ForEach<TRow>(Query<TRow> rows, RefAction<TRow> step) where TRow : struct, IRow { }
-        public static void For<T>(List<T> items, Action<int> step, int by = 1, int offset = 0) { }
-    }
-
-    public static class ParallelLoops
-    {
-        public static Query<TRow> Parallel<TRow>(this Query<TRow> rows) where TRow : struct, IRow => rows;
-        public static IEnumerable<int> Parallel<T>(this List<T> items, int by = 1, int offset = 0) => Array.Empty<int>();
-        public static List<T> Indexed<T>(this List<T> items) => items;
-    }
-
-    public static class EntityOperations
-    {
-        public static void Add<T>(this Entity entity, T component) where T : IComponent { }
-        public static void Remove<T>(this Entity entity) where T : IComponent { }
-        public static void Add<T>(this LocalEntity entity, T component) where T : IComponent { }
-        public static void Remove<T>(this LocalEntity entity) where T : IComponent { }
-    }
-
-    public static class SnapOperations
-    {
-        public static void Snap(this Entity entity) { }
-        public static void Snap<T>(this ref T value) where T : struct { }
-    }
-
-    public static class InputEdges
-    {
-        public static bool Down(this bool held) => false;
-        public static bool Up(this bool held) => false;
-    }
-
-    public static class Identities
-    {
-        public static T Previous<T>(this T identity) where T : class, ISimulatedNode => identity;
-        public static T GetComponent<T>(this Entity entity) where T : IComponent => default;
-        public static bool TryGetComponent<T>(this Entity entity, out T component) where T : IComponent { component = default; return false; }
-        public static bool HasComponent<T>(this Entity entity) where T : IComponent => false;
     }
 
     // ---- Shown lines (View(() => ...)) runtime contracts ----
@@ -817,7 +607,9 @@ namespace PurrNet.Cheetah
         public float Float(int i) => At(i) is float v ? v : Convert.ToSingle(At(i) ?? 0f);
         public double Double(int i) => At(i) is double v ? v : Convert.ToDouble(At(i) ?? 0.0);
         public bool Bool(int i) => At(i) is bool v ? v : Convert.ToBoolean(At(i) ?? false);
-        public char Char(int i) => At(i) is char v ? v : Convert.ToChar(At(i) ?? '\0');
+        public char Char(int i) => At(i) is char v ? v : Letter(Convert.ToInt64(At(i) ?? 0L));
+        // C#'s character of a letter's code (notes/language/shapes.md): '\uFFFD' for one past what a C# char holds
+        internal static char Letter(long code) => code is >= 0 and <= 0xFFFF ? (char)code : '\uFFFD';
         public string Text(int i) => At(i)?.ToString() ?? ""; // Text, as the line that sent it had it
         public Vector2 Vector2(int i) => At(i) is Vector2 v ? v : default;
         public Vector3 Vector3(int i) => At(i) is Vector3 v ? v : default;
@@ -830,32 +622,11 @@ namespace PurrNet.Cheetah
         public PlayerID Player(int i) => At(i) is PlayerID v ? v : new PlayerID((ulong)Convert.ToInt64(At(i) ?? 0L));
         public T Identity<T>(int i) where T : class => At(i) as T;
     }
+}
 
-    // (Tasks, and [Worker]: PurrTask.cs)
-
-    // ---- Results ----
-
-    public readonly struct Failure<E> { public readonly E error; public Failure(E error) => this.error = error; }
-    public static class Results { public static Failure<E> Fail<E>(E error) => new Failure<E>(error); }
-    public readonly struct Result<T, E>
-    {
-        public static implicit operator Result<T, E>(T value) => default;
-        public static implicit operator Result<T, E>(Failure<E> failure) => default;
-        public T Try() => default;
-        public T Or(T fallback) => fallback;
-        public T OrDefault() => default;
-        public bool TryGet(out T value) { value = default; return false; }
-        public bool Failed(out E error) { error = default; return false; }
-        public bool Is(E error) => false;
-    }
-    public readonly struct Result<E>
-    {
-        public static implicit operator Result<E>(Failure<E> failure) => default;
-        public static Result<E> Ok => default;
-        public void Try() { }
-        public void OrDefault() { }
-        public bool Succeeded() => false;
-        public bool Failed(out E error) { error = default; return false; }
-        public bool Is(E error) => false;
-    }
+// Rider's mark of what something else calls, by which it doesn't show a [Simulate] method unused. It knows it by its name
+// in any assembly, and Godot has none
+namespace JetBrains.Annotations
+{
+    [AttributeUsage(AttributeTargets.Class)] internal sealed class MeansImplicitUseAttribute : Attribute { }
 }

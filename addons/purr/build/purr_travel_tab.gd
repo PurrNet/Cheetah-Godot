@@ -89,56 +89,37 @@ func take(state: Dictionary, problem: String) -> void:
 
 func _show(problem: String) -> void:
 	var s: int = _state.get("state", PurrTravel.State.OFF)
-	var can := s > PurrTravel.State.NONE
-	var paused: bool = can and _state.paused
-	var replay: bool = can and _state.replaying
-	buttons.pause.disabled = not can
+	var shows := s > PurrTravel.State.NONE
+	var paused: bool = shows and _state.paused
+	var replay: bool = shows and _state.replaying
+	buttons.pause.disabled = not _can(PurrTravel.Can.PAUSE)
 	buttons.pause.text = "Resume" if paused else "Pause"
 	buttons.pause.tooltip_text = "Resumes from the latest tick." if paused and not replay else "Plays the recording." if paused \
 		else "Pauses at the latest tick. Other players keep playing."
-	buttons.back.disabled = not paused or int(_state.shown) <= int(_state.first)
-	buttons.step.disabled = not paused
-	buttons.continue.disabled = not paused or replay or int(_state.followed) != 0
-	buttons.save.disabled = not can or replay or int(_state.followed) in [1, 2]   # followed, not recorded
-	buttons.open.disabled = s == PurrTravel.State.OFF
+	buttons.back.disabled = not _can(PurrTravel.Can.BACK)
+	buttons.step.disabled = not _can(PurrTravel.Can.STEP)
+	buttons.continue.disabled = not _can(PurrTravel.Can.CONTINUE)
+	buttons.save.disabled = not _can(PurrTravel.Can.SAVE)
+	buttons.open.disabled = not _can(PurrTravel.Can.OPEN)
 	buttons.open.visible = not replay
 	buttons.end.disabled = not replay
 	buttons.end.visible = replay
-	bar.show_state(_state if can else {})
-	_where.text = _place(s)
-	note.text = problem if problem != "" else _said(s, replay)
+	bar.show_state(_state if shows else {})
+	_where.text = _state.get("words", "")
+	note.text = problem if problem != "" else _said(s)
 	note.visible = note.text != ""
 
 
-func _place(s: int) -> String:
-	match s:
-		PurrTravel.State.LIVE:
-			return "tick %d, keeping %d to %d at %d Hz" % [_state.last, _state.first, _state.last, _state.tick_rate]
-		PurrTravel.State.PAUSED:
-			return "tick %d of %d%s" % [_state.shown, _state.last, ", the match keeps running" if _state.background else ""]
-		PurrTravel.State.REPLAY:
-			return "recording: tick %d of %d%s" % [_state.shown, _state.last, ", playing" if _state.playing else ""]
-	return ""
+func _can(what: PurrTravel.Can) -> bool:
+	return int(_state.get("can", 0)) & what != 0
 
 
-func _said(s: int, replay: bool) -> String:
+func _said(s: int) -> String:
 	if _state.is_empty():
 		return "Play the game to use time travel."
 	if s == PurrTravel.State.OFF:
 		return "Set Keep above 0 to keep ticks."
-	if s == PurrTravel.State.NONE:
-		return _state.why if _state.why != "" else "No match yet."
-	if _state.refused != "":
-		return _state.refused
-	if replay and int(_state.differs) != 0:
-		return "Tick %d gives a different result in this build than in the recording (world hash %s, recorded %s)." % [
-			_state.differs, _state.got, _state.expected]
-	if replay and int(_state.unreadable) != 0:
-		return "This build can't replay tick %d of the recording." % _state.unreadable
-	if replay and int(_state.other_build) == 2:
-		return "This recording comes from a build with other data. Its ticks weren't checked: %d fields were reset, %d entities and %d tasks were dropped." % [
-			_state.get("fields_reset", 0), _state.get("entities_dropped", 0), _state.get("tasks_dropped", 0)]
-	return ""
+	return _state.note
 
 
 func _pause() -> void:

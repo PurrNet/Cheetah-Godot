@@ -58,3 +58,13 @@ A `ConfigFile` in `user://` holds what this machine saved. A field whose name st
 The body of `_ready` after the `Simulated.*` bindings, `_process` and a function connected with `Simulated.local`
 run on this machine, and the match never reads them. Simulated code that names a `_` field is refused (`PGD0074`):
 move the line to `_process`, or drop the `_`.
+
+## Who comes back to a saved match
+
+A loaded [checkpoint](testing.md#save-and-restore-the-match) starts a session with the player who saved it, and nobody
+hears `PlayerLeft` for the others. As each one joins it, the match hears them join with `rejoined`, the second parameter of a `player_joined` handler, true, since their
+player number was in the saved match ([A player who comes back](events.md#a-player-who-comes-back)).
+
+**Only the player who saved it is known to be the same person.** The others get their numbers in the order they join, so a
+friend may come back as the player somebody else was, with what that player had. Where that matters, keep what a
+person owns by their [account](who-joins.md#when-a-player-number-is-reused), in storage you trust.

@@ -107,13 +107,51 @@ leaving, bodies touching.
 | `Events.Spawned` | Then, once every `EarlySpawned` of what was made with it has run |
 | `Events.Destroyed` | The entity is destroyed |
 | `Events.Shown`, `Events.Hidden` | This machine starts showing it (made, or there as it joined) / stops without its destruction (a rollback took it back). `[On<T>, Local]` only |
-| `Events.PlayerJoined`, `Events.PlayerLeft` | A player (`e.Player`) joined or left |
-| `Events.Touched`, `Events.Parted`; `Events.Touched2D`, `Events.Parted2D` | Bodies start touching or stop (`t.Other`, see [Physics](physics.md)) |
+| `Events.PlayerJoined`, `Events.PlayerLeft` | A player (`e.Player`) joined or left. A join says whether they [were here before](#a-player-who-comes-back): `e.Rejoined` |
+| `Events.Touched`, `Events.Parted`, `Events.Hit`; `Events.Touched2D`, `Events.Parted2D`, `Events.Hit2D` | Bodies start touching, stop, meet fast (`t.Other`, see [Physics](physics.md)) |
 | `Events.JointBroke` | A joint broke |
 | `Events.Disconnected` | This machine left a match or couldn't join it. `[On<T>, Local]` only (see [When a join is refused](refused-join.md)) |
 
 Godot's own `_Ready`, `_Process` and `_ExitTree` stay Godot's, on this machine; marking one `[Simulate]` or `[On<T>]`
 is refused (`PGC0001`).
+
+### A player who comes back
+
+A player who left, or whose connection was lost, joins again when they come back. `e.Rejoined` says so:
+
+- **True**: this player was in this match before. After a [checkpoint](saved.md#who-comes-back-to-a-saved-match) is loaded,
+  it's true for every player number the saved match had seen.
+- **False**: someone new, also where a full match gave them the number of a player who left long ago. Start over what
+  you keep for each player, such as a score.
+- **False** as a scene opens and its objects hear the players already in the match: nobody left.
+
+Whether they still have a body is another question, since your game may have removed it as they left. Look for it:
+
+```csharp
+using System.Collections.Generic;
+using PurrNet;
+
+public partial class Lobby : SimulatedIdentity
+{
+    [Export] public PackedScene PlayerScene;
+    public Dictionary<PlayerID, int> Scores = new Dictionary<PlayerID, int>();
+
+    [On<Events.PlayerJoined>]
+    void Joined(Events.PlayerJoined e)
+    {
+        if (!e.Rejoined) Scores[e.Player] = 0;         // someone new
+        foreach (var body in FindAll<Player>())
+            if (body.OwnerId == e.Player) return;      // they still have their body
+
+        var made = PlayerScene.Instantiate<Player>();
+        made.GiveOwnership(e.Player);
+        AddSibling(made);
+    }
+}
+```
+
+A player is known by the run of the game they joined with. One who closes the game and starts it again comes back as
+someone new, unless your game [checks who joins](who-joins.md): the same account is the same player.
 
 ## On this machine
 

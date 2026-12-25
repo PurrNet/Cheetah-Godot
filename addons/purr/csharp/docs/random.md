@@ -42,9 +42,11 @@ public partial class Wanderer : SimulatedIdentity
   either end.
 - `GD.Randi()`: any non-negative `int`.
 
-`PurrNet.Cheetah.Random` rolls the same numbers in Unity's spelling: `Random.NextFloat()` (0 up to 1),
-`Random.NextInt()` (any non-negative `int`), `Random.Range(min, max)` of two `float`s, and of two `int`s from `min` up
-to `max`, `max` left out, as Unity's `Random.Range` is (`Random.Range(10, 20)` gives 10 to 19). Write
+`PurrNet.Cheetah.Random` rolls the same numbers in Unity's spelling: `Random.NextFloat()` and `Random.Value` (0 up
+to 1), `Random.NextInt()` (any non-negative `int`), `Random.Range(min, max)` of two `float`s, and of two `int`s from
+`min` up to `max`, `max` left out, as Unity's `Random.Range` is (`Random.Range(10, 20)` gives 10 to 19).
+`Random.InsideUnitCircle`, `Random.InsideUnitSphere` and `Random.OnUnitSphere` are points, and `Random.Rotation` any way
+round. Write
 `PurrNet.Cheetah.Random` in full where the file has `using System;`, whose `Random` is another class.
 
 `GD.Seed` and `GD.Randomize` are refused in simulated code, as is any other `GD` call that isn't `GD.Print`, with the

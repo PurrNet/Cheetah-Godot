@@ -11,11 +11,12 @@ const RELEASE_OUT := "res://.godot/purr-export"
 const SOURCE := "res://.godot/purr/src"
 const GAME := "game.purr"
 const Shared = preload("res://addons/purr/build/purr_shared.gd")
+const Said = preload("res://addons/purr/build/purr_said.gd")
 var shared := Shared.new()
 var cs_build: PurrBuildCSharp
 ## Project Settings > Cheetah > Host Migration: a player takes the match over when its host leaves
 const HOST_MIGRATION := "cheetah/host_migration"
-## Project Settings > Cheetah > Max Players: how many players a match holds (4 by default)
+## Project Settings > Cheetah > Max Players: how many players a match holds (PurrLower.DEFAULT_MAX_PLAYERS by default)
 const MAX_PLAYERS := "cheetah/max_players"
 ## Project Settings > Cheetah > Max Rewind: historical collider query window in seconds (0 disables history)
 const MAX_REWIND := "cheetah/max_rewind"
@@ -26,6 +27,9 @@ const RUNNER := "res://addons/purr/runtime/purr_runner.gd"
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
 var diagnostics: Array[Dictionary] = []
+## What a line of a game that's right costs its function (PurrSchedule.hints), as `diagnostics` has a warning, its
+## severity "hint". Apart from them, so a script's build that stops at any diagnostic isn't stopped by advice
+var hints: Array[Dictionary] = []
 ## Each script's text by its path, as the check read it: what a diagnostic's line is of
 var texts := {}
 ## What purr printed, whole
@@ -39,21 +43,34 @@ var waiting := false
 var waits := not Engine.is_editor_hint()
 
 
-## Where the purr command is: the editor's setting (Editor Settings > Cheetah > Purr Path), the PURR environment variable,
-## the addon's own (a released addon's, PurrToolchain: "" until it's fetched), or (only where the addon names none) a
-## purr on the PATH. "" for none.
-static func find_purr() -> String:
+## The purr the developer named, and the environment variable that names it: [path, variable], the variable "" for
+## Editor Settings > Cheetah > Purr Path and the path "" for none. What the environment names is for this run, as a build
+## server's or a test's is, so it comes before the setting.
+static func named_purr() -> PackedStringArray:
+	for variable: String in ["PURR_COMMAND", "PURR"]:
+		if OS.get_environment(variable) != "":
+			return [OS.get_environment(variable), variable]
 	if Engine.is_editor_hint() and EditorInterface.get_editor_settings().has_setting("cheetah/purr_path"):
-		var set: String = EditorInterface.get_editor_settings().get_setting("cheetah/purr_path")
-		if set != "":
-			return set
-	var env := OS.get_environment("PURR")
-	if env != "":
-		return env
-	# A purr that happens to be on the PATH is another version's: a released addon's own comes first
+		return [EditorInterface.get_editor_settings().get_setting("cheetah/purr_path"), ""]
+	return ["", ""]
+
+
+## Where the purr command is: the one the developer named, the addon's own (a released addon's, PurrToolchain: "" until
+## it's fetched), or (only where the addon names none) a purr on the PATH. "" for none, and for a named one of another
+## version than the addon's, which `why` is then given.
+static func find_purr(why := []) -> String:
 	var own: PurrToolchain = PurrToolchain.the()
-	if own.named():
-		return own.command() if own.phase == PurrToolchain.Phase.READY else ""
+	var named := named_purr()
+	if named[0] != "":
+		var other := own.other(named[0], named[1])
+		if other != "":
+			why.append(other)
+			return ""
+		return named[0]
+	# A purr that happens to be on the PATH is another version's: a released addon's own comes first
+	var phase := own.phase
+	if phase != PurrToolchain.Phase.NONE:
+		return own.command() if phase == PurrToolchain.Phase.READY else ""
 	var exe := "purr.exe" if OS.get_name() == "Windows" else "purr"
 	for dir in OS.get_environment("PATH").split(";" if OS.get_name() == "Windows" else ":", false):
 		var p := dir.path_join(exe)
@@ -155,7 +172,7 @@ func check_libraries() -> bool:
 func publish_libraries(checked: bool) -> bool:
 	if checked and shared.publish():
 		return true
-	_read(shared.error, null)
+	diagnostics.append_array(shared.problems)
 	if _errors() == 0:
 		_general(shared.error)
 	return false
@@ -174,7 +191,7 @@ func prepare(full: bool, release := false, server := "", system := "") -> Dictio
 			OS.delay_msec(50)
 		waiting = false
 		if own.phase == PurrToolchain.Phase.FAILED:
-			_general("Purr: " + own.failure)
+			_general("Purr: " + own.words())
 			return {"ok": false, "waiting": false}
 		begun = begin(full)
 	if not begun or not publish_libraries(check_libraries()):
@@ -193,25 +210,29 @@ func begin(full: bool) -> bool:
 	_full = full
 	_debug_inputs.clear()
 	diagnostics.clear()
+	hints.clear()
 	texts.clear()
 	output = ""
 	ok = false
 	waiting = false
-	purr_path = find_purr()
+	var why := []
+	purr_path = find_purr(why)
+	if not why.is_empty():
+		_general("Purr: " + why[0])
+		return false
 	var own: PurrToolchain = PurrToolchain.the()
-	if purr_path == "" and own.named():
-		if own.missing != "":
-			_general("Purr: " + own.missing)
-			return false
-		if own.phase == PurrToolchain.Phase.FAILED and not full:
-			_general("Purr: " + own.failure)
-			return false
+	if purr_path == "" and own.phase != PurrToolchain.Phase.NONE:
 		# On its way: nothing is wrong, and the game is built when it's here (a Play pressed meanwhile plays then)
-		own.begin()
-		waiting = own.phase == PurrToolchain.Phase.FETCHING
+		if full or own.phase != PurrToolchain.Phase.FAILED:
+			own.begin()
+		var phase := own.phase
+		waiting = phase == PurrToolchain.Phase.FETCHING
 		if waiting:
 			return false
-		purr_path = find_purr()
+		if phase != PurrToolchain.Phase.READY:
+			_general("Purr: " + own.words())
+			return false
+		purr_path = own.command()
 	if purr_path == "" or not FileAccess.file_exists(purr_path):
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Cheetah > Purr Path to purr%s." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
@@ -327,6 +348,8 @@ func stale_input() -> String:
 
 
 var dev_export := false
+## An export's: the folder purr puts what a player ships in, every library the game links too (PurrExport)
+var ships := ""
 
 
 func bake(full: bool, release := false, server := "", system := "") -> Dictionary:
@@ -351,7 +374,9 @@ func bake(full: bool, release := false, server := "", system := "") -> Dictionar
 		_baked_inputs(_debug_inputs)
 	var src := ProjectSettings.globalize_path(SOURCE)
 	var out := ProjectSettings.globalize_path(RELEASE_OUT if release else OUT)
-	var args: PackedStringArray = ["unity", src, "-o", out, "--once"] if full else ["schedule", src]
+	# A check leaves the schedule too, as a build does: what a line costs its function is said as the script is saved
+	var args: PackedStringArray = ["unity", src, "-o", out] if full \
+		else ["schedule", src, "--json", "--write", ProjectSettings.globalize_path(PurrSchedule.FILE)]
 	if server != "":
 		args = ["build", src, "--server", "--embedded-clients", "-o", server]
 		if PurrTargets.flag(system) != "":
@@ -361,33 +386,34 @@ func bake(full: bool, release := false, server := "", system := "") -> Dictionar
 		args.append("--dev")
 	if full and release:
 		args.append("--release")
+	if full and ships != "":
+		args.append_array(["--staged", ships])
 	return {"ok": true, "purr_path": purr_path, "args": args, "lower": lower}
 
 
-## Thread-safe invocation of the purr subprocess (no Godot scene/editor calls): safe to run on a worker Thread.
+## Runs purr and waits: {code, messages, output} (purr_said.gd). No scene or editor call: safe on a worker thread.
 static func invoke_purr(exe: String, args: PackedStringArray) -> Dictionary:
-	var lines := []
-	var code := OS.execute(exe, args, lines, true)
-	return {"code": code, "output": "".join(lines)}
+	return Said.run(exe, args)
 
 
-## What makes the file a Consensus match of the game just built is watched with (`purr replay`): {purr, args}, to which go
-## which simulation it is and where the file goes. The same for every system.
-func replay_command(dev: bool) -> Dictionary:
-	var args: PackedStringArray = ["replay", ProjectSettings.globalize_path(SOURCE)]
+## What the game just built was made of, as `purr register` takes it for the file its Consensus matches are watched with:
+## {purr, args}. The same for every system.
+func replay_source(dev: bool) -> Dictionary:
+	var args: PackedStringArray = ["--replay", ProjectSettings.globalize_path(SOURCE)]
 	args.append_array(shared.project_args())
 	if dev:
 		args.append("--dev")
 	return {"purr": purr_path, "args": args}
 
 
-## Finishes a build on the main thread after `invoke_purr` completes, mapping diagnostics back to script lines.
+## Finishes a build on the main thread after `invoke_purr` completes: what purr said, as diagnostics.
 func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	var code: int = int(res.get("code", -1))
 	output = str(res.get("output", ""))
-	_read(output, lower)
+	for said in res.get("messages", []):
+		diagnostics.append(Said.problem(said, lower != null))
 	if code == -1:
-		_general("Purr: couldn't start %s. Check that it's a purr for this system." % purr_path)
+		_general("Purr: couldn't start %s. Check that it's a purr for this system and that you may run it." % purr_path)
 		return false
 	if code != 0 and _errors() == 0:
 		# `purr unity` is the command that builds a host's game, Godot's too: the developer is told of the build
@@ -397,6 +423,11 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	if why != "":
 		_general(why)
 	ok = code == 0 and why == ""
+	if code == 0:   # by the schedule this wrote: none beside a release or a server
+		var schedule: String = PurrSchedule.FILE if args[0] == "schedule" else args[args.find("-o") + 1].path_join("schedule.json")
+		hints.append_array(PurrSchedule.hints(schedule))
+		if cs_build != null:
+			PurrSchedule.write_ide(schedule)
 	if ok and not _debug_inputs.is_empty():
 		ok = _write(INPUTS, JSON.stringify(_debug_inputs))
 	return ok
@@ -463,7 +494,7 @@ func lower_project() -> PurrLower:
 	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
 		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
 	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
-	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, 4)), 1)
+	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)), 1)
 	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
 	lower.events_scripts = _events_scripts(all)
 	if not _debug_inputs.is_empty():
@@ -500,59 +531,22 @@ func lower_project() -> PurrLower:
 		return null
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
-	if not lower._baked_animators.is_empty():
-		PurrBuildAnimator.write_clips(lower._baked_animators.values(), SOURCE)
+	unwritten = PurrBuildAnimator.write(lower.baked_animators.values(), SOURCE, "godot", lower.animator_players, lower.animator_uses, lower.clip_events())
+	if unwritten != "":
+		_general(unwritten)
+		return null
 	# Where each of its lines came from, which purr puts in the C's #line: a native debugger (Visual Studio, Rider,
 	# VS Code) attached to Godot stops on the GDScript's lines (notes/godot/debugging.md)
-	if not _write(SOURCE.path_join(GAME + ".map"), lines_map(lower.lines, lower.host_names())):
+	if not _write(SOURCE.path_join(GAME + ".map"), PurrLineMap.text(lower.lines, lower.host_names())):
 		return null
-	# Built-in packages used by the game (physics, geometry, chunks, behaviortrees)
+	# purr adds the built-in packages the match names; an older version of the addon listed them here
 	var packages := SOURCE.path_join("purr.packages")
-	var pkg_lines := PackedStringArray()
-	if lower.physics:
-		pkg_lines.append("box2d" if lower.flat else "box3d")
-	if lower.uses_vehicles:
-		pkg_lines.append("vehicles")
-	if lower.uses_geometry:
-		pkg_lines.append("geometry")
-	if lower.uses_navigation:
-		pkg_lines.append("navigation")
-	if lower.uses_chunks:
-		pkg_lines.append("chunks")
-	if lower.uses_behaviortrees:
-		pkg_lines.append("behaviortrees")
-	if lower.uses_statemachines:
-		pkg_lines.append("statemachines")
-	if lower.uses_animator:
-		pkg_lines.append("animator")
-	if not pkg_lines.is_empty():
-		_write(packages, "\n".join(pkg_lines) + "\n")
-	elif FileAccess.file_exists(packages):
+	if FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": ProjectSettings.get_setting("application/run/main_scene", ""),
 		"nodes": lower.nodes, "scenes": lower.scenes, "levels": _levels_shown(lower.levels), "components": lower.components, "views": lower.views, "system_views": lower.system_views,
 		"screen": lower.screen_sampler()}, "  "))
 	return lower
-
-
-## game.purr.map, as Unity's lowered C# has its own: a line for each line of game.purr a script's line became,
-## `purr line<TAB>path<TAB>line<TAB>column` (the script's path as this machine has it; the column 1), and a
-## `name<TAB>Purr's<TAB>GDScript's` line for each function purr may name in a message
-static func lines_map(lines: Array, names := {}) -> String:
-	var out := PackedStringArray()
-	var paths := {}
-	for i in lines.size():
-		var from: Dictionary = lines[i]
-		var file: String = from.get("file", "")
-		var line: int = from.get("line", 0)
-		if file == "" or line <= 0:
-			continue
-		if not paths.has(file):
-			paths[file] = ProjectSettings.globalize_path(file).replace("\\", "/")
-		out.append("%d\t%s\t%d\t1" % [i + 1, paths[file], line])
-	for purr: String in names:
-		out.append("name\t%s\t%s" % [purr, names[purr]])
-	return "\n".join(out) + "\n"
 
 
 ## A file whose bytes are `text`'s is left alone: purr knows an unchanged game by its files' times.
@@ -1038,6 +1032,9 @@ static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictiona
 	var comps := _child_components(root, node, simulated)
 	if cls == "" and comps.is_empty() and body.get("type", "") in ["", "Area"]:
 		return {}
+	var bone := PurrBuildAnimator.on_bone(root, node)
+	if not bone.is_empty() and body.type == "Static":   # It moves, so what it touches is to feel it
+		body.type = "Kinematic"
 	var t := _world_of(root, node as Node3D)
 	# A simulated node under another, itself not a body: its entity is the other's child, and moves with it (under a
 	# body too, whose Transform follows the body: PurrLower._scene)
@@ -1046,6 +1043,8 @@ static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictiona
 		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body, "links": links(root, fields)}
 	if not comps.is_empty():
 		d["components"] = comps
+	if not bone.is_empty():
+		d["bone"] = bone
 	var anim3 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
 	if not anim3.is_empty():
 		d["animator"] = anim3
@@ -1308,11 +1307,14 @@ static func _body(node: Node) -> Dictionary:
 		b["rewind"] = true
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
 	var shapes := []
+	var shapes_off := []   # those disabled in the scene, which only code that names one can turn on (PurrLowerShape.link)
 	for child in node.get_children():
 		var c := child as CollisionShape3D
-		if c == null or c.disabled or c.shape == null:
+		if c == null or c.shape == null:
 			continue
-		var s := {"offset": c.position, "rotation": c.quaternion, "scale": c.scale}
+		# Its scale and turn as its basis has them, which go together where it's mirrored (its Scale in the Inspector may not)
+		var s := {"offset": c.position, "rotation": c.basis.get_rotation_quaternion(), "scale": c.basis.get_scale(), "node": str(c.name),
+			"unique": c.unique_name_in_owner, "at": shapes.size() + shapes_off.size()}
 		if c.shape is BoxShape3D:
 			s.merge({"kind": "Box", "size": (c.shape as BoxShape3D).size})
 		elif c.shape is SphereShape3D:
@@ -1340,102 +1342,7 @@ static func _body(node: Node) -> Dictionary:
 		if material:
 			s["friction"] = material.friction
 			s["bounce"] = material.bounce
-		shapes.append(s)
+		(shapes_off if c.disabled else shapes).append(s)
 	b["shapes"] = shapes
+	b["shapes_off"] = shapes_off
 	return b
-
-
-## A file a diagnostic names, as every diagnostic names one: `res://ball.gd` for a file of the project, whether
-## purr said it from the folder it ran in (`ball.gd`) or whole (`D:/game/ball.gd`); a file outside it, whole
-static func res_path(file: String) -> String:
-	var f := file.replace("\\", "/")
-	if f == "" or f.begins_with("res://"):
-		return f
-	var root := ProjectSettings.globalize_path("res://").replace("\\", "/")
-	if not root.ends_with("/"):
-		root += "/"
-	var windows := OS.get_name() == "Windows"
-	if (f.to_lower() if windows else f).begins_with(root.to_lower() if windows else root):
-		return "res://" + f.substr(root.length())
-	# Godot runs a project in its folder, purr in Godot's
-	if f.is_relative_path() and FileAccess.file_exists("res://" + f.simplify_path()):
-		return "res://" + f.simplify_path()
-	return f
-
-
-# Reads `res://.godot/purr/src/game.purr.map` (emitted by purr-cs --line-map) so C# Purr diagnostics map back to .cs lines.
-static func _load_line_map() -> Dictionary:
-	var path := SOURCE.path_join(GAME + ".map")
-	if not FileAccess.file_exists(path):
-		return {}
-	var root := ProjectSettings.globalize_path("res://").replace("\\", "/")
-	if not root.ends_with("/"):
-		root += "/"
-	var map := {}
-	for raw in FileAccess.get_file_as_string(path).split("\n", false):
-		var parts := raw.split("\t")
-		if parts.size() < 4:
-			continue
-		var pline := int(parts[0])
-		var f := parts[1].replace("\\", "/")
-		if f == "":
-			continue
-		f = res_path(f)
-		map[pline] = {"file": f, "line": int(parts[2]), "col": int(parts[3])}
-	return map
-
-
-# purr's diagnostics: `<file>:<line>:<col>: error: <message>`, its excerpt, `= note:` lines. One in the Purr the
-# lowering wrote is said at the script line it came from.
-func _read(text: String, lower: PurrLower) -> void:
-	var re := RegEx.create_from_string("^(.+?):(\\d+):(\\d+): (error|warning|info): (.*)$")
-	var re_msvc := RegEx.create_from_string("^(.+?)\\((\\d+),(\\d+)\\): (error|warning|info): (.*)$")
-	var note := RegEx.create_from_string("^\\s+= note: (.*)$")
-	var file_map := _load_line_map() if lower == null else {}
-	var last := {}
-	for raw in text.split("\n"):
-		var line := raw.strip_edges(false, true)
-		var m := re.search(line)
-		if m == null:
-			m = re_msvc.search(line)
-		if m:
-			var file := m.get_string(1)
-			var at := int(m.get_string(2))
-			var col := int(m.get_string(3))
-			var d := {"file": file, "line": at, "col": col, "severity": "warning" if m.get_string(4) != "error" else "error",
-				"code": "", "message": m.get_string(5), "notes": []}
-			var norm := file.replace("\\", "/")
-			if norm.contains(".godot/purr/src/shared/"):
-				d.file = "res://" + norm.get_slice(".godot/purr/src/shared/", 1)
-			elif norm == GAME or norm.ends_with("/.godot/purr/src/" + GAME) or norm.ends_with("/src/" + GAME) and not norm.contains("/packages/"):
-				var from: Dictionary = {}
-				if lower != null and at >= 1 and at <= lower.lines.size():
-					from = lower.lines[at - 1]
-				elif lower == null and file_map.has(at):
-					from = file_map[at]
-				if from.get("file", "") != "":
-					d.file = from.file
-					d.line = from.line
-					d.col = int(from.get("col", 1))
-					if lower != null:   # said in GDScript's words, of the script it came from
-						d.message = PurrLower.gd_words(d.message, true)
-					d.notes.append("in the generated Purr (res://.godot/purr/src/game.purr:%d:%d)" % [at, col])
-				else:
-					d.file = SOURCE.path_join(GAME)
-					if lower != null:
-						if at == 2 or "hostMigration" in d.message or "settings" in d.message:
-							d.notes.append("in Project Settings > Cheetah. Fix the setting and build again.")
-						else:
-							d.notes.append("in code generated from the main scene or the Input Map. Change them and build again. If it stays, report it as an addon bug.")
-			if d.file == file:
-				d.file = res_path(file)
-			diagnostics.append(d)
-			last = d
-			continue
-		var n := note.search(line)
-		if n and not last.is_empty():
-			last.notes.append(n.get_string(1))
-			continue
-		if line.begins_with("purr: ") and ("can't" in line or "isn't" in line or "error" in line) and not line.begins_with("purr: compil"):
-			_general(line)
-			last = diagnostics.back()

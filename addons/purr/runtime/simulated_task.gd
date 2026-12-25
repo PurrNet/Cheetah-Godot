@@ -91,7 +91,6 @@ func _begin(fn: Callable, given: Array, starter: String, handle: bool) -> void:
 
 
 # Starts only compiled work.
-# Again for each build of the game loaded while it runs (_hear)
 func _start() -> void:
 	var target := _fn.get_object()
 	# (not `is_valid`: Godot doesn't say so of a `static func` named through its class)
@@ -126,8 +125,8 @@ func _start() -> void:
 		_know(null)
 
 
-# The runner says once what became of its work: 2 with what the worker returned, 3 for values the game's build
-# refused, 4 for work the game dropped
+# The runner says once what became of its work: 2 with what the worker returned, 3 with why the game refused it, 4 where
+# the game stopped, which the runner said. A game built again meanwhile has started it again.
 func _hear(became: int, made: Variant) -> void:
 	_work = 0
 	if _state != _PENDING:
@@ -135,12 +134,10 @@ func _hear(became: int, made: Variant) -> void:
 	if became == 2:
 		_know(_sim()._made(made, _returns))
 	elif became == 3:
-		push_error("Purr: `%s` takes or returns other values in the running game than in this script: they were built from different code. Build the game again." % _fn.get_method())
+		push_error("Purr: `%s` has no result: %s" % [_fn.get_method(), made])
 		_know(null)
-	elif _sim()._runner() == null:
-		_end()     # the game stopped, which the runner said
 	else:
-		_start()   # another build of the game was loaded, which dropped its work: that build's worker is given it
+		_end()
 
 
 # What it made is known

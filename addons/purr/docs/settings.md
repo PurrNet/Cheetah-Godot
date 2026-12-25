@@ -22,7 +22,7 @@ players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host
 
 | Setting | What it is | Default |
 |---|---|---|
-| **Max Players** | Max players | `4` |
+| **Max Players** | Max players | `16` |
 | **Host Migration** | Host migration | off |
 | **Max Rewind** | Max rewind, in seconds | `0` |
 | **Correction Smoothing** | How softly objects move to their right place after a wrong prediction ([Softer or sharper corrections](views.md#make-corrections-softer-or-sharper)). Each machine's own: players can differ in it | `1` |

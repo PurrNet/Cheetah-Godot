@@ -14,14 +14,24 @@ back and replayed with the match, it follows the match's time scale, and the bon
 1. Under your simulated node, add an `AnimationPlayer`, an `AnimationTree` and a `PurrAnimator`, all as direct
    children. Add the `Skeleton3D` there too if the bones matter. `PurrAnimator` is a node of the addon's, in the
    **Add Child Node** dialog.
-2. Build the states in the `AnimationTree`, as a state machine (`AnimationNodeStateMachine`), with 1D blend spaces
-   if you need them. A state named `Any` holds the transitions that can start from every state.
-3. Transitions can use advance conditions, advance expressions and **Switch Mode: At End**.
+2. Build the states in the `AnimationTree`, as a state machine (`AnimationNodeStateMachine`), with 1D and 2D blend
+   spaces if you need them. A state named `Any` holds the transitions that can start from every state.
+3. Transitions can use advance conditions, **Switch Mode: At End** and advance expressions that compare parameters:
+   `speed > 2 and not crouched`. Anything else in an expression is an error that says what to write. Work it out in your
+   script and set a parameter to it.
 4. In the `PurrAnimator`'s Inspector, **Blend Parameters** names the parameter each blend space reads
-   (`{"Move": "Speed"}`: the `Move` state blends by `Speed`), and **Triggers** lists the parameters that reset once a
-   transition uses them (those your code sets with a trigger call are added for you).
+   (`{"Move": "Speed"}`: the `Move` state blends by `Speed`). A 2D one reads two, across then up: `{"Strafe": "x,y"}`.
+   **Triggers** lists the parameters that reset once a transition uses them (those your code sets with a trigger call
+   are added for you).
 
 Godot's own playback is turned off for these nodes, and the bones follow the match.
+
+**To move the node by its animation**, choose the root bone's track in the `AnimationTree`'s **Root Motion > Track**, and
+turn on the `PurrAnimator`'s **Apply Root Motion**. A plain node and a body move as the bone does, and a
+`CharacterBody3D` walks: floors and walls still stop it.
+
+**To put a hitbox on a bone**, add a `BoneAttachment3D` to the `Skeleton3D`, choose its bone, and put an
+`AnimatableBody3D` with its shape under it. A ray in simulated code meets it where the match has the bone.
 
 ## Driving it from simulated code
 
@@ -69,6 +79,12 @@ Read the child with `@onready var anim: PurrAnimator = $PurrAnimator`, or take a
 `SimulatedSystem` function. It has `set_float`, `set_bool`, `set_integer`, `set_trigger`, `reset_trigger`,
 `get_current_state_info`, `get_next_state_info`, `get_transition_info`, `is_in_transition`, `play`, `cross_fade` and
 layer weights.
+
+### Reading it from this machine's code
+
+A HUD, a sound or a `_process` reads the `PurrAnimator` by the same functions: they answer as the last frame showed
+the match's animator, where it is in a blend included. It changes nothing of the match there, so a change (`set_float`, `play`, `speed = 2.0`)
+is left undone and an error says so. Send a [command](commands.md) to ask the match for it.
 
 ## Clip events
 

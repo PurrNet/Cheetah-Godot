@@ -5,13 +5,12 @@
 class_name PurrAuthenticatorServer
 extends SceneTree
 
-const BROKE := "The server couldn't check this player. Try again."
-
 var _authenticator: MatchAuthenticator
 var _reading := Thread.new()
 var _lock := Mutex.new()
 var _lines := PackedStringArray()
 var _over := false
+var _frames := 0
 
 
 func _initialize() -> void:
@@ -46,6 +45,9 @@ func _read() -> void:
 
 
 func _process(_delta: float) -> bool:
+	_frames += 1
+	if _frames == 2:   # The first is the last where the project's own code quit as it was made, a key it needs missing
+		print("purr-auth ready")
 	_lock.lock()
 	var lines := _lines
 	var over := _over
@@ -72,7 +74,8 @@ func _finalize() -> void:
 
 func _check(id: String, proof: PackedByteArray) -> void:
 	var result: AuthenticationResult = await _authenticator.validate_client_payload(proof.get_string_from_utf8())
-	if result == null:
-		result = AuthenticationResult.deny(BROKE)
+	if result == null or result._broke:
+		print("purr-auth fail %s " % id)
+		return
 	var said := result.account if result.accepted else result.message
 	print("purr-auth %s %s %s" % ["accept" if result.accepted else "deny", id, Marshalls.utf8_to_base64(said)])

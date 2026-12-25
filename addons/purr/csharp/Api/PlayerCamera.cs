@@ -41,6 +41,6 @@ namespace PurrNet.Cheetah
         /// The player's camera as their input in this tick says. A player who isn't in the match gives the host's.
         /// Zeros before their first input, and where their viewport has no current Camera3D.
         /// </summary>
-        public static PlayerCamera Of(PlayerID player) => throw new InvalidOperationException("PlayerCamera.Of only works in simulated code.");
+        public static PlayerCamera Of(PlayerID player) => throw PlainCSharp.Simulated("PlayerCamera.Of");
     }
 }

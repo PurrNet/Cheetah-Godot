@@ -15,6 +15,8 @@
 class_name Simulated
 extends Object
 
+const _Only = preload("res://addons/purr/runtime/simulated_only.gd")
+
 
 ## Orders a handler: the result of `Simulated.on(...)`.
 class _Order:
@@ -78,7 +80,8 @@ static var tick: Signal:
 	get:
 		return Signal(_World.hub(), &"tick")
 ## Emitted when a player joins or leaves. Connect them with `Simulated.on` in the match, or `Simulated.local` /
-## `Simulated.verified` on this machine, e.g. `Simulated.on(Simulated.player_joined, _join)`.
+## `Simulated.verified` on this machine, e.g. `Simulated.on(Simulated.player_joined, _join)`. A handler of a join takes
+## the player, and may take whether they were in this match before: `func _join(player: int, rejoined: bool)`.
 static var player_joined: Signal:
 	get:
 		return Signal(_World.hub(), &"player_joined")
@@ -111,10 +114,17 @@ static func rotation(_field: Variant) -> void:
 	pass
 
 
+## What the match came to: static variables of this script, named at the top of `_ready()` in one call for the whole
+## game, like `Simulated.match_result(winner, scores)`. Simulated code sets them in any tick. A finished match's result
+## is what they were when it ended, `{"winner": ..., "scores": {...}}`, and a replay reads the same one back.
+static func match_result(_value: Variant, ..._more: Array) -> void:
+	pass
+
+
 ## Skips smoothing for an entity or a field on this tick, for example after a teleport. Simulated code only:
 ## `Simulated.snap(self)`, `Simulated.snap(other)` or `Simulated.snap(field)`.
 static func snap(_target: Variant) -> void:
-	push_error("Purr: Simulated.snap only works in simulated code.")
+	_Only.say("Simulated.snap")
 
 
 ## Runs a function in the match when a simulated field changes. Call it at the top of `_ready()`.
@@ -187,8 +197,14 @@ static func local(source: Variant, fn: Callable) -> void:
 	if sig.get_object() == null or sig.get_name() == &"":
 		push_error("Purr: Simulated.local needs a signal and a function: `Simulated.local(damaged, _flash)`.")
 		return
+	fn = _fitted(sig, fn)
 	if not sig.is_connected(fn):
 		sig.connect(fn)
+
+
+# A handler of player_joined that takes the player alone is called with that alone
+static func _fitted(sig: Signal, fn: Callable) -> Callable:
+	return fn.unbind(1) if sig.get_name() == &"player_joined" and sig.get_object() == _World.hub() and fn.get_argument_count() == 1 else fn
 
 
 ## Runs a function on this machine when a match signal is emitted, once the server confirms it.
@@ -204,6 +220,7 @@ static func verified(source: Variant, fn: Callable) -> void:
 		push_error("Purr: Simulated.verified needs a signal and a function: `Simulated.verified(damaged, _score)`.")
 		return
 	var copy := Signal(_World.verified_of(owner, sig.get_name()), sig.get_name())
+	fn = _fitted(sig, fn)
 	if not copy.is_connected(fn):
 		copy.connect(fn)
 
@@ -435,12 +452,12 @@ static func _made(value: Variant, returns: Dictionary) -> Variant:
 
 ## Runs a lambda once on this machine after the tick. Simulated code only.
 static func view(_fn: Callable) -> void:
-	push_error("Purr: Simulated.view only works in simulated code.")
+	_Only.say("Simulated.view")
 
 
 ## Runs a lambda once on this machine after the server confirms the tick. Simulated code only.
 static func view_verified(_fn: Callable) -> void:
-	push_error("Purr: Simulated.view_verified only works in simulated code.")
+	_Only.say("Simulated.view_verified")
 
 
 ## Declares a view call at the top of `_ready()`: a local function (`_play_hit`) that simulated code calls. The call is
@@ -471,7 +488,7 @@ class _World:
 		@warning_ignore("unused_signal")
 		signal tick(delta: float)
 		@warning_ignore("unused_signal")
-		signal player_joined(player: int)
+		signal player_joined(player: int, rejoined: bool)
 		@warning_ignore("unused_signal")
 		signal player_left(player: int)
 
@@ -542,14 +559,14 @@ static func _is_a(script: Script, type: Script) -> bool:
 ## The 3D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
 ## `var space := Simulated.rewind_3d()`. Returns null when `cheetah/max_rewind` is 0 or that time isn't kept.
 static func rewind_3d() -> PhysicsDirectSpaceState3D:
-	push_error("Purr: Simulated.rewind_3d only works in simulated code.")
+	_Only.say("Simulated.rewind_3d")
 	return null
 
 
 ## The 2D physics world as the owning player saw it, for lag-compensated hits. Simulated code only:
 ## `var space := Simulated.rewind_2d()`. Returns null when `cheetah/max_rewind` is 0 or that time isn't kept.
 static func rewind_2d() -> PhysicsDirectSpaceState2D:
-	push_error("Purr: Simulated.rewind_2d only works in simulated code.")
+	_Only.say("Simulated.rewind_2d")
 	return null
 
 # What the workers keep between calls: what each script's functions start, what was said, the priorities set, and

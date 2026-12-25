@@ -80,6 +80,9 @@ public partial class Spawner : SimulatedIdentity
     [On<Events.PlayerJoined>]
     void AddPlayer(Events.PlayerJoined joined)
     {
+        foreach (var theirs in FindAll<Mover>())
+            if (theirs.OwnerId == joined.Player) return;   // they came back, and still have it
+
         var body = PlayerScene.Instantiate<Mover>();
         body.GiveOwnership(joined.Player);           // their input moves it
         AddSibling(body);
@@ -162,10 +165,12 @@ public partial class Shooter : SimulatedIdentity
 | `Input.IsActionPressed("fire")`, `IsActionJustPressed`, `IsActionJustReleased` | the action held, going down this tick, going up this tick |
 | `Input.GetActionStrength("fire")`, `GetActionRawStrength` | how far the action is pressed, `0` to `1`, past its deadzone (raw: without it) |
 | `Input.GetAxis("left", "right")`, `Input.GetVector("left", "right", "up", "down")` | as Godot's: two actions' strengths as a number; four as a vector with one round deadzone, the one given or the four actions' average |
-| `Input.IsKeyPressed(Key.W)`, `Input.IsPhysicalKeyPressed(Key.W)` | that key held |
+| `Input.IsKeyPressed(Key.W)`, `Input.IsPhysicalKeyPressed(Key.W)` | that key held; `Key.Shift`, `Key.Ctrl` and `Key.Alt` are either side's |
 | `Input.IsMouseButtonPressed(MouseButton.Left)` | that mouse button held: `Left`, `Right`, `Middle`, `Xbutton1` or `Xbutton2` |
 
-An action the Input Map doesn't have is refused (`PGC0006`). A key, a mouse button and the deadzone of `GetVector` are
+An action the Input Map doesn't have is refused (`PGC0006`). So is one bound only to what the match can't read (the
+mouse wheel), and `IsActionJustPressed` or `IsActionJustReleased` of one bound only to a stick or trigger, which has no
+tick it goes down in. A key, a mouse button and the deadzone of `GetVector` are
 constants written there (`PCS0522`). Another `Godot.Input` method is refused, with the ones there are.
 
 ## The camera and the pointer
@@ -320,6 +325,9 @@ public partial class Walker : SimulatedIdentity
 
 - **The last value you set is what every tick sends**, until you set another. So set totals (the yaw), not what the
   mouse moved this frame: a tick can cover several frames, or a frame several ticks.
+- **A bool that belongs to a number needs care.** The bool stays true until it's sampled and the number is the last
+  you set, so `place = true` with `slot = 2` in one frame and `slot = 5` in the next sends the tap with slot 5. Send
+  the two together as a [command](commands.md), or change the number only once the tap has been sampled.
 - **During a match, a bool stays true until sampled locally.** A sample belongs to a tick. If your
   player object spawns later, it cannot read that earlier sample. To accept a tap during loading,
   keep it in your local controls until your own player object is ready, then submit it once.
@@ -344,5 +352,7 @@ machine, after what you set: the fields have your values, and it can change them
 
 - **A tick, not a frame.** A key going down is true for one tick. A tap between ticks reaches the next local sample.
 - **Whose input.** In your engine, input is this machine's. In simulated code it is the owner's, on every machine.
+- **Losing the focus lets go.** When the game's window loses the focus, every key, mouse button and pad button that is
+  held goes up, and stays up until the player presses it again.
 
 - **One pad a machine.** A second gamepad on one machine isn't read.

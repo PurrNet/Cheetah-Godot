@@ -82,17 +82,18 @@ no rigid body velocity or impulse members. For a character, set its velocity and
 **Refused, each with what to do:** a shape of another class, `WorldBoundaryShape3D` or `SeparationRayShape3D`
 (PGD0087: a wide flat box does a floor's work); a `ConcavePolygonShape3D` or `HeightMapShape3D` on a body that moves,
 or a height map in a scene code instantiates (PGD0088: use a convex shape on what moves); a rigid body's own **Inertia**,
-**Constant Force** or **Constant Torque** (PGD0092: push it from its script's tick); more than 62 different
-collision layers and masks among the game's bodies, an `Area3D`'s counted apart (PGD0084). A game has 2D physics or 3D,
-not both (PGD0091 in GDScript, PGC0002 in C#).
+**Constant Force** or **Constant Torque** (PGD0092: push it from its script's tick). A game has 2D physics or 3D, not both
+(PGD0091 in GDScript, PGC0002 in C#).
 
 ## Joints
 
 A joint holds two bodies to each other, or a body to the world: a weld, a hinge, a slider, a ball joint, a spring, a
 rope. Its anchors are where the scene has them as the game starts, and its angles count from there, and it says
 whether the two bodies it joins touch each other. A joint can **break** past
-a force or a torque: the step it breaks in holds, the next holds nothing, and the joined body hears it, on every
-machine, in the tick it breaks.
+a force or a torque: the step it breaks in holds, the next holds nothing, and it is heard, on every machine, in the
+tick it breaks.
+
+Both bodies it joined hear it, each with the other, and with the force and torque it was itself held by.
 
 ```gdscript
 class_name Chain
@@ -120,7 +121,7 @@ Nodes From Collision** off lets the two touch each other:
 | `PinJoint3D` | A ball joint |
 | `HingeJoint3D` | A hinge about the joint's z, as Godot's, with **Use Limit** (Lower and Upper) and its **Motor** |
 | `SliderJoint3D` | A slider along the joint's x, within its linear limits; its angular limits (0 and 0) hold its turn |
-| `ConeTwistJoint3D` | A ball joint swinging as far as its **Swing Span**, and twisting within its **Twist Span** where that's under 180 degrees |
+| `ConeTwistJoint3D` | A ball joint swinging as far as its **Swing Span**, 90 degrees at most (180 is free), and twisting within its **Twist Span** where that's under 180 degrees |
 | `Generic6DOFJoint3D` | Lock every axis for a weld, free one angular axis for a hinge or one linear axis for a slider, or free all three angular axes without limits, springs or motors for a ball joint. An axis is locked when its limit is on and Lower is at least Upper. A hinge or slider uses the free axis's limit, spring (Stiffness, Damping, Equilibrium Point) and motor |
 
 ### A swinging crane
@@ -150,14 +151,15 @@ a packed scene containing its bodies and joints. Free the scene root to remove t
 Simulated code can't add or remove a single joint between existing bodies, retarget it or change its motor.
 
 For a joint that breaks, or that welds two bodies, add a `PurrJoint3D` child to the joint and set its **Break Force**
-(newtons), **Break Torque** (newton meters) or **Fixed** (the joint made fully rigid). The body in **Node B** hears the
-break, in GDScript by `Simulated.on(joint_broke, fn)` (`fn(other, force, torque)`, on a `SimulatedRigidBody3D` or
-`SimulatedAnimatableBody3D`), in C# by `[On<Events.JointBroke>]` (`e.Joint`, `e.Other`, `e.Force`, `e.Torque`).
-The other body is **Node A**. If both bodies need to react, have B notify A from that handler.
-For a breakable joint anchored to the world, leave A empty and put the body that needs the event in B.
+(newtons), **Break Torque** (newton meters) or **Fixed** (the joint made fully rigid). The bodies in **Node A** and
+**Node B** both hear the break, in GDScript by `Simulated.on(joint_broke, fn)` (`fn(other, force, torque)`, on a
+`SimulatedRigidBody3D` or `SimulatedAnimatableBody3D`), in C# by `[On<Events.JointBroke>]` (`e.Joint`, `e.Other`,
+`e.Force`, `e.Torque`). `other` is the body on the joint's other side.
+For a breakable joint anchored to the world, leave A empty.
 
 Both builders refuse a `Generic6DOFJoint3D` with an unsupported combination of free axes or a spring
-without a moving body (PGD0075). Lock the extra axes or connect the spring to a rigid body. For PGD0076,
+without a moving body, and any joint's limit whose lower is above its upper (PGD0075). Lock the extra axes, connect
+the spring to a rigid body or swap the two limits. For PGD0076,
 check that each nonempty Node A or Node B points to a physics body in the same scene.
 
 GDScript also reports PGD0075 for an unsupported joint class or a slider whose angular limits let it turn.
@@ -271,6 +273,55 @@ one's mask has the other's layer; an area by its own mask. A body's own code rea
 `CollisionLayer`, `CollisionMask`, `SetCollisionLayerValue` and the others). The change is in the next step. Another
 way of setting them is refused (PGD0090).
 
+## A collider turned off
+
+A `CollisionShape3D`'s, `CollisionShape2D`'s or `CollisionPolygon2D`'s **Disabled**, read and set in simulated code: a
+shape of the script's own body by its path, or any body's by a field you drop the node on. Off, nothing meets it and no
+query finds it; on again, it meets what its body's layer meets. It changes in the step of the tick that sets it.
+
+```gdscript
+class_name Hero
+extends SimulatedCharacterBody3D
+
+@export var door: CollisionShape3D   # another body's, dropped here in the Inspector
+@onready var standing: CollisionShape3D = $Standing
+var crouched := false
+var keys := 0
+
+
+func _ready() -> void:
+	Simulated.on(tick, _step)
+	Simulated.command(crouch).with_ownership()
+
+
+func crouch(down: bool) -> void:
+	crouched = down
+	standing.disabled = down
+	$Crouched.disabled = not down   # start this one with Disabled on in the scene
+
+
+func _step(_delta: float) -> void:
+	if door and keys > 0:
+		door.disabled = true        # everyone walks through
+	move_and_slide()
+```
+
+`set_deferred("disabled", true)` (in C# `SetDeferred`) does the same, at once: the match has no physics callback to wait
+for. A path is written in the call, and the build says which shapes the scene has when it finds none there (PGD0121).
+
+**A character moves by the first of its shapes that is on**, in the scene's order, and through everything while none is.
+Each shape has a switch of its own; a concave polygon goes off whole. The node shows the match's `disabled` on every
+machine.
+
+A shape that's off weighs nothing while another of the body's is on: the body's center of mass and how it turns are its
+other shapes'. Its **Mass** stays the body's.
+
+A shape your code names is a part of its body, kept apart, which costs a little at every tick. One no code names costs
+nothing more.
+
+**Refused (PGD0121, in C# PGC0012):** a shape's size, place or anything but `disabled` set by simulated code. Give the
+body two shapes and swap which one is on.
+
 ## Touches
 
 The match reports when two colliders start and stop touching. A trigger's touch is marked as a trigger's. A touch is heard in simulated
@@ -368,8 +419,11 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   is `transform.basis * direction` (`Transform.Basis * direction` in C#).
 - `get_slide_collision_count()`, `get_slide_collision(i)` and `get_last_slide_collision()` give what its move met, a
   `KinematicCollision3D` with `get_normal()`, `get_position()`, `get_collider()`, `get_travel()`, `get_remainder()` and
-  `get_angle(up)`; `get_real_velocity()` and `get_last_motion()` too.
-- `move_and_collide(motion)` moves it once along `motion` and gives what stopped it, or `null`.
+  `get_angle(up)`; `get_real_velocity()` and `get_last_motion()` too. Where it stopped against several things at once,
+  `get_collision_count()` is how many, one contact for each shape it touches, and `get_collider(1)`, `get_normal(1)`,
+  `get_position(1)` and `get_angle(1, up)` ask the second.
+- `move_and_collide(motion)` moves it once along `motion` and gives what stopped it, or `null`. It keeps one contact, as in
+  Godot: `move_and_collide(motion, false, 0.001, false, 4)` (`MoveAndCollide(motion, maxCollisions: 4)` in C#) keeps up to 4.
 - In **Floating** motion mode all it meets is a wall: nothing is a floor or a ceiling, snaps it or takes it along, and
   it doesn't slide along what it meets more squarely than **Wall Min Slide Angle**.
 
@@ -496,9 +550,7 @@ space it gives casts `intersect_ray`, `intersect_shape` and `cast_motion` as the
   `collider_id`, `collide_shape`, `get_rest_info` and a query's `margin` aren't carried.
 - **`cast_motion`'s two fractions are one**, where the shape first touches; Godot's safe one is a little short of it.
 - **A query's fields are read where it is cast**, so one set after a cast counts for the next.
-- **A layer read is a 32-bit `int`**: layer 32 doesn't fit. A body's second shapes keep the scene's layer when code
-  changes the body's.
-- **A character's casts meet the mask its scene gives it**, not one code sets since.
+- **A layer read is a 32-bit `int`**: layer 32 doesn't fit.
 - **Start a character clear of the floor** by at least the distance it falls in one tick. The first tick has
   no bodies to cast against. With floor snap enabled, a grounded capsule moving level or down can recover
   from a walkable floor overlap. It checks up to one radius above its starting position, at most 25 cm.

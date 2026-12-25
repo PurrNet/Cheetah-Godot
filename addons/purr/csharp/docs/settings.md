@@ -37,7 +37,7 @@ A field you leave out keeps its default.
 |---|---|---|
 | `tickRate` | Godot only: ticks per second. `Match.DeltaTime` is one tick. Unity sets it in the Inspector (below) | `60` |
 | `maxPlayers` | Max players, from 1 to 65536 | `16` |
-| `prediction` | How clients keep up. `Prediction.Rollback` has little or no input delay: a client guesses others' inputs and runs ticks again when a guess was wrong. `Prediction.Delay` never guesses, and delays input until it reaches the host in time | `Prediction.Rollback` |
+| `prediction` | How clients keep up. `Prediction.Rollback` has little or no input delay: a client guesses others' inputs and runs ticks again when a guess was wrong. `Prediction.Delay` never guesses, and delays input until it reaches the host in time. `Prediction.Owned` predicts what this player owns (and its children), and shows everything else from the host's confirmed ticks | `Prediction.Rollback` |
 | `predictionRange` | With `Prediction.Rollback`, how far from this player's objects a client predicts, in world units; objects farther away show their last confirmed state. Needs a place (a `Transform`, a node's position) | everything is predicted |
 | `maxRewind` | Max rewind, in seconds | `0` |
 | `hostMigration` | Host migration | `false` |
@@ -46,9 +46,9 @@ A field you leave out keeps its default.
 | `authenticator` | Who may join: `typeof` a `MatchAuthenticator<T>` of yours | anyone can join |
 
 A game with no `[assembly: Settings(...)]` takes **Project Settings > Cheetah**, as GDScript does (below): Max
-Players (4 unless you change it), Host Migration and Max Rewind, and ticks 60 times a second. Once the game has the
-attribute, the attribute is all its settings: a field it leaves out has the attribute's default, not the Project
-Settings' value. The game's title is Godot's **Application > Config > Name**.
+Players (16 unless you change it), Host Migration and Max Rewind. It ticks at Godot's own rate, **Physics > Common >
+Physics Ticks per Second**. Once the game has the attribute, the attribute is all its settings: a field it leaves out
+has the attribute's default, not the Project Settings' value. The game's title is Godot's **Application > Config > Name**.
 
 For a headless build, set `cheetah/max_players` in `project.godot` before building. For example, to allow eight
 players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/host_migration`,

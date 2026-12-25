@@ -1,5 +1,5 @@
-## The problems' lines in the script editor: each is tinted in the scripts open there, an error red and a warning amber,
-## where the script's text is still the one that was checked. notes/godot/editor.md.
+## The problems' lines in the script editor: each is tinted in the scripts open there, an error red, a warning or a hint
+## amber, where the script's text is still the one that was checked. notes/godot/editor.md.
 @tool
 class_name PurrLineTints
 extends RefCounted
@@ -15,7 +15,7 @@ var _problems: Array = []
 var _texts := {}   # the text of each problem's file when it was checked
 
 
-## A build's `diagnostics`, and its `texts`
+## A build's `diagnostics` and `hints`, and its `texts`
 func show(problems: Array, texts: Dictionary) -> void:
 	_problems = problems
 	_texts.clear()

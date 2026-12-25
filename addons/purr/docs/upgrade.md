@@ -26,11 +26,13 @@ far it is, and Play waits until it is there.
 
 ## Another purr
 
-A `purr` you built yourself, or a cache of your own on a build server, is named here. It must match the package's
-version.
+A `purr` you built yourself, or a cache of your own on a build server, is named here. It must be the version of the
+package, or a development build of it: another one is refused, with both versions.
 
-**Editor Settings > Cheetah > Purr Path**, or the `PURR` environment variable. `PURR_TOOLCHAINS` names the folder the
-addon keeps its downloads in.
+On a build server, or for one run, name it in the `PURR_COMMAND` environment variable. That comes before the project's own
+setting. `PURR_TOOLCHAINS` names the folder downloads are kept in.
+
+The setting is **Editor Settings > Cheetah > Purr Path**.
 
 ## What purr writes
 
@@ -40,7 +42,7 @@ The built game is in `.godot/purr`, which Godot's own `.godot` folder holds. Not
 
 Close Godot, delete `addons/purr`, and copy the new one in its place. Copied over the old one, files the new version no
 longer has stay behind, and a C# project then doesn't compile. Open the project: the addon fetches the new version's
-`purr`. (If you set Purr Path or `PURR`, update it to the matching version or clear it so the addon uses its own.)
+`purr`. (If you set Purr Path or `PURR_COMMAND`, update it to the matching version or clear it so the addon uses its own.)
 
 ## From PurrNet Simulation (0.15 and older)
 

@@ -18,9 +18,12 @@ to test whether motion stopped. Measure the displayed position separately to tes
 
 ## Pausing, slow motion and reading the clock
 
-A pause or slow-motion button sends a command so every machine changes the scale on the same tick. Once any simulated
-code in the game writes the scale, the match tracks scaled time, scaled delta, fixed-step time and unscaled clocks; a
-game that never writes the scale pays nothing for it.
+A pause or slow-motion button sends a command so every machine changes the scale on the same tick. Every member of the
+clock reads the same whether or not the game ever changes the scale, and a game that never does pays nothing for it.
+
+**Physics steps are whole.** At half speed the physics step runs every other tick, a full step long. Code that belongs to
+the step, such as a touch handler, reads that full length as the delta. Everything else runs every tick with the scaled
+one, and a helper called from both reads its caller's.
 
 ```gdscript
 class_name MatchClock
@@ -82,18 +85,19 @@ Every engine has the same ten members on `Match`, in its own casing.
 | `Match.fixed_delta_time` | `float` | Length of a tick (and fixed step) in seconds, whatever `Match.time_scale` is |
 | `Match.time` | `float` | Match time in seconds, scaled by `Match.time_scale` (`fixed_time` in physics touch handlers) |
 | `Match.fixed_time` | `float` | Match time at the last fixed step in seconds |
-| `Match.unscaled_delta_time` | `float` | Unscaled tick length in seconds (only in a match that sets `Match.time_scale`) |
-| `Match.unscaled_time` | `float` | Unscaled match time in seconds (only in a match that sets `Match.time_scale`) |
+| `Match.unscaled_delta_time` | `float` | Unscaled tick length in seconds |
+| `Match.unscaled_time` | `float` | Unscaled match time in seconds |
 | `Match.time_scale` | `float` | The match's time scale (get/set; `0` pauses, `1` is full speed, `0..1` slows; `1` when never set) |
 | `Match.tick` | `int` | Current tick number, counting from `0` |
 | `Match.dt` | `float` | Raw length of a tick in seconds (unscaled) |
 | `Match.t` | `float` | Raw seconds since the match started (unscaled) |
 
+To end the match for everyone, see [Finishing a match and its result](match-result.md).
+
 ## Rules and limits
 
 - **Zero cost when unused**: a game whose simulated code never sets the time scale allocates no clock state and runs no
-  fixed-step check. Reading the unscaled clocks in such a game is refused with an error telling you to use the regular
-  `deltaTime`/`time` (`delta_time`/`time`, `DeltaTime`/`Time`), since there is nothing they would differ from.
+  fixed-step check. The scaled, unscaled and fixed clocks read the same there.
 - **Range `0` to `1`**: negative values, `NaN`, and values above `1` written as constants are refused at build time;
   runtime values below `0`, `NaN`, or above `100` keep the previous scale, and values above `1` are clamped to `1` for
   now (faster than `1` would run more than one fixed physics step per tick).

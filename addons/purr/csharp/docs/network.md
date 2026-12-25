@@ -68,14 +68,19 @@ The host also decides who stays:
 | `Session.Close()` | `Session.close()` | `Session.close()` | Nobody new joins. Players already in it stay |
 | `Session.End()` | `Session.end()` | `Session.end()` | Ends the match for everyone |
 
+Only the machine that runs the match can do these. Anywhere else, in a Consensus room, or for a player who isn't in the match,
+the call does nothing and says why.
+
+The Output has a warning, like `Session.Kick: another machine runs this match, so this does nothing.` The call returns `false`.
+
 A machine that leaves a match, is removed from one or can't join one hears why: see
 [Show why a join failed](who-joins.md#show-why-a-join-failed).
 
 ## How many can play
 
-Without a Settings attribute, **Project Settings > Cheetah > Max Players** defaults to 4.
+Without a Settings attribute, **Project Settings > Cheetah > Max Players** defaults to 16.
 An assembly Settings attribute replaces the project settings. For example, `[assembly: Settings(tickRate = 30)]`
-uses the attribute default of 16 players. Set `maxPlayers` explicitly to choose another limit.
+takes its other settings from the attribute's defaults, not from the project's.
 
 Every machine in a match needs a build with the same number. The game's other settings are in
 [A game's settings](settings.md).
@@ -162,6 +167,22 @@ the game has one. It works in relay rooms, not on Godot's UDP and not for a mach
 
 No player holds the whole world in a game that hides state from players, so host migration doesn't go with
 [Visibility](visibility.md) or [chunks](chunks.md).
+
+## When a player's game freezes
+
+Loading a level, compiling shaders or building models can lock the game for seconds. While it's locked it sends
+nothing and hears nothing. What that does depends on who runs the match:
+
+| Freeze of over 5 seconds | In a [Consensus room](consensus.md) | In a match a player hosts |
+|---|---|---|
+| A guest | Stays in, and catches up. If the room does lose them, joining with the same code gives their seat back | The host drops them |
+| The host | Nobody hosts: like any other player | The guests lose the match, or move to a new host with host migration |
+
+After a freeze of over 5 seconds in a match with others, that machine logs a warning with how long it lasted. If a
+player times out, look for that warning on both machines before you suspect the network or the relay. Freezes under
+5 seconds drop nobody, but the player still sees a hitch.
+
+To avoid it, do the heavy work behind a loading screen, **before** you open or join a match.
 
 ## Dedicated servers
 
