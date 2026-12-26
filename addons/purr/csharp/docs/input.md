@@ -60,7 +60,7 @@ public partial class Mover : SimulatedIdentity
 {
     [Export] public float Speed = 5f;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void Move()                                      // reads the owner's actions
     {
         Vector2 input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
@@ -98,8 +98,7 @@ To take the object out of the match, see
 
 A `[View]` method (or unmarked `_Process`) reads **this machine's** input, this frame's: it only shows.
 
-Give the method `[With<Owner>]` so it runs for owned objects. The compiler gives a hint (PCS0935) where a
-method reads input and nothing says whose.
+To skip objects nobody owns, mark the method `[Simulate, With<Owner>]`.
 
 A menu button that changes the match sends a command instead: [Commands](commands.md).
 
@@ -128,7 +127,7 @@ public partial class Boat : SimulatedIdentity
 {
     [Export] public float Speed = 5f;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void Steer(in Steering input)
     {
         Vector2 way = input.Move.LimitLength(1f);            // no faster diagonally
@@ -148,7 +147,7 @@ public partial class Shooter : SimulatedIdentity
     public float Heading;
     public bool Sprinting, Aiming;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void Aim()
     {
         float turn = Input.GetAxis("move_left", "move_right");
@@ -181,7 +180,7 @@ public partial class Aimer : SimulatedIdentity
     public Vector3 AimFrom, AimAlong;
     public Vector2 Share;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void Aim()
     {
         var camera = GetViewport().GetCamera3D();
@@ -256,7 +255,7 @@ public partial class Kicker : SimulatedIdentity
     public int Kicks;
     public Vector2 AimedAt;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void Kick(in Aim aim)                                   // the owner's Aim, that tick
     {
         AimedAt = aim.At;
@@ -312,7 +311,7 @@ public partial class Walker : SimulatedIdentity
     public float Speed = 5f;
     public int Jumps;
 
-    [Simulate, With<Owner>]
+    [Simulate]
     void OnTick(in PlayerInput input)                   // the owner's, on every machine
     {
         Quaternion facing = new Quaternion(Vector3.Up, input.Yaw);
@@ -322,6 +321,49 @@ public partial class Walker : SimulatedIdentity
     }
 }
 ```
+
+### Several inputs
+
+A game can have as many inputs as it has things to say: how a player moves in one, where they aim in another. Each is set
+on its own, by whichever of your scripts knows it, and setting one leaves the others as they were.
+
+Simulated code takes those it wants, in any order:
+
+```csharp
+public struct MoveInput : IInput
+{
+    public Vector2 Direction;
+    [DontExtrapolate] public bool Jump;
+}
+
+public struct AimInput : IInput
+{
+    [Absolute] public float Yaw;
+    [DontExtrapolate] public bool Fire;
+}
+
+public partial class Hover : SimulatedIdentity
+{
+    public int Shots;
+
+    [Simulate]
+    void Move(in MoveInput move)                        // only how they move
+    {
+        Position += new Vector3(move.Direction.X, 0f, move.Direction.Y) * 5f * Match.DeltaTime;
+    }
+
+    [Simulate]
+    void Shoot(in AimInput aim, in MoveInput move)      // both
+    {
+        Quaternion = new Quaternion(Vector3.Up, aim.Yaw);
+        if (aim.Fire && !move.Jump) Shots++;
+    }
+}
+```
+
+Each tick sends the inputs simulated code takes, all in one message of about 1 KB at most. One that nothing takes isn't sent.
+
+### What to know
 
 - **The last value you set is what every tick sends**, until you set another. So set totals (the yaw), not what the
   mouse moved this frame: a tick can cover several frames, or a frame several ticks.
@@ -333,7 +375,7 @@ public partial class Walker : SimulatedIdentity
   keep it in your local controls until your own player object is ready, then submit it once.
   Clear the pending tap if you leave. To test startup, log the value on the object's first tick
   as well as the frame when you pressed the button.
-- A game has one input type, of numbers, bools, vectors and enums. Simulated code can still read the devices beside it.
+- An input holds numbers, bools, vectors and enums. Simulated code can still read the devices beside it.
 - **A guest predicts other players' input** from their last samples so their objects move on without waiting.
   A guess keeps each field for 0.15 seconds and then lets it go back to its default, as if they let go. A field that
   says where or which (where they face, a weapon chosen) is marked absolute, and a guess keeps it however long it goes
