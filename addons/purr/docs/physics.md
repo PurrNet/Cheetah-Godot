@@ -9,7 +9,8 @@ what touched what. 2D games have [2D physics](physics2d.md).
 
 You make the bodies with Godot's nodes: extend a simulated body ([which one](scripts.md)), add `CollisionShape3D`
 children, and set the Inspector as usual. Plain `StaticBody3D` nodes of your main scene are in the match by
-themselves, and so are `RigidBody3D` and `AnimatableBody3D` nodes with no script. Godot's own physics never moves a
+themselves, and so are `RigidBody3D` and `AnimatableBody3D` nodes with no script. A wall, a platform or an area goes
+where [the node it's under](#a-body-under-a-node-that-moves) goes. Godot's own physics never moves a
 simulated body. The runner freezes rigid bodies and updates the nodes' transforms from the match.
 
 **Reading physics from a HUD.** In plain code, including a view, the node's floor query and rigid body velocity
@@ -70,7 +71,7 @@ from the body after each step.
 | `ConvexPolygonShape3D`; `CylinderShape3D` | A convex hull; a cylinder as a hull of its two rims, 16 points each |
 | `ConcavePolygonShape3D`, `HeightMapShape3D` on a `StaticBody3D` | A triangle mesh; a height field |
 | A second shape of a kind | One more part of the body |
-| The node's scale and the shape's | Baked into the shape: a box's size by each axis, a sphere's radius by the largest, a capsule's radius by x and z and its height by y |
+| The node's scale and the shape's | In the shape: a box's size by each axis, a sphere's radius by the largest, a capsule's radius by x and z and its height by y |
 | Collision Layer and Collision Mask | The same, met by Godot's rule: two meet where either one's mask has the other's layer (Layers, below) |
 | Bodies and joints under the root of a scene your code instantiates | The same, placed where the code puts the root |
 
@@ -82,8 +83,25 @@ no rigid body velocity or impulse members. For a character, set its velocity and
 **Refused, each with what to do:** a shape of another class, `WorldBoundaryShape3D` or `SeparationRayShape3D`
 (PGD0087: a wide flat box does a floor's work); a `ConcavePolygonShape3D` or `HeightMapShape3D` on a body that moves,
 or a height map in a scene code instantiates (PGD0088: use a convex shape on what moves); a rigid body's own **Inertia**,
-**Constant Force** or **Constant Torque** (PGD0092: push it from its script's tick). A game has 2D physics or 3D, not both
-(PGD0091 in GDScript, PGC0002 in C#).
+**Constant Force** or **Constant Torque** (PGD0092: push it from its script's tick); a physics body's own `scale` set by
+code (PGD0015; PGC0003 in C#: scale a node it's under). A game has 2D physics or 3D, not both (PGD0091 in GDScript,
+PGC0002 in C#).
+
+### A body under a node that moves
+
+As in Godot, a `StaticBody3D`, an `AnimatableBody3D` and an `Area3D` go with the node they're under, at any depth: a wall
+under a pivot that turns, a deck under a cart, a reach under a character. That node is a simulated one or a physics
+body, in a scene of yours or one your code instantiates. Where it goes, they go at the next physics step, their shapes
+as large as its scale makes them, and they're freed with it. What stood on a wall that went falls, and what a wall comes
+against is pushed.
+
+These stay out of it:
+
+- **A `RigidBody3D` or a `CharacterBody3D` goes its own way**, wherever it is in the scene.
+- **Top Level** on the body, or a plain `Node` between the two, keeps it where the scene has it, as in Godot.
+
+A platform's own script moves it as what it's under takes it along. It moves it in the world: `position` of a physics
+body is its `global_position`.
 
 ## Joints
 
@@ -243,6 +261,39 @@ property (PGD0078); a hit's key other than `position`, `normal`, `collider`, or 
 whose shape isn't a box, sphere or capsule made in the function, `cast_motion` with no `motion`, another transform, or
 a result used for anything but `size()`, `is_empty()`, `if` and `for` (PGD0089). In C#, a query of another form is
 refused with PGC0003.
+
+### What a body would meet
+
+Ask what an object's own body would meet if it went some way: every collider it has is moved along, turned as it is
+now, and nothing in the match moves. What the body already overlaps or touches as it starts is passed by, so a body
+resting on a floor can ask along it.
+
+`test_move(from, motion)` says whether the body would meet something going along `motion` from the place `from`, and
+`move_and_collide(motion, true)` (its `test_only`) gives what it would meet, a `KinematicCollision3D`, or `null`. Both
+are taken of a `SimulatedRigidBody3D` and of a `SimulatedCharacterBody3D`:
+
+```gdscript
+class_name Dasher
+extends SimulatedRigidBody3D
+
+var grounded := false
+var room := 5.0
+
+
+func _ready() -> void:
+	Simulated.on(tick, _look)
+
+
+func _look(_delta: float) -> void:
+	grounded = test_move(global_transform, Vector3.DOWN * 0.1)
+	room = 5.0
+	var hit := move_and_collide(Vector3.RIGHT * 5.0, true)
+	if hit:
+		room = hit.get_travel().x
+```
+
+The body meets what its own **Collision Mask** has, and never an `Area3D`. Where it starts well inside something,
+Godot first pushes it out; here what it's inside is passed by.
 
 ## Layers
 
@@ -424,6 +475,8 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   `get_position(1)` and `get_angle(1, up)` ask the second.
 - `move_and_collide(motion)` moves it once along `motion` and gives what stopped it, or `null`. It keeps one contact, as in
   Godot: `move_and_collide(motion, false, 0.001, false, 4)` (`MoveAndCollide(motion, maxCollisions: 4)` in C#) keeps up to 4.
+- `move_and_collide(motion, true)` and `test_move(from, motion)` try a move without making it ([What a body would
+  meet](#what-a-body-would-meet)).
 - In **Floating** motion mode all it meets is a wall: nothing is a floor or a ceiling, snaps it or takes it along, and
   it doesn't slide along what it meets more squarely than **Wall Min Slide Angle**.
 
