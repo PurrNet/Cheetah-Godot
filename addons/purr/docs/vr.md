@@ -28,7 +28,7 @@ This one goes on the `XROrigin3D`, over its `XRCamera3D` and its two `XRControll
 class_name VrRig
 extends XROrigin3D                                      # plain Godot, every frame
 
-static var current: VrRig
+static var mine: VrRig
 var input := VrInput.new()
 
 @onready var head: XRCamera3D = $Head
@@ -37,7 +37,7 @@ var input := VrInput.new()
 
 
 func _ready() -> void:
-	current = self
+	mine = self
 
 
 func _process(_delta: float) -> void:
@@ -102,8 +102,8 @@ func _process(_delta: float) -> void:                   # this machine, every fr
 	left_hand.visible = not is_owner
 	right_hand.visible = not is_owner
 	if is_owner:                                        # you: only where your play area is
-		VrRig.current.global_position = global_position
-		VrRig.current.quaternion = quaternion
+		VrRig.mine.global_position = global_position
+		VrRig.mine.quaternion = quaternion
 		return
 	head.position = head_at
 	head.quaternion = head_turn

@@ -32,6 +32,11 @@ joins theirs and leaves. These are plain calls, made from a menu's buttons:
 extends Control
 
 
+func _ready() -> void:
+	Session.room_changed.connect(func(room: String) -> void:
+		($Room as Label).text = room)               # what others join with
+
+
 func _on_host_pressed() -> void:
 	Session.open(7777)                              # others can join, by its code or on UDP port 7777
 
@@ -50,13 +55,9 @@ func _on_leave_pressed() -> void:
 
 func _on_alone_pressed() -> void:
 	Session.start()                                 # a match of this machine's own again, as Play starts one
-
-
-func _process(_delta: float) -> void:
-	($Room as Label).text = Session.room            # what others join with
 ```
 
-The room is empty until the match is open: show it every frame, not on the line after the call. Or await the call, below.
+The room is empty until the match is open: show it as it changes, not on the line after the call. Or await the call, below.
 
 ### Know how a join went
 
@@ -186,10 +187,10 @@ Call `Session.open()` with the default transport to open a room on PurrNet's rel
 
 A player anywhere can join with the room code. Nobody needs to forward a port.
 
-Until you link your PurrNet project, Player Hosted rooms are on PurrNet's shared test relay, which is not for a released
-game.
+Until you [link your PurrNet project](link-project.md), Player Hosted rooms are on PurrNet's shared test relay, which is
+not for a released game.
 
-**Sign In & Link Free Project**, at the top of the Cheetah panel, makes a project and links it.
+Link it at the top of the **Cheetah** panel, at the bottom of the editor.
 
 With a port, the room also listens on that UDP port: a machine on the same network, or a player on this one, joins it
 directly at the host's address (`"127.0.0.1"` on this one), with no relay between them.
