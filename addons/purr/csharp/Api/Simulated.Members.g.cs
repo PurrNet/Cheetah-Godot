@@ -27,11 +27,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedAnimatableBody2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedAnimatableBody2D.RemoveOwnership");
 
         /// <summary>
@@ -160,11 +161,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedAnimatableBody3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedAnimatableBody3D.RemoveOwnership");
 
         /// <summary>
@@ -293,11 +295,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedArea2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedArea2D.RemoveOwnership");
 
         /// <summary>
@@ -426,11 +429,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedArea3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedArea3D.RemoveOwnership");
 
         /// <summary>
@@ -559,11 +563,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedCharacterBody2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedCharacterBody2D.RemoveOwnership");
 
         /// <summary>
@@ -692,11 +697,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedCharacterBody3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedCharacterBody3D.RemoveOwnership");
 
         /// <summary>
@@ -825,11 +831,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedComponent.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedComponent.RemoveOwnership");
 
         /// <summary>
@@ -958,11 +965,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedIdentity.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedIdentity.RemoveOwnership");
 
         /// <summary>
@@ -1091,11 +1099,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedIdentity2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedIdentity2D.RemoveOwnership");
 
         /// <summary>
@@ -1224,11 +1233,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedRigidBody2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedRigidBody2D.RemoveOwnership");
 
         /// <summary>
@@ -1357,11 +1367,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedRigidBody3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedRigidBody3D.RemoveOwnership");
 
         /// <summary>
@@ -1490,11 +1501,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedStaticBody2D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedStaticBody2D.RemoveOwnership");
 
         /// <summary>
@@ -1623,11 +1635,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedStaticBody3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedStaticBody3D.RemoveOwnership");
 
         /// <summary>
@@ -1756,11 +1769,12 @@ namespace PurrNet.Cheetah
 
         /// <summary>
         /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it.
+        /// spawned it. Its children get the same owner, unless the game's settings have
+        /// <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedVehicleBody3D.GiveOwnership");
 
-        /// <summary>Removes this entity's owner at the end of the tick.</summary>
+        /// <summary>Removes this entity's owner at the end of the tick, and that of its children with the same owner.</summary>
         public void RemoveOwnership() => throw PlainCSharp.Simulated("SimulatedVehicleBody3D.RemoveOwnership");
 
         /// <summary>

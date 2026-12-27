@@ -381,8 +381,41 @@ other shapes'. Its **Mass** stays the body's.
 A shape your code names is a part of its body, kept apart, which costs a little at every tick. One no code names costs
 nothing more.
 
-**Refused (PGD0121, in C# PGC0012):** a shape's size, place or anything but `disabled` set by simulated code. Give the
-body two shapes and swap which one is on.
+## A collider's size
+
+Your code resizes a shape as in Godot, and moves it on its body: the `size` of a box or a rectangle; the `radius` of a
+sphere, a circle, a capsule or a cylinder; the `height` of those last two; a segment's `a` and `b`; and the node's own
+`position`. Read or set them, one axis alone too. What it touches follows from the next step.
+
+```csharp
+public partial class Croucher : SimulatedCharacterBody3D
+{
+    [Export] public CollisionShape3D Body;       // a CapsuleShape3D, 2 m tall
+    public bool Crouched;
+
+    [Command, WithOwnership]
+    public void Crouch(bool down)
+    {
+        if (down == Crouched)
+            return;
+        Crouched = down;
+        ((CapsuleShape3D)Body.Shape).Height = down ? 1f : 2f;
+        Body.Position += new Vector3(0, down ? -0.5f : 0.5f, 0);   // the feet stay where they are
+    }
+
+    [Simulate]
+    void Step()
+    {
+        MoveAndSlide();
+    }
+}
+```
+
+**A shape resource is shared, as in Godot**: resizing it resizes every node that has the same one, so each copy of a
+scene crouches together. Tick **Resource > Local to Scene** on the shape, and each copy has its own.
+
+**Refused (PGD0121, in C# PGC0012):** anything else of a shape set by simulated code, as a polygon's points or another
+resource in `shape`. Give the body two shapes and swap which one is on.
 
 ## Touches
 
@@ -507,7 +540,7 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   is `transform.basis * direction` (`Transform.Basis * direction` in C#).
 - `get_slide_collision_count()`, `get_slide_collision(i)` and `get_last_slide_collision()` give what its move met, a
   `KinematicCollision3D` with `get_normal()`, `get_position()`, `get_collider()`, `get_travel()`, `get_remainder()` and
-  `get_angle(up)`; `get_real_velocity()` and `get_last_motion()` too. Where it stopped against several things at once,
+  `get_angle(0, up)`; `get_real_velocity()` and `get_last_motion()` too. Where it stopped against several things at once,
   `get_collision_count()` is how many, one contact for each shape it touches, and `get_collider(1)`, `get_normal(1)`,
   `get_position(1)` and `get_angle(1, up)` ask the second.
 - `move_and_collide(motion)` moves it once along `motion` and gives what stopped it, or `null`. It keeps one contact, as in
@@ -611,7 +644,8 @@ public partial class Marksman : SimulatedRigidBody3D
     void Fire()
     {
         var space = Simulated.Rewind3D();
-        var shot = space.IntersectRay(PhysicsRayQueryParameters3D.Create(Position, Position + Vector3.Forward * 50f));
+        var ray = PhysicsRayQueryParameters3D.Create(Position, Position + Vector3.Forward * 50f);
+        var shot = space.IntersectRay(ray);
         HitAny = shot.Count > 0;
     }
 }

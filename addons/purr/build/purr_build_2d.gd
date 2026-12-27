@@ -40,11 +40,14 @@ static func describe(root: Node, node: Node2D, simulated: Dictionary) -> Diction
 		d["more"] = more
 		return d
 	var body := _body(root, node)
-	if cls == "" and body.get("type", "") in ["", "Area"]:
+	var spawner := PurrLowerSpawner.is_spawner(node)
+	if cls == "" and body.get("type", "") in ["", "Area"] and not spawner:
 		return {}
 	d["body"] = body
 	d["carried"] = PurrLowerCarried.above(root, node, simulated, body)
-	if cls != "" and body.is_empty():
+	if spawner:
+		d["spawner"] = PurrLowerSpawner.describe(node, world_of(root, node), func(n: Node2D) -> Transform2D: return world_of(root, n))
+	if (cls != "" or spawner) and body.is_empty():
 		d["parent"] = _build().simulated_above(root, node, simulated)
 	return d
 
@@ -126,6 +129,7 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 	b["sleep_speed"] = float(ProjectSettings.get_setting("physics/2d/sleep_threshold_linear", 2.0))
 	var material: PhysicsMaterial = node.get("physics_material_override") if "physics_material_override" in node else null
 	var frame := _frame(root, node).affine_inverse()
+	var above := frame * world_of(root, node)
 	var shapes := []
 	var shapes_off := []   # those disabled in the scene, which only code that names one can turn on (PurrLowerShape.link)
 	for child in node.get_children():
@@ -149,7 +153,10 @@ static func _body(root: Node, node: Node2D) -> Dictionary:
 			if p.one_way_collision and not node is Area2D:
 				for s in made:
 					s["one_way"] = _up_of(local, p)
+		var sized := PurrLowerShape.sized(child, child.shape if child is CollisionShape2D else null)
+		sized.merge({"local": local, "above": above})
 		for s in made:
+			s["sized"] = sized
 			s["friction"] = material.friction if material else 1.0
 			if material and material.bounce != 0.0:
 				s["bounce"] = material.bounce

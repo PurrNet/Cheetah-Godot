@@ -89,6 +89,9 @@ func _join(player: int) -> void:
 
 Fields are the match's state. They are the same on every machine, rolled back with the match and checked each tick.
 
+To spawn players with no code, add a **PurrPlayerSpawner3D** node in place of this class. It has a player scene, spawn
+points, and what happens when a player leaves.
+
 ## 3. Make the scenes
 
 1. **The player**: a new scene with a `Node3D` root named `Player`. Add a `MeshInstance3D` child and give it a
@@ -162,6 +165,8 @@ It isn't simulated code, so it isn't part of the match: it runs on this machine 
 2. Press Play. Two windows open, each playing its own match.
 3. In one, press **Host**. After a moment it shows a room code.
 4. In the other, type the code and press **Join**. Both windows now show two cubes.
+
+To skip the code while you test, use [start flags](network.md#start-flags-for-testing).
 
 The same works between two computers anywhere: the room is on PurrNet's relay, so nobody opens a port. Both machines
 need the same build of the game. A Join from another is refused with a sentence that says so.

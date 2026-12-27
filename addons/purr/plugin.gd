@@ -35,6 +35,11 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.HOST_MIGRATION, false)
 	ProjectSettings.set_as_basic(PurrBuild.HOST_MIGRATION, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.HOST_MIGRATION, "type": TYPE_BOOL})
+	if not ProjectSettings.has_setting(PurrBuild.PROPAGATE_OWNERSHIP):
+		ProjectSettings.set_setting(PurrBuild.PROPAGATE_OWNERSHIP, true)
+	ProjectSettings.set_initial_value(PurrBuild.PROPAGATE_OWNERSHIP, true)
+	ProjectSettings.set_as_basic(PurrBuild.PROPAGATE_OWNERSHIP, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.PROPAGATE_OWNERSHIP, "type": TYPE_BOOL})
 	# Who may join: none named, and anyone may
 	if not ProjectSettings.has_setting(PurrAuthentication.SETTING):
 		ProjectSettings.set_setting(PurrAuthentication.SETTING, "")
@@ -67,11 +72,23 @@ func _enter_tree() -> void:
 	ProjectSettings.set_initial_value(PurrBuild.MAX_REWIND, 0.0)
 	ProjectSettings.set_as_basic(PurrBuild.MAX_REWIND, true)
 	ProjectSettings.add_property_info({"name": PurrBuild.MAX_REWIND, "type": TYPE_FLOAT, "hint": PROPERTY_HINT_RANGE, "hint_string": "0.0,2.0,0.01,or_greater"})
+	if not ProjectSettings.has_setting(PurrBuild.PREDICTION):
+		ProjectSettings.set_setting(PurrBuild.PREDICTION, 0)
+	ProjectSettings.set_initial_value(PurrBuild.PREDICTION, 0)
+	ProjectSettings.set_as_basic(PurrBuild.PREDICTION, true)
+	ProjectSettings.add_property_info({"name": PurrBuild.PREDICTION, "type": TYPE_INT, "hint": PROPERTY_HINT_ENUM, "hint_string": ",".join(PurrLower.PREDICTIONS)})
 	if not ProjectSettings.has_setting(PurrRunner.CORRECTION_SMOOTHING_SETTING):
 		ProjectSettings.set_setting(PurrRunner.CORRECTION_SMOOTHING_SETTING, 1.0)
 	ProjectSettings.set_initial_value(PurrRunner.CORRECTION_SMOOTHING_SETTING, 1.0)
 	ProjectSettings.set_as_basic(PurrRunner.CORRECTION_SMOOTHING_SETTING, true)
 	ProjectSettings.add_property_info({"name": PurrRunner.CORRECTION_SMOOTHING_SETTING, "type": TYPE_FLOAT, "hint": PROPERTY_HINT_RANGE, "hint_string": "0.0,4.0,0.05,or_greater"})
+	# None: each game starts alone, until its developer ticks where it hosts and joins by itself
+	for flags in [PurrStarts.SERVER_SETTING, PurrStarts.CLIENT_SETTING]:
+		if not ProjectSettings.has_setting(flags):
+			ProjectSettings.set_setting(flags, 0)
+		ProjectSettings.set_initial_value(flags, 0)
+		ProjectSettings.set_as_basic(flags, true)
+		ProjectSettings.add_property_info({"name": flags, "type": TYPE_INT, "hint": PROPERTY_HINT_FLAGS, "hint_string": PurrStarts.HINT})
 	# Off unless turned on: each tick runs twice while it's on
 	if not ProjectSettings.has_setting(PurrRunner.DESYNC_CHECK_SETTING):
 		ProjectSettings.set_setting(PurrRunner.DESYNC_CHECK_SETTING, false)

@@ -64,13 +64,13 @@ and replay never calls it. Keep changes to gameplay in a match command.
 extends Camera3D
 
 func _ready() -> void:
-	Simulated.command(set_fov).dev().local()
+	Simulated.command(zoom).dev().local()
 
-func set_fov(degrees: float) -> void:
+func zoom(degrees: float) -> void:
 	fov = degrees
 ```
 
-Attach this script to the camera. Try `set_fov 30*2` or `bind F7 set_fov 75`.
+Attach this script to the camera. Try `zoom 30*2` or `bind F7 zoom 75`.
 
 Look for `[local]` in `help`. Instance commands need one live receiver. If several objects share the
 same command, put it on a single controller that chooses the object.

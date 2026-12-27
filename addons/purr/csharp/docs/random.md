@@ -40,7 +40,7 @@ public partial class Wanderer : SimulatedIdentity
 - `GD.RandRange(from, to)` of two `int`s: from `from` to `to`, both ends included, either way round, each value as
   likely, as Godot's: `GD.RandRange(1, 6)` rolls a die, and `GD.RandRange(int.MinValue, int.MaxValue)` can give
   either end.
-- `GD.Randi()`: any non-negative `int`.
+- `GD.Randi()`: a `uint` from 0 to 2147483647. `Random.NextInt()` (below) gives an `int`.
 
 `PurrNet.Cheetah.Random` rolls the same numbers in Unity's spelling: `Random.NextFloat()` and `Random.Value` (0 up
 to 1), `Random.NextInt()` (any non-negative `int`), `Random.Range(min, max)` of two `float`s, and of two `int`s from

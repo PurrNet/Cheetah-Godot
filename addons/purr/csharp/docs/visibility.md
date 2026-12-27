@@ -54,13 +54,17 @@ changes it for all of them at once.
 ```csharp
 public partial class Vault : SimulatedIdentity
 {
+    [Export] public PackedScene ClueScene;                        // a scene with a VaultClue on its root
     public VisibilityGroup Clues;
 
     [On<Events.Spawned>]
     void Begin()
     {
         Clues = Visibility.CreateGroup(Audience.None);            // nobody sees the clues yet
-        Spawn(new VaultClue { Code = 7331 }, new Visibility { Group = Clues });
+        var clue = ClueScene.Instantiate<VaultClue>();
+        clue.Code = 7331;
+        AddChild(clue);
+        clue.AddComponent(new Visibility { Group = Clues });
     }
 
     [Command]
@@ -98,7 +102,9 @@ public partial class Dossier : SimulatedIdentity
     void Begin()
     {
         AddComponent(new SecretIntel { VaultCode = 1234 });
-        AddComponent(new Visibility());
+        var vis = new Visibility();
+        vis.Set<SecretIntel>(Audience.Only(OwnerId));             // only its owner receives it
+        AddComponent(vis);
     }
 
     [Command, WithOwnership]
@@ -217,8 +223,8 @@ hand's display fields on a node restricted to its recipient. Plain C# and `[View
 
 If the hand is already an `IComponent` struct on a public player, a `[View]` or a HUD's `_Process` asks
 that player for it. `TryGetComponent` answers what this machine shows this frame, so a machine that wasn't
-sent the hand gets `false`. This example goes inside `Player`. It hides the old card even when the new hand
-is missing.
+sent the hand gets `false`. This example goes inside the `Seat` [above](#audiences-of-several-players), with a `Label`
+named `Card`.
 In a GDScript test, also check the player's entry in `Purr.frame_shown` on every frame, including
 the first frame after revocation. This checks what reaches the view. It does not inspect network traffic.
 
@@ -227,8 +233,8 @@ the first frame after revocation. This checks what reaches the view. It does not
 void ShowHand()
 {
     var card = GetNode<Label>("Card");
-    card.Visible = TryGetComponent(out Hand hand) && hand.ForRole == Role;
-    if (card.Visible) card.Text = $"{hand.Slot0}";
+    card.Visible = TryGetComponent(out Hand hand);
+    if (card.Visible) card.Text = $"{hand.Card}";
 }
 ```
 

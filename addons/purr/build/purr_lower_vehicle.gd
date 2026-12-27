@@ -205,10 +205,13 @@ static func assign(ctx: RefCounted, s: Dictionary, pad: String, out: Array) -> b
 static func link(lower: RefCounted, nodes: Array, file: String) -> void:
 	var wheels := nodes.filter(func(n: Dictionary) -> bool: return n.has("wheel"))
 	for n: Dictionary in nodes:
+		_check_pedals(lower, n, file)
 		for holder: Dictionary in [n] + n.get("components", []):
 			for c: String in lower._classes.get(holder.get("class", ""), {}).get("chain", []):
 				var fields: Dictionary = lower._classes[c].fields
 				for name: String in fields:
+					if fields[name].has("cars"):
+						_link_pedals(lower, nodes, holder, c, name, file)
 					if not fields[name].has("wheels"):
 						continue
 					var found := []
@@ -229,6 +232,27 @@ static func link(lower: RefCounted, nodes: Array, file: String) -> void:
 						if not holder.has("links"):
 							holder["links"] = {}
 						holder.links[name] = found if fields[name].type.begins_with("Array") else found[0]
+
+
+# ...and one that names a PurrCar by where its node is: the car it's under, whose entity its fields are on. `%Name` isn't
+# looked for, as only wheels say that they have one
+static func _link_pedals(lower: RefCounted, nodes: Array, holder: Dictionary, cls: String, name: String, file: String) -> void:
+	var field: Dictionary = lower._classes[cls].fields[name]
+	var found := []
+	for path: String in field.cars:
+		var at: String = (holder.path + "/" + path).simplify_path()
+		var on := nodes.filter(func(n: Dictionary) -> bool: return _pedals_of(n).get("path", "") == at)
+		if on.is_empty():
+			var was: String = lower._file
+			lower._file = lower._classes[cls].file
+			lower._error(field.line, field.col, "PGD0128", "`%s` is `%s`, but %s in %s has no PurrCar there. Name the PurrCar's node by where it is from this one, or add it." % [
+				name, path if path.begins_with("%") else "$" + path, "the root" if holder.path == "." else holder.path, file])
+			lower._file = was
+			return
+		found.append(on[0].path)
+	if not holder.has("links"):
+		holder["links"] = {}
+	holder.links[name] = found if field.type.begins_with("Array") else found[0]
 
 
 # The path of the wheel that `path` names from the node at `from`, "" for none. `%Name` is a unique name in the scene
@@ -282,6 +306,99 @@ view Godot_ShowWheel(Box3D.Wheel wheel, mut GodotWheel shown)
     shown.position = at / shown.scale;
     shown.rotation = turned;
 }"""
+
+
+## The addon's own node that drives a car by its pedals: a SimulatedComponent like a game's, whose fields are its settings
+const PEDALS := "PurrCar"
+const PEDALS_SCRIPT := "res://addons/purr/runtime/purr_car.gd"
+## ...and Godot C#'s, by its name in the match
+const PEDALS_CSHARP := "PurrNet.Cheetah.PurrCar"
+const PEDALS_CSHARP_SCRIPT := "res://addons/purr/csharp/PurrCar.cs"
+
+
+## A game's scripts with PurrCar's own beside them where one names it, or the main scene or (as `finder` says) another of
+## the project's has one
+static func with_pedals(scripts: Array, scene: Array, finder: Callable) -> Array:
+	var named := RegEx.create_from_string("\\b%s\\b" % PEDALS)
+	if not scripts.any(func(s: Dictionary) -> bool: return named.search(s.text) != null) \
+			and not scene.any(func(n: Dictionary) -> bool: return not _pedals_of(n).is_empty()) \
+			and not (finder.is_valid() and finder.call()):
+		return scripts
+	return scripts + [{"path": PEDALS_SCRIPT, "text": FileAccess.get_file_as_string(PEDALS_SCRIPT)}]
+
+
+static func _pedals_of(n: Dictionary) -> Dictionary:
+	for c: Dictionary in n.get("components", []):
+		if c.get("class", "") in [PEDALS, PEDALS_CSHARP]:
+			return c
+	return {}
+
+
+## Whether a field holds the PurrCar right under its own node: `$PurrCar`, by a name alone
+static func holds_own_pedals(field: Dictionary) -> bool:
+	return field.type == PEDALS and field.get("cars", []).size() == 1 and not RegEx.create_from_string("[/%.]").search(field.cars[0])
+
+
+## What's wrong with where a node's PurrCar is, in GDScript's games and in C#'s: not under a car, or another beside it,
+## where neither would drive anything as it reads; "" for nothing
+static func pedals_problem(n: Dictionary) -> String:
+	var has: Array = n.get("components", []).filter(func(c: Dictionary) -> bool: return c.get("class", "") in [PEDALS, PEDALS_CSHARP])
+	if has.size() > 1:
+		return "%s and %s are on the same car, which has one %s. Delete one of them." % [has[0].path, has[1].path, PEDALS]
+	if has.is_empty() or n.get("body", {}).has("vehicle"):
+		return ""
+	return "%s drives the VehicleBody3D it is right under, and %s isn't one. Move it under the car's VehicleBody3D." % [
+		has[0].path, "the root" if n.get("path", ".") == "." else n.path]
+
+
+static func _check_pedals(lower: RefCounted, n: Dictionary, file: String) -> void:
+	var problem := pedals_problem(n)
+	if problem == "":
+		return
+	var was: String = lower._file
+	lower._file = file
+	lower._error(0, 0, "PGD0128", problem)
+	lower._file = was
+
+
+## What a PurrCar does, in GDScript's games and in C#'s: packages/vehicles' DriveCar with its fields, `%s` each in the
+## order of PEDAL_FIELDS by the language's names. Its steer is to the left above 0, as VehicleBody3D's steering is, and
+## DriveCar's to the right
+const DRIVEN := """
+// Each PurrCar's pedals and settings, as what its car's wheels are told
+[Stage(Box3D.PhysicsStages.Step, 16)]
+system Godot_DriveCars(Time time, mut World world, query (Box3D.Wheel wheel, Vehicles.VehicleWheel own, Box3D.Part part) wheels, query (PurrCar car, with Vehicles.Vehicle) cars)
+{
+    mut Map<Entity, Vehicles.CarWheels> sums = [];
+    foreach (var row in cars) sums[row.entity] = default;
+    if (sums.count == 0) return;
+    foreach (var row in wheels) Vehicles.AddWheel(sums, row.part.of, row.wheel, row.own);
+    foreach (var row in cars)
+    {
+        float speed = Vehicles.DriveCar(world, row.entity,
+            Vehicles.CarSettings { topSpeed = row.car.%s, reverseSpeed = row.car.%s, acceleration = row.car.%s, braking = row.car.%s,
+                steerAngle = row.car.%s, steerAngleAtTopSpeed = row.car.%s, steerSpeed = row.car.%s, antiRoll = row.car.%s, downforce = row.car.%s },
+            Vehicles.CarPedals { throttle = row.car.%s, steer = -row.car.%s, brake = row.car.%s, handbrake = row.car.%s },
+            sums[row.entity], time.dt);
+        if (speed != row.car.%s) world.Edit<PurrCar>(row.entity, driven) { driven.%s = speed; }
+    }
+}
+
+[Stage(Box3D.PhysicsStages.Step, 18), After(Vehicles.Fit)]
+system Godot_LockWheels(mut Box3D.Wheel wheel, Vehicles.VehicleWheel own, Box3D.Part part, World world)
+{
+    if (world.TryGet<PurrCar>(part.of, out var car) && car.%s) Vehicles.Lock(wheel, own, world.Get<Box3D.Body>(part.of).mass);
+}"""
+const PEDAL_FIELDS := ["top_speed", "reverse_speed", "acceleration", "braking", "steer_angle", "steer_angle_at_top_speed", "steer_speed",
+	"anti_roll", "downforce", "throttle", "steer", "brake", "handbrake", "speed", "speed", "handbrake"]
+
+
+## DRIVEN with the names the language gives PurrCar and its fields
+static func driven(csharp := false) -> String:
+	var text: String = DRIVEN.replace("\r", "") % PEDAL_FIELDS.map(func(f: String) -> String: return f.to_pascal_case() if csharp else f)
+	if not csharp:
+		return text
+	return text.replace("(PurrCar car", "(%s car" % PEDALS_CSHARP).replace("<PurrCar>", "<%s>" % PEDALS_CSHARP)
 
 
 ## Another node's place where it may be a wheel, which has no Transform: the line each of

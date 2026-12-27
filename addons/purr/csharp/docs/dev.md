@@ -59,11 +59,11 @@ and replay never calls it. Keep changes to gameplay in a match command.
 public partial class CameraTools : Godot.Camera3D
 {
     [Dev, Command, Local]
-    void SetFov(float degrees) => Fov = degrees;
+    void Zoom(float degrees) => Fov = degrees;
 }
 ```
 
-Attach `CameraTools` to the camera. Try `SetFov 30*2` or `bind F7 SetFov 75`.
+Attach `CameraTools` to the camera. Try `Zoom 30*2` or `bind F7 Zoom 75`.
 A static method works without a scene object.
 
 Look for `[local]` in `help`. Instance commands need one live receiver. If several objects share the

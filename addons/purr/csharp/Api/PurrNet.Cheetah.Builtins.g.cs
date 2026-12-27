@@ -67,6 +67,12 @@ namespace PurrNet.Cheetah
         public bool hostMigration;
 
         /// <summary>
+        /// Whether giving an entity an owner, or taking it away, does the same for its children. Set it to false to
+        /// give each child its own. Default: true.
+        /// </summary>
+        public bool propagateOwnership;
+
+        /// <summary>
         /// How clients keep up with the match. <c>Prediction.Rollback</c> has little or no input delay: clients guess
         /// other players' inputs and run ticks again when a guess was wrong. <c>Prediction.Delay</c> never guesses, but
         /// delays input until it can reach the server in time. Default: Prediction.Rollback.

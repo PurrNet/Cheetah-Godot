@@ -203,7 +203,15 @@ func _open_match() -> void:
 			_fail("Cheetah: stale simulation (%s). Rebuild with tests/build_game.gd as in the Testing guide before running this test." % changed)
 			get_tree().quit(1)
 			return
-	if not simulation.open(folder, _words(), tick_rate, project_key()):
+	# Project Settings > Cheetah > Testing: hosting the test room or joining it by itself
+	var start := PurrStarts.ask(arguments, opens_consensus(hosting_mode) and not godot_network)
+	var words := _words()
+	if not godot_network and start == PurrStarts.Start.HOST:
+		words = words + PackedStringArray(["--host", "--room", PurrStarts.room()])
+	elif not godot_network and start == PurrStarts.Start.JOIN:
+		words = words + PackedStringArray(["--join", PurrStarts.room()])
+		_joined_room = PurrStarts.room()
+	if not simulation.open(folder, words, tick_rate, project_key()):
 		# A script's run that built the game, failed and said why (PurrBuild.FAILED_MARK), then quits: the game that
 		# isn't there is that build's, and saying so again reads as another failure
 		if Engine.has_meta(&"purr_build_failed"):
@@ -252,6 +260,10 @@ func _open_match() -> void:
 		simulation.travel_keep(keep_s)
 	_supply()
 	_authentication.start(simulation)
+	if godot_network and start == PurrStarts.Start.HOST:
+		request(Request.OPEN, "", PurrStarts.port())
+	elif godot_network and start == PurrStarts.Start.JOIN:
+		request(Request.JOIN, "127.0.0.1:%d" % PurrStarts.port())
 
 
 # What carries the next match: Godot's UDP (godot_network), or Purr's rooms
@@ -342,7 +354,7 @@ static func default_game_folder() -> String:
 			return "res://.purr-export"
 		var beside := OS.get_executable_path().get_base_dir()
 		if OS.get_name() == "macOS":
-			beside = beside.get_base_dir().path_join("Frameworks")   # a .app's Contents/Frameworks
+			beside = beside.get_base_dir().path_join("Resources")   # a .app's Contents/Resources (PurrExport.MAC_TARGET)
 		var target := beside.path_join("purr")   # PurrExport.TARGET: that class is the editor's, and isn't in an export
 		if DirAccess.dir_exists_absolute(target):
 			return target
@@ -489,6 +501,8 @@ var _want_all_last := true
 ## Each script's properties that hold an Object (another node, a PackedScene), which the match's values don't go into
 ## as they are
 var _object_props := {}
+## The scripts' data classes (`class Slot:`), whose objects the match has as values
+var _data := PurrData.new()
 var _scene_root: Node
 var _scene_shown: Node   # the scene the match's nodes were found in, which this machine's code may leave
 var _level_nodes := {}   # what godot.json says of it: `nodes` and `components`
@@ -581,6 +595,9 @@ func _find_nodes(folder: String, changing_level := false) -> void:
 		else:
 			_system_views.append(plan)
 	_load_views(data.get("views", {}))
+	_data.write = _write_field
+	_data.key = _convert_val
+	_data.read(data.get("data", {}))
 	_of_csharp = data.get("host", "") == "godot-csharp"
 	_load_screen(data.get("screen", {}))
 	_collect_watched_classes()
@@ -1108,7 +1125,8 @@ func _sync_view_want() -> void:
 	_sync_field_format()
 
 
-# The fields of GDScript's the extension writes: all but a variable that holds an object, which the match's value isn't
+# The fields of GDScript's the extension writes: all but a variable that holds an object, a list or a dictionary of them
+# (a data class's), which the match's value isn't
 func _sync_own_fields() -> void:
 	if not _shown_here:
 		return
@@ -1118,7 +1136,8 @@ func _sync_own_fields() -> void:
 	var any := false
 	for i in own.size():
 		var script = _class_scripts.get(names[i * 2])
-		if script is GDScript and not _object_props_of(script).has(names[i * 2 + 1]):
+		if script is GDScript and not _object_props_of(script).has(names[i * 2 + 1]) \
+				and not _data.held_by(script).has(names[i * 2 + 1]):
 			own[i] = 1
 			any = true
 	if any:
@@ -1264,7 +1283,9 @@ func _bind_script(s: int, node: Node) -> void:
 			var child: Node = _slot_components[s][c]
 			components.append(String(c))
 			components.append(0 if child.has_method(&"_PurrSetField") else child.get_instance_id())
-	simulation._bind_script(s, 0 if node.has_method(&"_PurrSetField") else node.get_instance_id(), components)
+	# A collision shape's fields are its Shape's too, which _show_shape knows
+	var apart := node.has_method(&"_PurrSetField") or node is CollisionShape3D or node is CollisionShape2D
+	simulation._bind_script(s, 0 if apart else node.get_instance_id(), components)
 
 
 # C# gets the slot and its component nodes once, then the complete field batch each frame.
@@ -2726,8 +2747,9 @@ func _run_view(ename: String, fields: Dictionary, predicted: bool, verified: boo
 	if has_self and node == null:
 		return
 	var args := [node]
+	var held: Dictionary = info.get("held", {})
 	for p: String in info.get("params", []):
-		args.append(_convert_val(fields.get(p)))
+		args.append(_data.made(held[p], fields.get(p)) if held.has(p) else _convert_val(fields.get(p)))
 	_views_script.callv(info.fn, args)
 
 
@@ -2891,13 +2913,24 @@ func _object_props_of(script: Script) -> Dictionary:
 		if script:
 			for p in script.get_script_property_list():
 				if p.type == TYPE_OBJECT:
-					objects[StringName(p.name)] = true
-					objects[p.name] = true
+					objects[StringName(p.name)] = p.class_name
+					objects[p.name] = p.class_name
 		_object_props[script] = objects
 	return _object_props[script]
 
 
-func _write_field(node: Node, fname: StringName, v) -> void:
+# What the match has of a collision shape: whether it's disabled and where it is, its node's, and how large, its Shape's
+func _show_shape(node: Node, fname: StringName, v) -> void:
+	if fname == &"disabled" or fname == &"position":
+		node.set(fname, v)
+	elif node.shape != null and fname in node.shape and node.shape.get(fname) != v:
+		node.shape.set(fname, v)
+
+
+func _write_field(node: Object, fname: StringName, v) -> void:
+	if (node is CollisionShape3D or node is CollisionShape2D) and node.get_script() == null:
+		_show_shape(node, fname, v)
+		return
 	if node.has_method(&"_PurrSetField"):
 		var vt := typeof(v)
 		if vt == TYPE_DICTIONARY and v.size() == 2 and v.has("birth") and v.has("lineage"):
@@ -2905,10 +2938,18 @@ func _write_field(node: Node, fname: StringName, v) -> void:
 		else:
 			node.call(&"_PurrSetField", String(fname), _convert_val(v) if vt == TYPE_DICTIONARY or vt == TYPE_ARRAY else v)
 		return
+	var held := _data.held_by(node.get_script())
+	if held.has(fname):
+		node.set(fname, _data.made(held[fname], v, node.get(fname)))
+		return
 	var objects := _object_props_of(node.get_script())
 	if objects.has(fname):
 		if typeof(v) == TYPE_DICTIONARY and v.has("birth"):
-			node.set(fname, _by_entity.get("%d:%d" % [v.birth, v.lineage]))
+			var named = _by_entity.get("%d:%d" % [v.birth, v.lineage])
+			# A field that holds a collision shape's Shape is that node in the match
+			if (named is CollisionShape3D or named is CollisionShape2D) and not named.is_class(objects[fname]):
+				named = named.shape if named.shape != null and named.shape.is_class(objects[fname]) else null
+			node.set(fname, named)
 		return
 	if typeof(v) >= TYPE_PACKED_BYTE_ARRAY:
 		_write_packed(node, fname, v)
@@ -2937,6 +2978,10 @@ func _write_packed(on: Object, fname: StringName, v) -> void:
 
 
 func _write_script_static(script: Script, fname: StringName, v) -> void:
+	var held := _data.held_by(script)
+	if held.has(fname):
+		script.set(fname, _data.made(held[fname], v, script.get(fname)))
+		return
 	if typeof(v) >= TYPE_PACKED_BYTE_ARRAY:
 		_write_packed(script, fname, v)
 		return
@@ -2968,7 +3013,7 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 # and its fields. The last one set is every tick's: kept here for a game still starting, and by the game itself after that,
 # over a build swapped in too
 var _given_inputs := {}  # The fields of each input set, by its name
-var _input_names := {}   # An input's script: [its name in the game, its fields']
+var _input_names := {}   # An input's script: [its name in the game, its fields', those that are a TrackedTransform]
 var _inputs_wait := {}   # Those the game hasn't had: it's still starting
 var _input_said := {}    # What was refused, each said once a build
 
@@ -2985,15 +3030,22 @@ func set_input(input: SimulatedInput) -> bool:
 		return _refuse_input("Purr: Purr.set_input needs an object of your own input: a script with `class_name Aim` and `extends SimulatedInput`, then `Purr.set_input(aim)`.")
 	if not _input_names.has(script):
 		var named := PackedStringArray()
+		var tracked := {}   # (one never set is null, as a node is: told by its declaration)
 		for p in script.get_script_property_list():
+			if p.get("class_name", &"") == &"TrackedTransform":
+				tracked[p.name] = true
 			if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE and not p.name.begins_with("_"):
 				named.append(p.name)
 		var said := script.get_global_name()
-		_input_names[script] = [said if said != "" else script.resource_path.get_file().get_basename().to_pascal_case(), named]
+		_input_names[script] = [said if said != "" else script.resource_path.get_file().get_basename().to_pascal_case(), named, tracked]
 	var fields := {}
 	for name in _input_names[script][1]:
 		var v = input.get(name)
-		if typeof(v) == TYPE_OBJECT:
+		if v is TrackedTransform:
+			v = v.values()
+		elif v == null and _input_names[script][2].has(name):
+			continue   # Its default
+		elif typeof(v) == TYPE_OBJECT:
 			if v == null:
 				v = {"birth": 0, "lineage": 0}
 			elif v is Node and is_instance_valid(v) and "entity" in v and not v.entity.is_empty():
@@ -3503,6 +3555,8 @@ func request(kind: Request, text := "", number := 0) -> bool:
 		return false
 	if not simulation.request(kind, text, number):
 		return false
+	if kind in [Request.START, Request.JOIN, Request.CONNECT, Request.LEAVE, Request.CLOSE, Request.END]:
+		PurrStarts.left()
 	if kind == Request.JOIN:
 		_joined_room = text
 	elif kind == Request.START or kind == Request.CONNECT or kind == Request.LEAVE or kind == Request.END:

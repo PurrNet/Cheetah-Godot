@@ -211,3 +211,5 @@ so a delayed click from a previous round can't match a new one.
 
 - Godot's `[Rpc]` on a simulated class (PGC0005): write a `[Command]`.
 - `SetMultiplayerAuthority(...)` in simulated code (PGC0004): use `GiveOwnership(player)` and `RemoveOwnership()`.
+- A signal connected in the editor (the Node dock) to a method that changes the match, or straight to a `[Command]`
+  (PCS0506, at the scene): only a call in C# sends one. Connect a plain method that calls the `[Command]`.

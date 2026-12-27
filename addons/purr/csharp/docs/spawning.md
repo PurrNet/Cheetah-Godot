@@ -14,7 +14,9 @@ store a flag in the match and set it when you create the objects. A checkpoint k
 alongside those objects.
 
 In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
-points. To do more than that, write your own.
+points. In Godot, add a **PurrPlayerSpawner3D** node (**PurrPlayerSpawner2D** in a 2D game) to the main scene and drag
+the player's `.tscn` into its **Player Scene**. Its **Spawn Points** can be `Marker3D` nodes. To do more than that,
+write your own.
 
 Hear each player join, make their object, and give it to them. A player who comes back, or who joins a match loaded
 from a checkpoint, may still have theirs ([A player who comes back](events.md#a-player-who-comes-back)), so look for it
@@ -94,6 +96,9 @@ is gone with what your code had put on it.
 `QueueFree()` is the same as the entity's `Destroy()`. `other.QueueFree()` destroys another simulated node, and
 `Destroy(entity)` or `entity.Destroy()` an `Entity` you hold.
 
+A destroyed node that you placed in the scene stays in Godot's tree, hidden, and its `_Process` still runs. Begin
+`_Process` with `if (!Alive) return;`.
+
 ## Owners
 
 Every simulated object can have an owner, one of the match's players. Input read in an object's tick is its owner's
@@ -133,6 +138,22 @@ public partial class Round : SimulatedIdentity
   the first player, 0 for nobody. `Badge.Text = IsOwner ? "You" : $"Player {OwnerId.Id}";` in a `[View]`.
 - `[Simulate, With<Owner>]` runs a method only for objects a player owns.
 
+### Its children get the owner too
+
+An owner given to an object is given to the simulated objects under it as well, at any depth: a player's hands, their
+weapon, the turret on their tank. It's the same whether you give it as you spawn the object or later. So a child's own
+simulated code reads that player's input too, with nothing to write.
+
+- Giving the parent another owner gives it to every child, also to one you had given to somebody else. To have one
+  child differ, give it its own owner after the parent's.
+- Taking the parent's owner away takes it from the children of that same player. A child of another player keeps theirs.
+- What you put under an owned object **later** keeps the owner it has, or none, also when you spawn it there. Give it
+  one when you do, as when a player picks up a weapon.
+- A child gets an owner if it has simulated code of its own. One that is only a model or a collider needs none.
+
+To give each child its own owner instead, turn it off for the whole game with
+`[assembly: Settings(propagateOwnership = false)]` ([A game's settings](settings.md)).
+
 A player takes or hands back an object by sending a command: see [Commands](commands.md).
 
 ## Finding objects, and other objects' fields
@@ -167,9 +188,9 @@ This machine's code finds them too, to show them:
 `Match.FindAll<Target>()` in `_Process` or a plain script.
 
 Every simulated object is also an entity of the match, an `Entity`. A field of a simulated class's type
-(`public Target target;`) names another object and reads better, but an `Entity` kept in a field does the same: it
-stays valid after the object is gone, and tests as gone. An entity is sent events (`target.Send(...)`), destroyed
-(`entity.Destroy()`) and snapped (`entity.Snap()`, below).
+(`public Target Target;`) names another object, and is `null` once that is gone. Of an `Entity` kept in a field, ask
+`world.Exists(target)`, with a `World world` parameter on the method. An entity is sent events (`target.Send(...)`),
+destroyed (`entity.Destroy()`) and snapped (`entity.Snap()`, below).
 
 A node's own is its `Entity`.
 

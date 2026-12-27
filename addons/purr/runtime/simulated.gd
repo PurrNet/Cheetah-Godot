@@ -109,6 +109,13 @@ static func dont_extrapolate(_field: Variant) -> void:
 	pass
 
 
+## In the `_init` of the script that extends SimulatedInput: how fine a TrackedTransform is sent, in metres, from
+## 0.0001 (a tenth of a millimetre, which it is without this) to 0.1: `Simulated.precision(left_foot, 0.01)`. Its
+## rotation is coarser with it, down to about a third of a degree. The build reads it.
+static func precision(_field: TrackedTransform, _metres: float) -> void:
+	pass
+
+
 ## Smooths corrections of a Quaternion or an angle in radians along the shortest turn. Call it at the top of `_ready()`.
 static func rotation(_field: Variant) -> void:
 	pass
@@ -378,6 +385,21 @@ static func _passed(given: Array, starter: String) -> Array:
 static func _forget_workers() -> void:
 	_state().workers.clear()
 	_state().said.clear()
+	_state().erase("data")
+
+
+# The scripts' data classes, which a worker may take and return: read from the built game when first asked for, since a
+# worker needs no match
+static func _data() -> PurrData:
+	var state := _state()
+	if not state.has("data"):
+		var made := PurrData.new()
+		var path := PurrRunner.default_game_folder().path_join("godot.json")
+		var built: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
+		if built is Dictionary:
+			made.read(built.get("data", {}))
+		state.data = made
+	return state.data
 
 
 # `_worker_plan` of a script's function, worked out once until the scripts are built again
@@ -415,7 +437,8 @@ static func _worker_plan(script: Script, method: StringName) -> Array:
 
 const _VALUE_TYPES := {"bool": TYPE_BOOL, "int": TYPE_INT, "float": TYPE_FLOAT, "String": TYPE_STRING,
 	"Vector2": TYPE_VECTOR2, "Vector2i": TYPE_VECTOR2I, "Vector3": TYPE_VECTOR3, "Vector3i": TYPE_VECTOR3I,
-	"Vector4": TYPE_VECTOR4, "Quaternion": TYPE_QUATERNION, "Color": TYPE_COLOR}
+	"Vector4": TYPE_VECTOR4, "Quaternion": TYPE_QUATERNION, "Color": TYPE_COLOR, "Rect2": TYPE_RECT2,
+	"Rect2i": TYPE_RECT2I, "AABB": TYPE_AABB}
 
 
 # What the game is to hand a list back as (PurrRunner.work_start), by the type the worker's function says it returns:
@@ -635,5 +658,5 @@ static func _native_library() -> String:
 		return "libpurr_game.so"
 	var beside := OS.get_executable_path().get_base_dir()
 	if OS.has_feature("macos"):
-		beside = beside.get_base_dir().path_join("Frameworks")
+		beside = beside.get_base_dir().path_join("Resources")
 	return beside.path_join("purr/game" + suffix)

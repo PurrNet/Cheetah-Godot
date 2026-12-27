@@ -192,6 +192,8 @@ const PARTS := {FLOAT2: [TYPE_VECTOR2, 2, TYPE_VECTOR2I], FLOAT3: [TYPE_VECTOR3,
 const PACKED_AS := {FLOAT: TYPE_PACKED_FLOAT32_ARRAY, DOUBLE: TYPE_PACKED_FLOAT64_ARRAY, INT: TYPE_PACKED_INT32_ARRAY,
 	LONG: TYPE_PACKED_INT64_ARRAY, BYTE: TYPE_PACKED_BYTE_ARRAY, FLOAT2: TYPE_PACKED_VECTOR2_ARRAY,
 	FLOAT3: TYPE_PACKED_VECTOR3_ARRAY, FLOAT4: TYPE_PACKED_VECTOR4_ARRAY, COLOR: TYPE_PACKED_COLOR_ARRAY}
+## Godot's rectangles and boxes, structs of packages/godot (rects.purr), and how many numbers each is
+const RECTS := {"Godot.Rect2": 4, "Godot.Rect2i": 4, "Godot.AABB": 6}
 const NESTED := 32   # How deep a value within a value is read and written
 const FITS := []     # What `_put` gives for a value that is what its field takes
 
@@ -236,6 +238,9 @@ func _read_shape(s: Dictionary) -> void:
 		"set": code = SET
 		"map": code = MAP
 	s.what = s.get("kind", "")   # A field's own `kind` is another, shorter list of words
+	if code == STRUCT and RECTS.has(s.get("type", "")):   # Godot's own, not a Dictionary
+		s.what = s.type
+		code = LANES
 	s.code = code
 	if code == LIST or code == ARRAY or code == SET or code == MAP:
 		s.by = shapes[int(s.item)]
@@ -273,7 +278,9 @@ func _put_entry(bytes: PackedByteArray, at: int, f: Dictionary, entries: Array, 
 static func _label(f: Dictionary) -> String:
 	var type: String = f.get("type", "")
 	match f.what if f.code == LANES else "":
-		"rect": return "a Rect2"
+		"rect", "Godot.Rect2": return "a Rect2"
+		"Godot.Rect2i": return "a Rect2i"
+		"Godot.AABB": return "an AABB"
 		"double": return ["", "a float", "a Vector2", "a Vector3", "a Vector4"][int(f.dim)]
 		"matrix", "doubleMatrix": return ["", "", "a Transform2D", "a Basis", "a Projection"][int(f.dim)]
 	match f.code:
@@ -414,6 +421,8 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entries: Array, dep
 			for k in numbers.size():
 				if f.what == "double" or f.what == "doubleMatrix":
 					bytes.encode_double(at + k * 8, numbers[k])
+				elif f.what == "Godot.Rect2i":
+					bytes.encode_s32(at + k * 4, numbers[k])
 				else:
 					bytes.encode_float(at + k * 4, numbers[k])
 		OPTIONAL:   # Kept as its value and whether it's there: null, or the value itself
@@ -450,8 +459,12 @@ func _put(bytes: PackedByteArray, at: int, f: Dictionary, v, entries: Array, dep
 # The numbers of `v` as `f` keeps them, a matrix by its columns; none for a value of another type
 static func _numbers_of(f: Dictionary, v) -> Array:
 	match f.what:
-		"rect":
-			if v is Rect2: return [v.position.x, v.position.y, v.size.x, v.size.y]
+		"rect", "Godot.Rect2":
+			if v is Rect2 or v is Rect2i: return [v.position.x, v.position.y, v.size.x, v.size.y]
+		"Godot.Rect2i":
+			if v is Rect2i: return [v.position.x, v.position.y, v.size.x, v.size.y]
+		"Godot.AABB":
+			if v is AABB: return [v.position.x, v.position.y, v.position.z, v.size.x, v.size.y, v.size.z]
 		"double":
 			var types_of: Array = [[], [], [TYPE_VECTOR2, TYPE_VECTOR2I], [TYPE_VECTOR3, TYPE_VECTOR3I], [TYPE_VECTOR4, TYPE_VECTOR4I]][int(f.dim)]
 			if typeof(v) in types_of: return range(int(f.dim)).map(func(k): return v[k])
@@ -504,9 +517,16 @@ func _put_each(body: PackedByteArray, at: int, f: Dictionary, values, which: Str
 
 # The vectors and matrices few games keep, whose doubles are Godot's own floats: its vectors have no others
 static func _lanes(bytes: PackedByteArray, at: int, f: Dictionary) -> Variant:
+	var n := []
+	if RECTS.has(f.what):
+		for k in RECTS[f.what]:
+			n.append(bytes.decode_s32(at + k * 4) if f.what == "Godot.Rect2i" else bytes.decode_float(at + k * 4))
+		match f.what:
+			"Godot.Rect2": return Rect2(n[0], n[1], n[2], n[3])
+			"Godot.Rect2i": return Rect2i(n[0], n[1], n[2], n[3])
+		return AABB(Vector3(n[0], n[1], n[2]), Vector3(n[3], n[4], n[5]))
 	var wide: bool = f.what == "double" or f.what == "doubleMatrix"
 	var dim := int(f.dim)
-	var n := []
 	for k in (4 if f.what == "rect" else dim if f.what == "double" else dim * dim):
 		n.append(bytes.decode_double(at + k * 8) if wide else bytes.decode_float(at + k * 4))
 	if f.what == "rect":

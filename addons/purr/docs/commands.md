@@ -241,3 +241,5 @@ so a delayed click from a previous round can't match a new one.
 - `Simulated.command(fn)` with neither `.with_sender()` nor `.with_ownership()`, or written anywhere but at the top of
   `_ready()` (PGD0097).
 - `@rpc` on a simulated script (PGD0096): register the function with `Simulated.command` instead.
+- A signal connected in the editor (the Node dock) to a function that changes the match (PGD0099, at the scene). Connect a
+  function that calls `Simulated.send_command`, or, for a touch, write `Simulated.on(body_entered, _entered)`.

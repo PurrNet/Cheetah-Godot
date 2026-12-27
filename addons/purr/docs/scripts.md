@@ -191,34 +191,57 @@ in `spawned`, after the scene has wired them. For example, a puzzle can compute 
 
 ## Methods with no mark
 
-A method with no mark is a helper: the match's code calls it, and it runs in the match where it's called. It can call
-another object's methods through a reference (see [Spawning](spawning.md)).
+A method with no mark is a helper: it runs where it's called. What it does says who may call it:
 
-One that nothing in the match calls runs on this machine alone. It reads the match, and changing the match there would do
-nothing that lasts, so it's an error where the change is written, a call's too:
+| The helper | Who may call it |
+|---|---|
+| changes nothing and shows nothing: maths, a question about the match | both the match's code and this machine's |
+| changes the match | the match's code |
+| uses what only this machine has: the engine's objects, a label, a sound | this machine's code. It may read the match |
+
+A helper that nothing calls yet is fine, whichever it is. It can call another object's methods through a reference (see
+[Spawning](spawning.md)).
+
+An error is where the two sides meet: at the call that crosses, or at the line that shows something in a helper that also
+changes the match.
 
 ```gdscript
 func refill() -> void:
-	gold = 100          # PGD0099: change it in a simulated handler, or send a command
+	gold = 100              # changes the match
+
+func flash() -> void:
+	_label.show()           # uses what only this machine has
+
+func _step(_delta: float) -> void:   # connected with Simulated.on
+	refill()
+	flash()                 # PGD0021: write Simulated.view(func(): flash())
+
+func _process(_delta: float) -> void:
+	refill()                # PGD0099: send a command
 
 func _exit_tree() -> void:
-	coins.clear()       # PGD0099
+	coins.clear()           # PGD0099
+
+func buy() -> void:
+	gold -= 5
+	_label.show()           # buy does both: write Simulated.view(func(): _label.show())
 ```
 
-Give it the mark it's missing, call it from a method that has one, or make it a command for a player to send. What an object
+To change the match from this machine's code, send a [command](commands.md). What an object
 does as it goes belongs in the method that hears it destroyed ([When it is made, and destroyed](#when-it-is-made-and-destroyed)).
 
 `Simulated.on(tick, _move)` registers a callback, so `_move` can run in the match. Inside it, call
 `advance(direction, delta)` as in [Your first game](getting-started.md). An unregistered
-`_advance` is local. For PGD0021, rename both the helper and its calls if it does simulation work.
-Keep display work in a view.
+`_advance` is local: a leading `_` marks a function as this machine's, whatever it does. For PGD0021, rename both the
+helper and its calls if it does simulation work. For display work, call it in a view: `Simulated.view(func(): _flash())`.
 
 ### Constants and grid cells
 
 A simulation `const` holds one `int`, `float`, `bool`, `String`, `Vector2`, `Vector3`, `Vector4`,
-`Vector2i`, `Vector3i`, `Quaternion` or `Color`, or an array of one of those but `String`:
-`const STEPS: Array[int] = [3, 5, 8]`. A constant array of text gives PGD0031. An array that changes during the match is
-a typed field. For a grid, keep the cell size constant and fill the field when the board spawns.
+`Vector2i`, `Vector3i`, `Quaternion` or `Color`, an array of one of those (`const STEPS: Array[int] = [3, 5, 8]`), or a dictionary
+(`const COSTS: Dictionary[int, int] = {1: 50, 2: 75}`). An array of text and a dictionary go in a simulated node's or
+component's script, not in a system's or an input's. Changing a constant gives PGD0031: change a copy
+(`COSTS.duplicate()`), or make it a typed field. For a grid, keep the cell size constant and fill the field when the board spawns.
 
 ```gdscript
 class_name Board
@@ -239,12 +262,14 @@ The field is mutable match state.
 
 ## The types a field may have
 
-- `int`, `float`, `bool`, `String`, vectors (`Vector2`, `Vector3`, `Vector2i`, `Vector3i`), `Quaternion`, `Color`, and
-  their usual methods.
+- `int`, `float`, `bool`, `String`, vectors (`Vector2`, `Vector3`, `Vector2i`, `Vector3i`), `Quaternion`, `Color`,
+  `Rect2`, `Rect2i`, `AABB`, and their usual methods. `AABB.intersects_ray` and `intersects_segment` are refused
+  (`PGD0022`): cast a [ray](physics.md) instead.
 - Enums: `enum ZoneKind { SAFE, REPAIR = 2, HAZARD }`, as field types, dictionary keys and `match` arms.
   Use `ZoneKind` for a helper that takes or returns a zone. Where the signature says `int`, pass or return
   `int(ZoneKind.REPAIR)` to use its number.
 - Other simulated nodes.
+- Data classes: a `class Slot:` written in a simulated script (see [Collections](collections.md)).
 - Typed arrays (`Array[Player]`), `Packed*Array`s and typed dictionaries (`Dictionary[String, int]`) of those (see
   [Collections](collections.md)). An untyped `Array` or `Dictionary` is refused (PGD0005, PGD0008).
 

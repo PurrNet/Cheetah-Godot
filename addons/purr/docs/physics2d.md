@@ -137,7 +137,8 @@ Rays and shape queries are 3D's ([Queries](physics.md)) with 2D's names: `get_wo
 `PhysicsRayQueryParameters2D`, `PhysicsShapeQueryParameters2D` with a `CircleShape2D`, `RectangleShape2D` or
 `CapsuleShape2D` made in the function, and a `transform` of `global_transform` or `Transform2D(angle, at)` (in C#
 `GetWorld2D().DirectSpaceState`, `IntersectRay`, `IntersectShape`), and `cast_motion` (`CastMotion`) with a `motion` set. A shape made with no size has Godot's: a circle of
-radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30.
+radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30. A 2D ray meets what it starts in, its
+own body too.
 
 `test_move(from, motion)` and `move_and_collide(motion, true)` (`TestMove`, `MoveAndCollide(motion, testOnly: true)`
 in C#) say what a `SimulatedRigidBody2D` or `SimulatedCharacterBody2D` would meet, and move nothing
@@ -149,7 +150,8 @@ A 2D body's **Collision Layer** and **Collision Mask** are read and set as in [3
 `collision_mask`, `set_collision_layer_value` and `set_collision_mask_value` (in C# `CollisionLayer` and the others).
 
 One `CollisionShape2D` or `CollisionPolygon2D` goes off and on by its `disabled`, as in 3D
-([A collider turned off](physics.md)).
+([A collider turned off](physics.md)), and a shape is resized and moved by its `shape.size`, `shape.radius` and
+`position` ([A collider's size](physics.md)).
 
 ## Touches
 
@@ -231,7 +233,9 @@ func _fire(_delta: float) -> void:
 	var space := Simulated.rewind_2d()
 	if space == null:
 		return                                  # too long ago, or Max Rewind is 0
-	var shot := space.intersect_ray(PhysicsRayQueryParameters2D.create(position, position + Vector2.RIGHT * 5000.0))
+	var ray := PhysicsRayQueryParameters2D.create(position, position + Vector2.RIGHT * 5000.0)
+	ray.exclude = [self]
+	var shot := space.intersect_ray(ray)
 	if shot:
 		hit_x = shot.position.x
 ```

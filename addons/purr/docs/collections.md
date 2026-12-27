@@ -41,6 +41,49 @@ func _tally(_delta: float) -> void:
 
 ## What you can call
 
+**Data classes.** A `class` written in a simulated script groups values, and works in fields, arrays, dictionaries,
+locals, parameters and returns:
+
+```gdscript
+class_name Backpack
+extends SimulatedIdentity
+
+class Slot:
+	var item := 0
+	var count := 1
+
+	func _init(id: int, amount := 1) -> void:
+		item = id
+		count = amount
+
+	func use() -> void:
+		count -= 1
+
+var slots: Array[Slot] = []
+var held: Slot          # null until something is picked
+
+func _ready() -> void:
+	Simulated.on(spawned, _fill)
+	Simulated.on(tick, _use)
+
+func _fill() -> void:
+	slots.append(Slot.new(1, 20))
+	slots.append(Slot.new(2))
+
+func _use(_delta: float) -> void:
+	for slot in slots:
+		if slot.count > 1:
+			slot.use()              # the one in the array
+	if held == null and not slots.is_empty():
+		held = slots.pop_back()     # moved out of the array
+```
+
+`slots[i]`, a loop's variable and `var slot := slots[i]` are the object in the array, as in Godot. Another script writes
+`Backpack.Slot`. `_process` and views read the same objects off the node, each with its fields and functions.
+
+An object the match changes is in one place at a time. To put it in a second, take it out of the first or make another with
+`Slot.new()`. One that nothing changes after `new()`, like a price, can be in many.
+
 `String`, `Array[T]`, the `Packed*Array`s and `Dictionary[K, V]`. A `Dictionary[K, bool]` is a set: what it holds is
 its keys. An untyped `Array` or `Dictionary` is refused (`PGD0005`, `PGD0008`): write the typed one, `Array[int]`,
 `Dictionary[int, String]`.
@@ -51,11 +94,41 @@ its keys. An untyped `Array` or `Dictionary` is refused (`PGD0005`, `PGD0008`): 
 | `Dictionary[K, V]` | `size`, `is_empty`, `has`, `has_all`, `get` (with a default too), `get_or_add`, `merge`, `merged`, `assign`, `erase`, `clear`, `keys`, `values`, `duplicate`, `[key]`, `in`, `for` |
 
 The methods that take a function take one `return` written there, `items.filter(func(i: int) -> bool: return i > 3)`, or a
-function of your script by name, `items.filter(is_heavy)`. `pick_random` and `shuffle` give every machine the same.
-`max`, `min`, `pop_front`, `pop_at` and `pick_random` of an empty array give the type's zero (`0`, `""`), never `null`.
+function of your script by name, `items.filter(is_heavy)`, or one a local keeps (below). `pick_random` and `shuffle`
+give every machine the same. `max`, `min`, `pop_front`, `pop_at` and `pick_random` of an empty array give the type's zero
+(`0`, `""`), never `null`.
 
 A method of an `Array` or a `Dictionary` that isn't in the table is refused (`PGD0022`), with where to move it: a view
 or `_process`, where all of Godot's work.
+
+A local can keep a function, of one line or several, to call it or hand it to those methods:
+
+```gdscript
+class_name Bench
+extends SimulatedIdentity
+
+var weights: Array[int] = [1, 5, 9]
+var total := 0
+
+
+func _ready() -> void:
+	Simulated.on(tick, _step)
+
+
+func _step(_delta: float) -> void:
+	var limit := 4
+	var heavy := func(w: int) -> bool: return w > limit
+	var add := func(w: int, times := 1) -> void:
+		if heavy.call(w):
+			total += w * times
+	add.call(9)
+	add.call(5, 2)
+	total += weights.filter(heavy).size()
+```
+
+As in Godot, it has a number, a vector or a node as it was where the function was written, and an array, a dictionary
+or a data class's object as it is when it's called. Give each of its parameters a type. It can't be put in a field or
+an array, passed to your own functions or changed for another (`PGD0127`).
 
 ## Where it differs
 
@@ -79,8 +152,13 @@ Unicode, the same on every machine: every capital comes before every small lette
 |---|---|---|
 | `var items := []`, `var bag: Dictionary = {}` | the match holds a collection of one type | `var items: Array[int] = []`, `var bag: Dictionary[int, String] = {}` |
 | a method not in the table above | it isn't the match's | a `for` loop, or the call in a view or `_process` |
-| a function of several lines inside `items.filter(...)` and the like | the call becomes a loop around one value | a function of your script, by its name: `items.filter(is_heavy)` |
+| a function of several lines inside `items.filter(...)` and the like | the call becomes a loop around one value | a function of your script, by its name: `items.filter(is_heavy)`, or one a local keeps |
+| `step = func(n: int) -> int: return n * 3` of a local that keeps another (`PGD0127`), `var step: Callable` in the script (`PGD0005`) | the match's state holds values, not functions | a local for each function, or a field that says which, and an `if` or a `match` where you call it |
 | `sort()` of an `Array` that isn't of `int`, `float` or `String` | the match orders numbers and text by itself | `items.sort_custom(func(a: Item, b: Item) -> bool: return a.weight < b.weight)` |
+| `other.append(slots[0])` of a data class the match changes (`PGD0124`) | the object would be in two places | `other.append(slots.pop_front())`, or a new one |
+| `slot.count` after `slots.remove_at(0)`, where `var slot := slots[0]` (`PGD0125`) | the array has moved on | read what you need first, or name `slots[i]` again |
+| `a == b`, `slots.has(slot)` of data classes (`PGD0126`) | it would ask whether they are one object | compare a field that tells them apart: `a.item == b.item` |
+| a data class that `extends` another, or has a `signal` or a `static` (`PGD0123`) | it holds values | a field of the other class, and the rest in the script around it |
 | a command parameter that is an `Array[String]`, a `PackedStringArray`, a `Dictionary` or a nested `Array` (`PGD0055`) | a command carries plain values, `String`, nodes and `Array`s of plain values | send each text in a command of its own, or a number that stands for it |
 
 Every message names the line and says what to write.

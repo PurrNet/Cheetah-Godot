@@ -53,6 +53,7 @@ var fname := ""          # the function being lowered: what a bare `super(...)` 
 var fclass := ""         # the class that writes it (an ancestor's, for a function copied as a child's)
 var scope_class := ""    # the emitting class or SimulatedSystem (for player-slot keys)
 var ret_type := ""       # current helper's ctx return type (for player return promotion)
+var side := {}          # {file, sites: the helpers it calls, viewed: those in a Simulated.view}, PurrLowerSides'
 var planning := false    # a quiet run that only finds the helpers a function calls (`called`)
 var called := {}         # the helpers called, by name
 var comp := ""
@@ -80,6 +81,10 @@ var _spawns := {}        # local: {cls, scene, position, rotation, owner, line, 
 var _queries := {}       # a PhysicsRayQueryParameters3D local: {exclude (itself), areas}
 var _rays := {}          # a hit's local: {line (its cast's), read (whether a field of it is)}
 var _ahead: Array = []   # lines the statement being lowered needs written before it: {text, line} (block, _put_ahead)
+var aliases := {}        # a local that names an object of a data class where it is: that place (PurrLowerData)
+var _put_backs := [[]]   # what each call or assignment being lowered took out to change, to put back after it (_taken_out)
+var _unread := false     # the call being lowered is a statement: nothing reads what it gives
+var _put := 0            # how many were put back so far: a value read before one is kept ahead of it
 var screen_locals := {}  # a local given the camera, the viewport or what they work out: its value, read where it's used
 var _waits := false      # the function awaits: what the camera says is a tick's, so it isn't asked here
 var worker := false      # a function `Simulated.worker` or `Simulated.start_worker` starts: it has only what it is passed
@@ -119,6 +124,8 @@ func _const(cls: String, name: String) -> Array:
 	var owner_cls := lower.declaring(cls, "consts", name)   # its own, or an ancestor's
 	if owner_cls != "":
 		var k: Dictionary = lower._classes[owner_cls].consts[name]
+		if k.get("in_match", false):
+			return []   # among the class's statics
 		var t: String = k.type
 		if t == "":
 			t = expr(k.value)[1]
@@ -135,8 +142,25 @@ func _const(cls: String, name: String) -> Array:
 	return []
 
 
-func err(e: Dictionary, code_: String, message: String) -> void:
-	lower._error(e.get("line", 0), e.get("col", 1), code_, message)
+# `local`: what of this machine's the line uses, where that is what's wrong
+func err(e: Dictionary, code_: String, message: String, local := "") -> void:
+	lower._error(e.get("line", 0), e.get("col", 1), code_, message, local)
+
+
+# `name` where one of Godot's own nodes has it, `text`, and no simulated class does: what of this machine's a line uses
+func _godots(name: String) -> String:
+	if lower._classes.values().any(func(c: Dictionary) -> bool: return c.fields.has(name)):
+		return ""
+	for of in ClassDB.get_inheriters_from_class("Node") + PackedStringArray(["Node"]):
+		if ClassDB.class_has_method(of, name, true) or ClassDB.class_get_property_list(of, true).any(func(p: Dictionary) -> bool: return p.name == name):
+			return name
+	return ""
+
+
+# A helper called here, for what is wrong where it is (PurrLowerSides)
+func _site(e: Dictionary, key: String) -> void:
+	if not planning:
+		side.sites.append({"key": key, "line": e.line, "col": e.col})
 
 
 # Report this at the GDScript expression, before the compiler sees a mangled enum name.
@@ -193,6 +217,18 @@ func block(stmts: Array, depth: int) -> Array:
 				pass
 			"loop_copy":   # the loop's number in a local its body changes (_counted_loop)
 				out.append({"text": "%smut int %s = %s;" % [pad, s.name, s.from], "line": s.line})
+			"data_alias":   # another name for an object where it is: read where a view's text names it (_view_call)
+				aliases[s.name] = s.node
+				locals[s.name] = "Alias"
+			"for_place":   # an array's elements, each by its index
+				var list := expr(s.list)
+				if list[0] == "":
+					continue
+				locals[s.name] = "int"
+				out.append({"text": "%sfor (mut int %s = 0; %s < %s.count; %s++)" % [pad, s.name, s.name, list[0], s.name], "line": s.line})
+				out.append({"text": pad + "{", "line": s.line})
+				out.append_array(block(s.body, depth + 1))
+				out.append({"text": pad + "}", "line": s.line})
 			"var":
 				lower.check_name(s)
 				if _emitting():
@@ -311,7 +347,10 @@ func block(stmts: Array, depth: int) -> Array:
 				if s.target.k == "name" and command_params.has(s.target.id):
 					err(s.target, "PGD0055", "Command parameter `%s` is read-only. Make a local copy with `var next_%s = %s` and change the copy." % [s.target.id, s.target.id, s.target.id])
 					continue
-				if _query_assign(s) or _shape_assign(s, pad, out) or PurrLowerVehicle.assign(self, s, pad, out) or PurrLowerShape.assign(self, s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out):
+				if _through(s.target):
+					_assign_through(s, pad, depth, out)
+					continue
+				if _query_assign(s) or _shape_assign(s, pad, out) or PurrLowerVehicle.assign(self, s, pad, out) or PurrLowerShape.assign(self, s, pad, out) or _layer_assign(s, pad, out) or _match_assign(s, pad, out) or PurrLowerRects.assign(self, s, pad, out):
 					continue
 				var spawned := _spawn_assign(s, pad, out)
 				if spawned or _pixel_kept(s):
@@ -371,7 +410,9 @@ func block(stmts: Array, depth: int) -> Array:
 			"expr":
 				if _spawn_call(s, pad, out) or _layer_call(s, pad, out) or PurrLowerShape.stated(self, s, pad, out):
 					continue
+				_unread = s.e.k == "call"
 				var r := expr(s.e)
+				_unread = false
 				if r[0] != "":
 					var stated: String = _at_call if r[0] == "(%s)" % _at_call else r[0]
 					var semi := "" if stated.ends_with("}") else ";"
@@ -542,6 +583,90 @@ func block(stmts: Array, depth: int) -> Array:
 	if not stmts.is_empty():
 		_note_firsts(stmts.back(), had)
 	return out
+
+
+# Whether a place goes through an object that may be null, or a dictionary's `get`: Purr changes neither where it is
+static func _through(e: Dictionary) -> bool:
+	while e.k in ["attr", "index"]:
+		e = e.obj
+	return e.k in ["data_some", "data_get"]
+
+
+# `held.count = 3` of a `held` that may be null: the object taken out, changed and put back. The value is worked out first
+func _assign_through(s: Dictionary, pad: String, depth: int, out: Array) -> void:
+	var value: Dictionary = s.value
+	if not value.k in ["num", "bool", "str", "null"]:
+		var v := expr(value)
+		if v[0] == "":
+			return
+		if lower.purr_of_ctx(v[1]) != "":
+			value = {"k": "data_raw", "text": _kept_ahead(s, v[0], v[1], "given"), "type": v[1], "line": s.line, "col": s.col}
+	var target: Dictionary = s.target.duplicate(true)
+	var last := target
+	while last.obj.k in ["attr", "index"]:
+		last = last.obj
+	_put_backs.append([])
+	var o := expr(last.obj, true)
+	last.obj = {"k": "data_raw", "text": o[0], "type": o[1], "line": s.line, "col": s.col}
+	if o[0] != "":
+		out.append_array(block([s.merged({"target": target, "value": value}, true)], depth))
+	var backs: Array = _put_backs.pop_back()
+	backs.reverse()
+	for text in backs:
+		out.append({"text": pad + text, "line": s.line})
+
+
+# The object at the place `e` in a local of its own, ahead, for what Purr can't do to it where it is; what is being
+# lowered puts it back after (_put_backs). `type` is what it's taken as
+func _taken_out(e: Dictionary, type: String) -> Array:
+	var none := type.ends_with("?")
+	var name := "out__%d_%d_%d" % [e.get("line", 0), e.get("col", 0), _ahead.size()]
+	var purr := lower.purr_of_ctx(type)
+	var place := _settled_place(e.e if e.k == "data_some" else e)
+	if place.k == "data_get":
+		var map := expr(place.obj, true)
+		var key: String = expr(place.index)[0]
+		if map[0] == "" or key == "":
+			return ["", ""]
+		_ahead.append({"text": "mut %s %s = %s.Get(%s)%s;" % [purr, name, map[0], key, "" if none else " ?? %s { }" % purr], "line": e.line})
+		_put_backs.back().append("if (%s.Has(%s)) %s[%s] = %s;" % [map[0], key, map[0], key, name + "!" if none else name])
+		return [name, type]
+	var from := expr(place, true)
+	if from[0] == "":
+		return ["", ""]
+	var optional: bool = from[1].ends_with("?")
+	_ahead.append({"text": "mut %s %s = %s%s;" % [purr, name, from[0], " ?? %s { }" % purr if optional and not none else ""], "line": e.line})
+	var back := "%s = %s;" % [from[0], name + "!" if none and not optional else name]
+	if optional and not none:
+		back = "if (%s != null) %s" % [from[0], back]
+	_put_backs.back().append(back)
+	return [name, type]
+
+
+# A place whose index is worked out once
+func _settled_place(e: Dictionary) -> Dictionary:
+	match e.k:
+		"attr":
+			return e.merged({"obj": _settled_place(e.obj)}, true)
+		"data_some":
+			return e.merged({"e": _settled_place(e.e)}, true)
+		"index", "data_get":
+			var index: Dictionary = e.index
+			if not index.k in ["num", "str", "data_raw"] and not (index.k == "name" and locals.has(index.id) and not assigned.has(index.id)):
+				var r := expr(index)
+				if r[0] != "":
+					index = {"k": "data_raw", "text": _kept_ahead(index, r[0], r[1], "at"), "type": r[1], "line": index.line, "col": index.col}
+			return e.merged({"obj": _settled_place(e.obj), "index": index}, true)
+	return e
+
+
+# A value read before something was put back, kept as it was: `slots[0].count + slots[0].take(1)`
+func _kept_before(r: Array, e: Dictionary, from: int, name: String) -> Array:
+	if r[0] == "" or lower.purr_of_ctx(r[1]) == "" or r[0].is_valid_float() or r[0] in ["true", "false"]:
+		return r
+	var kept := "%s__%d_%d" % [name, e.line, e.col]
+	_ahead.insert(from, {"text": "%s %s = %s;" % [lower.purr_of_ctx(r[1]), kept, r[0]], "line": e.line})
+	return [kept, r[1]]
 
 
 # Writes what the statement at `at` asked to have done before it (_ahead), and starts over
@@ -1752,7 +1877,7 @@ static func _all_stmts(stmts: Array, nested := false) -> Array:
 					all.append_array(_all_stmts(b[1], true))
 				if st.else_body != null:
 					all.append_array(_all_stmts(st.else_body, true))
-			"while", "for":
+			"while", "for", "for_place":
 				all.append_array(_all_stmts(st.body, true))
 			"match":
 				for b in st.branches:
@@ -2118,6 +2243,32 @@ func expr(e: Dictionary, target := false) -> Array:
 			return ["true" if e.value else "false", "bool"]
 		"null":
 			return ["default", "Null"]
+		"data_raw":
+			return [e.text, e.type]
+		"data_make":
+			var given := PackedStringArray()
+			for f in e.fields:
+				var v: String = expr(f[1])[0]
+				if v == "":
+					return ["", ""]
+				given.append("%s = %s" % [PurrLower.word(f[0]), v])
+			return ["%s { %s }" % [e.type, ", ".join(given)] if not given.is_empty() else e.type + " { }", e.type]
+		"data_some":
+			if target:
+				return _taken_out(e, e.type)
+			var r := expr(e.e)
+			return [r[0] + "!", e.type] if r[0] != "" else r
+		"data_get":
+			if target:
+				return _taken_out(e, e.type + "?")
+			var map := expr(e.obj)
+			var key := expr(e.index)
+			if map[0] == "" or key[0] == "":
+				return ["", ""]
+			return ["%s.Get(%s)" % [map[0], _as_player_id(key) if map[1].begins_with("Dictionary[PlayerID,") else key[0]], e.type + "?"]
+		"data_there":
+			var r := expr(e.e)
+			return ["(%s %s null)" % [r[0], "!=" if e.there else "=="], "bool"] if r[0] != "" else r
 		"str":
 			return ["\"%s\"" % PurrLower._escape_str(e.text), "String"]
 		"paren":
@@ -2147,7 +2298,10 @@ func expr(e: Dictionary, target := false) -> Array:
 			var a := expr(e.a)
 			var second := _ahead.size()
 			var b := expr(e.b)
-			if _ahead.size() > from and a[0] != "" and b[0] != "" and lower.purr_of_ctx(a[1]) != "":
+			if e.has("data"):   # an object, or null: a local given the one or the other
+				a[1] = e.data
+				lower.purr_of_ctx(a[1])
+			if (_ahead.size() > from or e.has("data")) and a[0] != "" and b[0] != "" and lower.purr_of_ctx(a[1]) != "":
 				# What a side needs ahead runs only where that side is the one taken
 				var lines_a := _ahead.slice(from, second)
 				var lines_b := _ahead.slice(second)
@@ -2241,6 +2395,11 @@ func expr(e: Dictionary, target := false) -> Array:
 				return ["", ""]
 			err(e, "PGD0062", "Simulated code takes no awaited value. Await on a line of its own: a timer, `get_tree().physics_frame` or an async helper on this script.")
 			return ["", ""]
+	if e.k == "scene_node":
+		err(e, "PGD0035", ("`$` isn't supported here. Name a wheel with a field of the script and its type: `@onready var front_left: VehicleWheel3D = $FrontLeft`. For another simulated node" if e.car
+			else "`$` isn't supported here. For a collision shape, write `$CollisionShape3D.disabled` or give it a field with its type: `@onready var door: CollisionShape3D = $Door`. For another simulated node")
+			+ ", assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.", e.text)
+		return ["", ""]
 	err(e, "PGD0013", "Unsupported simulated expression. Move local work to `Simulated.view(func(): ...)` or `_process`.")
 	return ["", ""]
 
@@ -2270,9 +2429,12 @@ func _binary(e: Dictionary) -> Array:
 	var truth: bool = op in ["&&", "||"]
 	var l := _truth(expr(e.l), true) if truth else _there(expr(e.l))
 	var from := _ahead.size()
+	var put := _put
 	var r := _truth(expr(e.r), true) if truth else _there(expr(e.r))
 	if l[0] == "" or r[0] == "":
 		return ["", ""]
+	if not truth and _put > put:
+		l = _kept_before(l, e, from, "left")
 	if truth and _ahead.size() > from:   # what the right side needs ahead runs only where the left lets it
 		var both := "both__%d_%d" % [e.line, e.col]
 		var lines := _ahead.slice(from)
@@ -2304,6 +2466,8 @@ func _binary(e: Dictionary) -> Array:
 	if op == "in":
 		if r[1].begins_with("Array["):
 			var elem_ctx: String = PurrLower.parse_generic(r[1])[1]
+			if PurrLowerRects.TYPES.has(elem_ctx):
+				return ["(%s >= 0)" % PurrLowerRects.found(self, r[0], elem_ctx, l[0]), "bool"]
 			if (elem_ctx == "int" or elem_ctx == "?") and l[1] == "PlayerID":
 				_record_slot(e.r, r[1], "Array[PlayerID]")
 			elif elem_ctx == "?" and l[1] != "" and l[1] != "?":
@@ -2394,6 +2558,8 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		if not (renamed.has(id) or locals.has(id) or (not info.is_empty() and lower.declaring(info.name, "fields", id) != "")):
 			return false
 		o = _name(holder, false)
+		if _own_pedals(holder):
+			return false
 	# Its place, `other.global_position = v`: its body's or its Transform's, set through the World
 	var places := {"global_position": "PositionOf", "position": "LocalPositionOf", "quaternion": "RotationOf"}
 	var flat_node: bool = o[1].begins_with("Entity") and _flat_node(o[1])
@@ -2520,6 +2686,9 @@ func _is_as(e: Dictionary, op: String) -> Array:
 		err(r, "PGD0067", "`%s` needs a class name." % op)
 		return ["", ""]
 	var cls: String = r.id
+	var of_shape := PurrLowerShape.is_as(self, l, op, cls)
+	if not of_shape.is_empty():
+		return of_shape
 	if op == "as":
 		if l[1] == "Instance" or l[1].begins_with("Instance:"):
 			return [l[0], "Instance:" + cls]
@@ -2581,6 +2750,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 		return ["", ""]   # its problem is said where it was declared
 	if str(locals.get(id, "")).begins_with("Input:"):
 		return _input_value(e, renamed.get(id, id), locals[id], target)
+	if locals.get(id, "") == "Alias":
+		return expr(aliases[id], target)
 	if renamed.has(id):
 		return [renamed[id], locals.get(id, "")]
 	if input_self != "" and not locals.has(id):
@@ -2623,6 +2794,9 @@ func _name(e: Dictionary, target: bool) -> Array:
 	if not info.is_empty() and info.get("animators", {}).has(id):
 		lower.uses_animator = true
 		return ["anim", "PurrAnimator"]
+	if target and _own_pedals(e):
+		err(e, "PGD0128", "`%s` is the PurrCar right under this node, so it can't become another. Keep another car's in a field of its own: `var other: PurrCar`." % id)
+		return ["", ""]
 	if not info.is_empty() and info.fields.has(id):
 		needs.comp = 2 if target else maxi(needs.comp, 1)
 		_made_after(info.fields[id], e)
@@ -2635,23 +2809,24 @@ func _name(e: Dictionary, target: bool) -> Array:
 		_made_after(lower._classes[owner].fields[id], e)
 		return ["%s.%s" % [PurrLower._comp_name(owner), id], lower.field_ctx_type(lower._classes[owner].fields[id], owner)]
 	# Simulated `static var` on this class or an ancestor (`<Class>Statics` singleton)
-	# Its own tree or machine, or an ancestor's: _form_place says whose code may run it
+	# Its own tree, or an ancestor's: _form_place says whose code may run it
 	for a in [info.get("name", "")] + info.get("chain", []):
 		if lower._behavior_trees.has("%s.%s" % [a, id]):
 			return ["", "BehaviorTree:%s.%s" % [a, id]]
-		if lower._state_machines.has("%s.%s" % [a, id]):
-			return ["", "StateMachine:%s.%s" % [a, id]]
 	var st_owner := lower.declaring(info.get("name", ""), "statics", id)
 	if st_owner != "":
 		if target:
+			if lower._classes[st_owner].statics[id].get("in_match", false):
+				err(e, "PGD0031", "`%s` is a constant and can't be changed. Change a copy: `var mine := %s.duplicate()`." % [id, id])
+				return ["", ""]
 			lower.statics_set["%s.%s" % [st_owner, id]] = true
 		needs.statics[st_owner] = 2 if target else maxi(needs.statics.get(st_owner, 0), 1)
 		return ["%sStatics.%s" % [PurrLower._comp_name(st_owner), id], lower.field_ctx_type(lower._classes[st_owner].statics[id], st_owner)]
 	if not info.is_empty() and info.local_fields.has(id):
-		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id)
+		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id, id)
 		return ["", ""]
 	if not info.is_empty() and info.local_statics.has(id):
-		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id)
+		err(e, "PGD0074", "`%s` is local. Read it in a view or remove the leading underscore to simulate it." % id, id)
 		return ["", ""]
 	if not info.is_empty() and lower.declaring(info.name, "signals", id) != "":
 		return [me(), "Signal:" + id]
@@ -2663,7 +2838,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 		lower._helpers_used["OwnerOf"] = true
 		return ["Godot.OwnerOf(world, %s)" % me(), "PlayerID"]
 	if id == "is_owner" and not info.is_empty():
-		err(e, "PGD0100", "Read `is_owner` in a view. Compare `owner_id` in simulated code.")
+		err(e, "PGD0100", "Read `is_owner` in a view. Compare `owner_id` in simulated code.", id)
 		return ["", ""]
 	if id == "mine" and not info.is_empty():
 		err(e, "PGD0100", "`mine` was renamed to `is_owner`. Read it in a view or `_process`.")
@@ -2681,6 +2856,8 @@ func _name(e: Dictionary, target: bool) -> Array:
 	match id:
 		"PI", "TAU":
 			return ["Math." + id, "float"]
+		"SIDE_LEFT", "SIDE_TOP", "SIDE_RIGHT", "SIDE_BOTTOM":
+			return [str(["SIDE_LEFT", "SIDE_TOP", "SIDE_RIGHT", "SIDE_BOTTOM"].find(id)), "int"]
 		"INF", "NAN":
 			err(e, "PGD0016", "`%s` isn't allowed in the match. Infinity and NaN can differ between machines." % id)
 			return ["", ""]
@@ -2694,7 +2871,7 @@ func _name(e: Dictionary, target: bool) -> Array:
 	if id == "mass" and info.get("base", "") == "SimulatedRigidBody2D":
 		err(e, "PGD0018", "SimulatedRigidBody2D uses the Inspector mass, but simulated code can't read it. For force calculations, declare `@export var pod_mass := 1.0` and keep it equal to Mass.")
 		return ["", ""]
-	err(e, "PGD0018", "Unknown simulation value `%s`. Declare a field or read local values in a view." % id)
+	err(e, "PGD0018", "Unknown simulation value `%s`. Declare a field or read local values in a view." % id, id)
 	return ["", ""]
 
 
@@ -3064,7 +3241,8 @@ func _input_call(e: Dictionary, own: String, text: String, name: String) -> Arra
 		return ["", ""]
 	if not _takes(e, f):
 		return ["", ""]
-	given.called[name] = true
+	if not given.called.has(name):
+		given.called[name] = {"file": lower._file, "line": e.line, "col": e.col}
 	var texts := PackedStringArray([text])
 	for i in e.args.size():
 		var r := expr(e.args[i])
@@ -3076,9 +3254,22 @@ func _input_call(e: Dictionary, own: String, text: String, name: String) -> Arra
 	return ["%s_%s(%s)" % [given.name, name, ", ".join(texts)], lower.ret_ctx_type(given.name, name, f.ret) if f.ret != "" else "void"]
 
 
+# Whether `e` is a field that holds the PurrCar right under this node, `@onready var car: PurrCar = $PurrCar`: its fields
+# are on this node's own entity, so they're read and set as an ancestor's are, with no look through the World
+func _own_pedals(e: Dictionary) -> bool:
+	if e.k != "name" or info.is_empty() or locals.has(e.id) or renamed.has(e.id) or sys_params.has(e.id):
+		return false
+	var owner := lower.declaring(info.name, "fields", e.id)
+	return owner != "" and PurrLowerVehicle.holds_own_pedals(lower._classes[owner].fields[e.id])
+
+
 func _attr(e: Dictionary, target: bool) -> Array:
 	var obj: Dictionary = e.obj
 	var name: String = e.name
+	if _own_pedals(obj) and lower._classes[PurrLowerVehicle.PEDALS].fields.has(name):
+		var cls := PurrLowerVehicle.PEDALS
+		needs.parents[cls] = 2 if target else maxi(needs.parents.get(cls, 0), 1)
+		return ["%s.%s" % [PurrLower._comp_name(cls), name], lower.field_ctx_type(lower._classes[cls].fields[name], cls)]
 	if obj.k == "name" and (str(locals.get(obj.id, "")).begins_with("Input:") or (obj.id == "self" and input_self != "")):
 		var held := _name(obj, false)
 		return _input_field(e, held[1].trim_prefix("Input:"), held[0], name, target) if held[0] != "" else held
@@ -3187,7 +3378,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 				err(e, "PGD0100", "Unknown member `Match.%s`. Check the spelling or use `Match.time`, `delta_time` or `tick`." % name)
 				return ["", ""]
 	if obj.k == "name" and obj.id == "Session" and not locals.has("Session"):
-		err(e, "PGD0100", "Read `Session.%s` in a view or `_process`. Connections are local." % name)
+		err(e, "PGD0100", "Read `Session.%s` in a view or `_process`. Connections are local." % name, "Session." + name)
 		return ["", ""]
 	if obj.k == "name" and obj.id == "Audience" and not locals.has("Audience"):
 		if name == "all":
@@ -3273,16 +3464,17 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		if lower._classes.has(obj.id):
 			if lower._behavior_trees.has("%s.%s" % [obj.id, name]):
 				return ["", "BehaviorTree:%s.%s" % [obj.id, name]]
-			if lower._state_machines.has("%s.%s" % [obj.id, name]):
-				return ["", "StateMachine:%s.%s" % [obj.id, name]]
 			var st_cls := lower.declaring(obj.id, "statics", name)
 			if st_cls != "":
 				if target:
+					if lower._classes[st_cls].statics[name].get("in_match", false):
+						err(e, "PGD0031", "`%s.%s` is a constant and can't be changed. Change a copy: `var mine := %s.%s.duplicate()`." % [obj.id, name, obj.id, name])
+						return ["", ""]
 					lower.statics_set["%s.%s" % [st_cls, name]] = true
 				needs.statics[st_cls] = 2 if target else maxi(needs.statics.get(st_cls, 0), 1)
 				return ["%sStatics.%s" % [PurrLower._comp_name(st_cls), name], lower.field_ctx_type(lower._classes[st_cls].statics[name], st_cls)]
 			if lower._classes[obj.id].local_statics.has(name):
-				err(e, "PGD0074", "`%s.%s` is local. Use it in a view or remove the leading underscore." % [obj.id, name])
+				err(e, "PGD0074", "`%s.%s` is local. Use it in a view or remove the leading underscore." % [obj.id, name], name)
 				return ["", ""]
 	if obj.k == "name" and locals.get(obj.id, "") == "Ray":
 		if target:
@@ -3307,7 +3499,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			lower._helpers_used["OwnerOf"] = true
 			return ["Godot.OwnerOf(world, %s.entity)" % obj.id, "PlayerID"]
 		if name == "is_owner" or name == "mine":
-			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
+			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name, name)
 			return ["", ""]
 		var row_place := _other_place(e, obj.id + ".entity", name, target, _flat_node("Entity:" + cls))
 		if not row_place.is_empty():
@@ -3334,6 +3526,10 @@ func _attr(e: Dictionary, target: bool) -> Array:
 		return ["%s.%s" % [o[0], name], "int" if o[1].ends_with("i") else "float"]
 	if o[1] == "Color" and name in ["r", "g", "b", "a"]:
 		return ["%s.%s" % [o[0], name], "float"]
+	if PurrLowerRects.TYPES.has(o[1]):
+		var part := PurrLowerRects.member(o, name)
+		if not part.is_empty():
+			return part
 	if o[1] == "Quaternion" and name in ["x", "y", "z", "w"]:
 		return ["%s.value.%s" % [o[0], name], "float"]
 	if lower.shared_types.has(o[1]) and lower.shared_types[o[1]].fields.has(name):
@@ -3365,6 +3561,8 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			return ["%s.point" % o[0], "Vector3"]
 	if o[1] == "PlayerCamera":
 		return _player_camera_attr(e, o[0], name, target)
+	if o[1] == "TrackedTransform":
+		return _tracked_attr(e, o[0], name, target)
 	if o[1] == "PurrAnimator":
 		return _animator_attr(e, o[0], name, target)
 	if o[1] == "PurrAnimatorStateInfo":
@@ -3394,7 +3592,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			lower._helpers_used["OwnerOf"] = true
 			return ["Godot.OwnerOf(world, %s)" % o[0], "PlayerID"]
 		if name == "is_owner" or name == "mine":
-			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
+			err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name, name)
 			return ["", ""]
 		var of_car := PurrLowerVehicle.read(self, e, o, name, target)
 		if not of_car.is_empty():
@@ -3426,7 +3624,7 @@ func _attr(e: Dictionary, target: bool) -> Array:
 			needs.world = maxi(needs.world, 1)
 			return ["world.Get<%s>(%s).%s" % [owner, o[0], name], lower.field_ctx_type(lower._classes[owner].fields[name], owner)]
 		if other == "":
-			err(e, "PGD0060", "Can't read `%s` without the node's class. Write `(node as Target).%s` or type the variable (`var t: Target`)." % [name, name])
+			err(e, "PGD0060", "Can't read `%s` without the node's class. Write `(node as Target).%s` or type the variable (`var t: Target`)." % [name, name], _godots(name))
 		else:
 			err(e, "PGD0060", "%s has no simulated field `%s`. Fields starting with `_` are local." % [other, name])
 		return ["", ""]
@@ -3515,6 +3713,28 @@ func _scene_change(e: Dictionary, change: String) -> Array:
 
 
 func _call(e: Dictionary) -> Array:
+	var unread := _unread
+	_unread = false
+	_put_backs.append([])
+	var r := _called(e)
+	var backs: Array = _put_backs.pop_back()
+	if backs.is_empty():
+		return r
+	# What it was handed was taken out to be changed: it runs ahead of the line, and then it's put back
+	if r[1] == "void" or unread:
+		if r[0] != "":
+			_ahead.append({"text": (_at_call if r[0] == "(%s)" % _at_call else r[0]) + ";", "line": e.line})
+		r = ["", "void"]
+	elif r[0] != "":
+		r = [_kept_ahead(e, r[0], r[1], "gave"), r[1]]
+	backs.reverse()
+	for text in backs:
+		_ahead.append({"text": text, "line": e.line})
+	_put += 1
+	return r
+
+
+func _called(e: Dictionary) -> Array:
 	var callee: Dictionary = e.callee
 	if callee.k == "attr" and callee.obj.k == "attr" and callee.obj.name == "current_scene" and is_get_tree(callee.obj.obj):
 		return _scene_read(e, callee.name + "()", false)
@@ -3597,6 +3817,9 @@ func _call(e: Dictionary) -> Array:
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Simulated":
 		if callee.name == "view" or callee.name == "view_verified":
 			return _view_call(e, callee.name == "view_verified")
+		if callee.name == lower.PRECISION:
+			err(e, "PGD0117", "`Simulated.precision(field, 0.001)` says how fine an input's TrackedTransform is sent, and goes in the `func _init() -> void:` of the script that extends SimulatedInput.")
+			return ["", ""]
 		if lower.GUESS_MARKS.has(callee.name):
 			err(e, "PGD0117", "`Simulated.%s(field)` says what a late player's guessed input does with one of its fields, and goes in the `func _init() -> void:` of the script that extends SimulatedInput." % callee.name)
 			return ["", ""]
@@ -3655,7 +3878,7 @@ func _call(e: Dictionary) -> Array:
 			needs.queries[cls] = needs.queries.get(cls, false)
 			return ["every" + cls, "Query:" + cls]
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Session" and not locals.has("Session"):
-		err(e, "PGD0100", "Call `Session.%s` in a view or `_process`. Connections are local." % callee.name)
+		err(e, "PGD0100", "Call `Session.%s` in a view or `_process`. Connections are local." % callee.name, "Session." + callee.name)
 		return ["", ""]
 	if callee.k == "attr" and not lower.shared_helpers.is_empty():
 		var key := _dotted(callee)
@@ -3711,6 +3934,8 @@ func _call(e: Dictionary) -> Array:
 	# Chunks.chunk_at / set_viewer / remove_viewer / attach
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "Chunks" and not locals.has("Chunks"):
 		return _chunks_call(e, callee.name)
+	if callee.k == "attr" and callee.name == "new" and callee.obj.k == "name" and callee.obj.id == "TrackedTransform" and not locals.has("TrackedTransform"):
+		return _tracked_new(e)
 	# PlayerCamera.of(player): the player's camera, as their input says
 	if callee.k == "attr" and callee.obj.k == "name" and callee.obj.id == "PlayerCamera" and not locals.has("PlayerCamera"):
 		return _player_camera_call(e, callee.name)
@@ -3758,7 +3983,7 @@ func _call(e: Dictionary) -> Array:
 		if not own.is_empty():
 			return own
 	# `Ship.twice(3)`: a static function by its class's name
-	if not info.is_empty() and callee.k == "attr" and callee.obj.k == "name" and not locals.has(callee.obj.id) and lower._classes.has(callee.obj.id):
+	if (not info.is_empty() or "__" in name) and callee.k == "attr" and callee.obj.k == "name" and not locals.has(callee.obj.id) and lower._classes.has(callee.obj.id):
 		var of := lower._find_func_any(callee.obj.id, name)
 		if not of.is_empty() and of.get("static", false) and PurrLower._is_plain_helper(lower._classes[of.cls], of):
 			called[name] = true
@@ -3770,6 +3995,7 @@ func _call(e: Dictionary) -> Array:
 			if _worker_called(e, sf, fclass):
 				return ["", ""]
 			sys_info.called_helpers[name] = true
+			_site(e, "%s.%s" % [fclass, name])
 			if not _takes(e, sf):
 				return ["", ""]
 			var sargs := _given(e, sf, fclass)
@@ -3777,7 +4003,13 @@ func _call(e: Dictionary) -> Array:
 			return ["%s_%s(%s)" % [fclass, name, ", ".join(sargs)], sret]
 	var args := []
 	for a in e.args:
-		args.append(expr(a))
+		var from := _ahead.size()
+		var put := _put
+		var r := expr(a)
+		if _put > put:
+			for i in args.size():
+				args[i] = _kept_before(args[i], e.args[i], from, "before")
+		args.append(r)
 	var texts := PackedStringArray()
 	for a in args:
 		texts.append(a[0])
@@ -3792,6 +4024,7 @@ func _call(e: Dictionary) -> Array:
 			"Vector3i": return ["int3(%s)" % joined, "Vector3i"]
 			"Vector2i": return ["int2(%s)" % joined, "Vector2i"]
 			"Color": return ["Color(%s)" % joined, "Color"]
+			"Rect2", "Rect2i", "AABB": return PurrLowerRects.made(self, e, name, args)
 			"Quaternion":
 				if args.size() == 1 and args[0][1] == "Basis":
 					return [args[0][0], "Quaternion"]
@@ -3917,8 +4150,12 @@ func _call(e: Dictionary) -> Array:
 			var local := lower._find_func_any(fclass, name)
 			if not local.is_empty():
 				lower._called_local[local.get("cls", fclass) + "." + name] = true
+			if not local.is_empty():
+				err(e, "PGD0021", "`%s` starts with `_`, so it is this machine's, and simulated code can't call it. If it only shows things, write `Simulated.view(func(): %s(%s))`. If the match needs it, remove the leading `_` from its name and its calls." % [
+					name, name, "" if e.args.is_empty() else "..."], name)
+				return ["", ""]
 			extra_hint = " A callback registered with `Simulated.on` can start with `_`. Remove the leading `_` from an ordinary simulated helper's name and its calls."
-		err(e, "PGD0021", "Cannot call `%s` in simulation. Move local work to a view or `_process`.%s" % [name, extra_hint])
+		err(e, "PGD0021", "Cannot call `%s` in simulation. Move local work to a view or `_process`.%s" % [name, extra_hint], name)
 		return ["", ""]
 	var mutating_recv: bool = name in PurrLower.MUTATING_METHODS
 	var o := expr(callee.obj, mutating_recv)
@@ -3942,8 +4179,6 @@ func _call(e: Dictionary) -> Array:
 		return _animator_transition_method(e, o[0], name)
 	if o[1].begins_with("BehaviorTree:"):
 		return _behavior_tree_call(e, o[1].substr(13), name)
-	if o[1].begins_with("StateMachine:"):
-		return _state_machine_call(e, o[1].substr(13), name)
 	if o[1].begins_with("Array["):
 		return _array_method(e, o[0], o[1], name, args, texts, callee.obj)
 	if o[1].begins_with("Dictionary["):
@@ -4017,8 +4252,10 @@ func _call(e: Dictionary) -> Array:
 		elif lower._classes.values().any(func(c): return c.funcs.any(func(f): return f.name == name)):
 			err(e, "PGD0071", "Can't call `%s()` without the node's class. Write `(node as Target).%s()` or type the variable (`var t: Target`)." % [name, name])
 			return ["", ""]
-		err(e, "PGD0071", "`%s()` can't be called on another node in simulated code. Type the node with its simulated class and call a function its script has, or change its fields." % name)
+		err(e, "PGD0071", "`%s()` can't be called on another node in simulated code. Type the node with its simulated class and call a function its script has, or change its fields." % name, _godots(name))
 		return ["", ""]
+	if PurrLowerRects.TYPES.has(o[1]):
+		return PurrLowerRects.called(self, e, o, name, args)
 	var sum := PurrLowerMath.of(name, o[1])
 	if not sum.is_empty():
 		return _sum(e, "%s.%s" % [o[1], name], sum, o[0], o[1], args)
@@ -4861,6 +5098,8 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 		return ["", ""]
 	if _worker_called(e, found, cls) or not _takes(e, found):
 		return ["", ""]
+	for v in variants:
+		_site(e, "%s.%s" % [v[0], v[1].name])
 	var adj_texts := texts.duplicate()
 	for ai in call_args.size():
 		if ai < found.params.size():
@@ -4949,7 +5188,13 @@ func _given(e: Dictionary, f: Dictionary, cls: String) -> Array:
 	var written: Dictionary = {} if lower.is_worker(f, cls) else lower.written_params(cls, f.name)
 	for ai in e.args.size():
 		var p_ctx := lower.param_ctx_type(cls, f.name, ai, f.params[ai].type)
+		var from := _ahead.size()
+		var put := _put
 		var ar := _handed_itself(e.args[ai], p_ctx, f) if written.has(ai) else expr(e.args[ai])
+		if _put > put:
+			for i in ai:
+				if not written.has(i):
+					texts[i] = _kept_before([texts[i], lower.param_ctx_type(cls, f.name, i, f.params[i].type)], e.args[i], from, "before")[0]
 		var code: String = ar[0]
 		_check_enum_number(e.args[ai], p_ctx, ar[1])
 		if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
@@ -4982,6 +5227,10 @@ func _defaults(e: Dictionary, f: Dictionary, cls: String) -> Array:
 func _handed_itself(a: Dictionary, p_ctx: String, f: Dictionary) -> Array:
 	while a.k == "paren":
 		a = a.e
+	# An element, or an object that may be null, isn't a place Purr hands over
+	if a.k in ["data_some", "data_get"] or (a.k in ["attr", "index"] and _in_element(a)) \
+			or (a.k in ["name", "attr"] and p_ctx.ends_with("?") and lower.data.types.has(p_ctx.trim_suffix("?"))):
+		return _taken_out(a, p_ctx)
 	if a.k in ["name", "attr", "index"]:
 		var place := expr(a, true)
 		if place[0].contains("world.Get<"):
@@ -4992,6 +5241,13 @@ func _handed_itself(a: Dictionary, p_ctx: String, f: Dictionary) -> Array:
 	if r[0] == "":
 		return r
 	return [_kept_ahead(a, r[0], p_ctx, "handed"), r[1]]
+
+
+# Whether a place is an array's or a dictionary's element, or in one or in an object that may be null
+static func _in_element(e: Dictionary) -> bool:
+	while e.k == "attr":
+		e = e.obj
+	return e.k in ["index", "data_some", "data_get"]
 
 
 # Lines written ahead under `head`, then `last`
@@ -5038,6 +5294,8 @@ func _dictionary(e: Dictionary) -> Array:
 	if "?" in types or lower.purr_of_ctx(type) == "":
 		err(e, "PGD0029", "Put this Dictionary in a typed local (`var d: Dictionary[int, int] = { ... }`) or assign entries with `d[k] = v`.")
 		return ["", ""]
+	if kind == "const":   # a constant's, or a field's first value
+		return ["[%s]" % ", ".join(entries.map(func(entry): return "%s: %s" % [entry[0][0], entry[1][0]])), type]
 	var kept := _kept_ahead(e, "[]", type, "entries")
 	for entry in entries:
 		_ahead.append({"text": "%s[%s] = %s;" % [kept, entry[0][0], entry[1][0]], "line": e.line})
@@ -5052,6 +5310,8 @@ func _helper_call(e: Dictionary, f: Dictionary, cls: String, fn_name := "") -> A
 	if not _takes(e, f):
 		return ["", ""]
 	var key: String = "%s.%s" % [cls, f.name]
+	if fn_name == "":
+		_site(e, key)
 	if not calls.has(key):
 		calls[key] = {"line": e.line, "col": e.col}
 	var callee := fn_name if fn_name != "" else "%s_%s" % [cls, f.name]
@@ -5223,7 +5483,7 @@ const _VIEW_GLOBALS := ["str", "print", "prints", "printt", "printerr", "push_wa
 	"clamp", "clampf", "clampi", "floor", "floorf", "floori", "ceil", "ceilf", "ceili", "round", "roundf", "roundi", "sqrt",
 	"sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "exp", "log", "lerp", "lerpf", "move_toward", "wrapf", "wrapi", "fmod", "fposmod", "posmod",
 	"pingpong", "snapped", "snappedf", "snappedi", "inverse_lerp", "remap", "angle_difference", "lerp_angle", "rotate_toward",
-	"is_equal_approx", "is_zero_approx", "hash",
+	"is_equal_approx", "is_zero_approx", "hash", "ease", "cubic_interpolate", "bezier_interpolate",
 	"deg_to_rad", "rad_to_deg", "smoothstep", "is_instance_valid", "typeof", "int", "float", "bool",
 	"range", "len", "load", "preload", "randf", "randi", "randf_range", "randi_range", "weakref"]
 
@@ -5406,6 +5666,9 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 		var is_call: bool = i + 1 < n and toks[i + 1].text == "("
 		if is_call:
 			var upper: bool = id.length() > 0 and id[0] >= "A" and id[0] <= "Z"
+			var run := lower.nearest_run(info.get("name", ""), id)
+			if not run.is_empty() and not planning:
+				side.viewed.append({"key": "%s.%s" % [run[0], id], "line": t.line, "col": t.col})
 			if not upper and not id in _VIEW_GLOBALS:
 				replacements.append({"start": t.pos - body_start, "end": t.end - body_start, "text": "_self." + id})
 			i += 1
@@ -5443,13 +5706,18 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 	var ev_name := "V%d" % idx
 	var ev_fields := []
 	var param_names := []
+	var held_data := {}   # of those, the ones with an object of a data class, which the runner makes for the lambda
 	var send_parts := PackedStringArray(["self = %s" % self_expr, "line = %d" % e.line])
 	for cap in captures:
 		ev_fields.append({"name": cap.param, "purr": cap.purr})
 		param_names.append(cap.param)
+		if lower.data.holds(cap.type):
+			held_data[cap.param] = cap.type
 		send_parts.append("%s = %s" % [cap.param, cap.expr_text])
 	lower._view_events.append({"name": ev_name, "fields": ev_fields, "file": lower._file, "line": e.line})
 	lower.views["Godot.Views." + ev_name] = {"fn": "v%d" % idx, "params": param_names, "body": body, "verified": verified}
+	if not held_data.is_empty():
+		lower.views["Godot.Views." + ev_name].held = held_data
 	return ["Send(Godot.Views.%s { %s })" % [ev_name, ", ".join(send_parts)], "void"]
 
 
@@ -5541,7 +5809,7 @@ func _add_view_capture(captures: Array, cap_by_key: Dictionary, key: String, r: 
 		return ""
 	var pname := "a%d" % captures.size()
 	cap_by_key[key] = pname
-	captures.append({"key": key, "param": pname, "expr_text": r[0], "purr": pt})
+	captures.append({"key": key, "param": pname, "expr_text": r[0], "purr": pt, "type": r[1]})
 	return pname
 
 
@@ -5864,12 +6132,18 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 				return ["", ""]
 			return ["%s.RemoveAt(%s)" % [recv, texts[0]], "void"]
 		"erase":
+			if PurrLowerRects.TYPES.has(elem_ctx) and args.size() == 1:
+				return ["%s(%s, %s)" % [PurrLowerLists._need(self, "Erase", elem_purr), recv, texts[0]], "void"]
 			return ["%s.Remove(%s)" % [recv, elem_arg.call(0)], "bool"] if args.size() == 1 else _bad_arity(e, "Array.erase", 1)
 		"clear":
 			return ["%s.Clear()" % recv, "void"]
 		"has":
+			if PurrLowerRects.TYPES.has(elem_ctx) and args.size() == 1:
+				return ["(%s >= 0)" % PurrLowerRects.found(self, recv, elem_ctx, texts[0]), "bool"]
 			return ["%s.Contains(%s)" % [recv, elem_arg.call(0)], "bool"] if args.size() == 1 else _bad_arity(e, "Array.has", 1)
 		"find" when args.size() == 1:
+			if PurrLowerRects.TYPES.has(elem_ctx):
+				return [PurrLowerRects.found(self, recv, elem_ctx, texts[0]), "int"]
 			return ["%s.IndexOf(%s)" % [recv, elem_arg.call(0)], "int"]
 		"duplicate":
 			return [recv, arr_type]
@@ -6028,7 +6302,7 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 		lower._helpers_used["OwnerOf"] = true
 		return ["Godot.OwnerOf(world, %s)" % me(), "PlayerID"]
 	if name == "is_owner" or name == "mine":
-		err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name)
+		err(e, "PGD0100", "Read `%s` in a view. Compare `owner_id` in simulated code." % name, name)
 		return ["", ""]
 	if sp.kind == "comp":
 		var cls: String = sp.cls
@@ -6045,7 +6319,7 @@ func _sys_param_attr(e: Dictionary, pid: String, name: String, target: bool) -> 
 			needs.parents[owner] = 2 if target else maxi(needs.parents.get(owner, 0), 1)
 			return ["%s.%s" % [PurrLower._comp_name(owner), name], lower.field_ctx_type(lower._classes[owner].fields[name], owner)]
 		if ci.local_fields.has(name):
-			err(e, "PGD0074", "`%s` is local. Use it in a view or remove the leading underscore." % name)
+			err(e, "PGD0074", "`%s` is local. Use it in a view or remove the leading underscore." % name, name)
 			return ["", ""]
 		if lower.declaring(cls, "signals", name) != "":
 			return [me(), "Signal:" + name]
@@ -6550,26 +6824,7 @@ func _reset_other(bti: Dictionary, node: Dictionary) -> Array:
 	return [_edited(bti.cls, o[0], "edited.%s.Reset();" % bti.place, []), "void"]
 
 
-# A state machine's run, restart or ticks_in on this node
-func _state_machine_call(e: Dictionary, key: String, name: String) -> Array:
-	var smi: Dictionary = lower._state_machines[key]
-	if smi.bad:   # said where it's declared
-		return ["", ""]
-	if not name in ["run", "restart", "ticks_in"]:
-		err(e, "PGD0101", "`StateMachine` has no method `%s` here. Use `run(self)`, `restart(self)` or `ticks_in(self)`." % name)
-		return ["", ""]
-	var place := _form_place(e, smi, name, "state machine", "To change another node's state, set its `%s` field" % smi.state)
-	if place == "":
-		return ["", ""]
-	if name == "restart":
-		return [place + ".Restart()", "void"]
-	if name == "ticks_in":
-		needs.time = true
-		return [place + ".TicksIn(time.tick)", "int"]
-	return [_form_run(smi), "void"]
-
-
-# Where this node keeps its place in a tree or a machine: a field of the component of the script that declares it, so it
+# Where this node keeps its place in a tree: a field of the component of the script that declares it, so it
 # takes `self`. "" after saying what's wrong with the call.
 func _form_place(e: Dictionary, form: Dictionary, name: String, what: String, another: String) -> String:
 	# The function's own script, which is an ancestor's for a function copied as a child's (purr_lower.gd, _overrides)
@@ -6582,11 +6837,10 @@ func _form_place(e: Dictionary, form: Dictionary, name: String, what: String, an
 		err(e, "PGD0101", "Pass `self`: `%s.%s(self)`. %s." % [form.field, name, another])
 		return ""
 	# In a copy for a script under the form's, its place is in the form's script's component, a parent's here
-	var access := 1 if name == "ticks_in" else 2
 	if info.name == form.cls:
-		needs.comp = maxi(needs.comp, access)
+		needs.comp = 2
 		return "%s.%s" % [comp, form.place]
-	needs.parents[form.cls] = maxi(needs.parents.get(form.cls, 0), access)
+	needs.parents[form.cls] = 2
 	return "%s.%s" % [PurrLower._comp_name(form.cls), form.place]
 
 
@@ -7231,6 +7485,33 @@ func _player_camera_attr(e: Dictionary, cam: String, name: String, target: bool)
 	if name == "size":
 		return ["(%s.orthographicSize * 2.0)" % cam, "float"]
 	return ["%s.%s" % [cam, _PLAYER_CAMERA[name][0]], _PLAYER_CAMERA[name][1]]
+
+
+# `TrackedTransform.new(at, turned)`: a value in the match, where the script's own is an object
+func _tracked_new(e: Dictionary) -> Array:
+	if e.args.size() > 2:
+		return _bad_arity(e, "TrackedTransform.new", 2)
+	var parts := PackedStringArray()
+	for i in e.args.size():
+		var v := expr(e.args[i])
+		if v[0] == "":
+			return ["", ""]
+		if v[1] != ["Vector3", "Quaternion"][i]:
+			err(e.args[i], "PGD0022", "`TrackedTransform.new` takes a Vector3 and a Quaternion, not `%s`." % v[1])
+			return ["", ""]
+		parts.append("%s = %s" % [["position", "rotation"][i], v[0]])
+	return ["TrackedTransform { %s }" % ", ".join(parts) if not parts.is_empty() else "TrackedTransform { }", "TrackedTransform"]
+
+
+# (Read alone: a script's own is an object, which each variable that holds it would see changed, and the match's a value)
+func _tracked_attr(e: Dictionary, of: String, name: String, target: bool) -> Array:
+	if name != "position" and name != "rotation":
+		err(e, "PGD0022", "`TrackedTransform` has no `%s`. It has `position` and `rotation`." % name)
+		return ["", ""]
+	if target:
+		err(e, "PGD0022", "Simulated code only reads a TrackedTransform's `%s`. Make a new one instead: `TrackedTransform.new(at, turned)`." % name)
+		return ["", ""]
+	return ["%s.%s" % [of, name], "Vector3" if name == "position" else "Quaternion"]
 
 
 # A use of the camera or the viewport that isn't a value of the screen's: said, ["", ""]; [] for code that isn't one

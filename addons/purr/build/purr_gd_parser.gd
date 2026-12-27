@@ -37,7 +37,7 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 	_shapes = {}
 	_nodeless = false
 	var c := {"file": file, "name": "", "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
-		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [], "enums": [],
+		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [], "enums": [], "classes": [],
 		"bindings": [], "commands": [], "view_calls": [], "misplaced_bindings": _misplaced,
 		"has_ready": false, "ready_static": false, "ready_lines": [], "errors": errors}
 	if not errors.is_empty():
@@ -152,8 +152,7 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 		elif _is(t, "enum"):
 			_parse_enum(c)
 		elif _is(t, "class"):
-			_error(t, "PGD0032", "`%s` isn't supported in a simulated script. Use typed fields for match state." % t.text)
-			return c
+			_data_class(c)
 		else:
 			_error(t, "PGD0033", "Unexpected `%s`." % t.text)
 			return c
@@ -161,6 +160,64 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 		c.name = _pascal(file.get_file().get_basename())
 	c.fields.append_array(_shapes.values())
 	return c
+
+
+# `class Slot:`, a data class of the game's (PurrLowerData): its fields and all its functions, `_init` too, as the match
+# runs each of them
+func _data_class(c: Dictionary) -> void:
+	var kw := _expect("class")
+	var name := _expect_ident()
+	var d := {"name": name.text, "extends": "", "fields": [], "funcs": [], "line": kw.line, "col": name.col, "file": _file}
+	if _accept("extends"):
+		d.extends = _type()
+	if not _accept(":"):
+		_end_line()   # `class Marker extends RefCounted`, with nothing in it
+		c.classes.append(d)
+		return
+	if _peek().k != "newline":   # `class Marker: pass`
+		_expect("pass")
+		_end_line()
+		c.classes.append(d)
+		return
+	_i += 1
+	if not _accept_kind("indent"):
+		_error(_peek(), "PGD0040", "Indent the block under the line that opens it.")
+		return
+	const ONLY := "`%s` can't be in a data class. It holds typed fields and functions: move this to the script around it."
+	while _peek().k != "dedent" and _peek().k != "eof" and errors.is_empty():
+		var t: Dictionary = _peek()
+		if t.k == "newline":
+			_i += 1
+		elif _is(t, "pass"):
+			_i += 1
+			_end_line()
+		elif _is(t, "extends") and d.fields.is_empty() and d.funcs.is_empty():
+			_i += 1
+			d.extends = _type()
+			_end_line()
+		elif _is(t, "var"):
+			if _peek(1).text.begins_with("_"):
+				_error(_peek(1), "PGD0123", "`%s` starts with `_`, which marks what only this machine has, and the match holds a whole `%s`. Remove the `_`." % [_peek(1).text, d.name])
+				return
+			var f := _var_decl(true)
+			if f.has("getter"):
+				_error(f, "PGD0123", "A data class's field can't be a property. Make `%s` a function: `func %s() -> %s:`." % [f.name, f.name, f.type])
+				return
+			d.fields.append(f)
+		elif _is(t, "func") or (_is(t, "static") and _is(_peek(1), "func")):
+			var fixed := _accept("static")
+			var fn: String = _peek(1).text
+			var was: bool = _bound_sim.has(fn)
+			_bound_sim[fn] = true   # it's the match's, whatever its name begins with
+			var f := _func(false, fixed)
+			if not was:
+				_bound_sim.erase(fn)
+			d.funcs.append(f)
+		else:
+			_error(t, "PGD0123", ONLY % t.text)
+			return
+	_accept_kind("dedent")
+	c.classes.append(d)
 
 
 func _parse_enum(c: Dictionary) -> void:
@@ -882,7 +939,7 @@ func _var_decl(class_level := false) -> Dictionary:
 	else:
 		if _accept(":"):
 			v.type = _type()
-		if class_level and (v.type in WHEEL_TYPES or v.type in SHAPE_TYPES) and _is(_peek(), "=") and _nodes_of(v, 1):
+		if class_level and (v.type in WHEEL_TYPES or v.type in SHAPE_TYPES or PurrLowerShape.SHAPES.has(v.type)) and _is(_peek(), "=") and _nodes_of(v, 1):
 			return v
 		# A class-level PurrAnimator field (`@onready var anim: PurrAnimator = $PurrAnimator`) binds this entity's
 		# Animator.Animated component; skip its scene-tree node initializer so `$PurrAnimator` isn't parsed as match code.
@@ -952,7 +1009,7 @@ func _property(v: Dictionary) -> bool:
 	return true
 
 
-const WHEEL_TYPES := ["VehicleWheel3D", "Array[VehicleWheel3D]"]
+const WHEEL_TYPES := ["VehicleWheel3D", "Array[VehicleWheel3D]", "PurrCar", "Array[PurrCar]"]
 const SHAPE_NODES := ["CollisionShape3D", "CollisionShape2D", "CollisionPolygon2D"]
 const SHAPE_TYPES := ["CollisionShape3D", "CollisionShape2D", "CollisionPolygon2D", "Array[CollisionShape3D]",
 	"Array[CollisionShape2D]", "Array[CollisionPolygon2D]"]
@@ -962,7 +1019,7 @@ const SHAPE_FIELD := "godot_shape_"
 
 # A field that holds a car's wheel or a collision shape, or several, by where their nodes are: `@onready var front_left:
 # VehicleWheel3D = $FrontLeft`, `[$FrontLeft, $FrontRight]`, `%FrontLeft`, `get_node("FrontLeft")`, each with
-# `as VehicleWheel3D` or not. The paths go in the field's `wheels` or `shapes`, for the build to find in each scene
+# `as VehicleWheel3D` or not; a PurrCar likewise. The paths go in the field's `wheels`, `cars` or `shapes`, for the build to find in each scene
 # (PurrLowerVehicle.link, PurrLowerShape.link), and the line is read whole; false, with nothing read, for any other
 # value. The value starts `ahead` tokens on
 func _nodes_of(v: Dictionary, ahead: int) -> bool:
@@ -979,8 +1036,13 @@ func _nodes_of(v: Dictionary, ahead: int) -> bool:
 			_i = from
 			return false
 		paths.append(path)
+		if _is(_peek(), ".") and _peek(1).text == "shape":   # the Shape it has, `$Door.shape`
+			_i += 2
+			if not (PurrLowerShape.SHAPES.has(type) or _is(_peek(), "as")):
+				_i = from
+				return false
 		if _accept("as"):
-			if type == "" and (_peek().text == "VehicleWheel3D" or _peek().text in SHAPE_NODES):
+			if type == "" and (_peek().text in ["VehicleWheel3D", PurrLowerVehicle.PEDALS] or _peek().text in SHAPE_NODES or PurrLowerShape.SHAPES.has(_peek().text)):
 				type = _peek().text
 			_i += 1
 		if not many or not _accept(","):
@@ -990,7 +1052,7 @@ func _nodes_of(v: Dictionary, ahead: int) -> bool:
 		return false
 	if v.type == "":
 		v.type = "Array[%s]" % type if many else type
-	v["wheels" if type == "VehicleWheel3D" else "shapes"] = paths
+	v["wheels" if type == "VehicleWheel3D" else "cars" if type == PurrLowerVehicle.PEDALS else "shapes"] = paths
 	_end_line()
 	return true
 
@@ -1003,7 +1065,11 @@ func _shape_here(at: int) -> Dictionary:
 	_i = at
 	var t: Dictionary = _peek()
 	var path := _node_path()
-	var used: bool = _is(_peek(), ".") and _peek(1).k == "ident" and _peek(1).text in ["disabled", "set_deferred"]
+	var member: String = _peek(1).text if _is(_peek(), ".") and _peek(1).k == "ident" else ""
+	# Any node has a `position`: that of one named for a shape, or that the script has another use of as one, is a shape's
+	var used: bool = member in ["disabled", "set_deferred", "shape"] or (member == "position" and (_shapes.has(path)
+		or path.get_file().contains("Shape") or path.get_file().contains("Collision")
+		or RegEx.create_from_string("[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*\\.\\s*(shape|disabled)\\b").search(_source) != null))
 	if path == "" or _nodeless or not (used or (_is(_peek(), "as") and _peek(1).text in SHAPE_NODES)):
 		_i = back
 		return {}
@@ -1044,7 +1110,7 @@ static func _literal_type(e: Dictionary) -> String:
 		"str": return "String"
 		"unary": return _literal_type(e.e)
 		"call":
-			if e.callee.k == "name" and e.callee.id in ["Vector2", "Vector3", "Vector2i", "Vector3i", "Quaternion", "Color", "int", "float", "str"]:
+			if e.callee.k == "name" and e.callee.id in ["Vector2", "Vector3", "Vector2i", "Vector3i", "Quaternion", "Color", "Rect2", "Rect2i", "AABB", "int", "float", "str"]:
 				return "String" if e.callee.id == "str" else e.callee.id
 		"attr":
 			if e.obj.k == "name" and e.obj.id in ["Vector2", "Vector3"]:
@@ -1055,6 +1121,8 @@ static func _literal_type(e: Dictionary) -> String:
 
 
 func _end_line() -> void:
+	if _i > 0 and _toks[_i - 1].k == "dedent":   # A function on lines of its own ended the statement
+		return
 	var more := _accept(";")
 	var t: Dictionary = _peek()
 	if more and t.k != "newline":
@@ -1138,7 +1206,16 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 		f.scene_changes = _scene_changes(start, _i)
 	else:
 		var began := _i
+		var clean := errors.is_empty()
 		f.body = _suite()
+		# A helper that the match may never run: what the match has no way to write is said where it does (PurrLowerSides)
+		if clean and not errors.is_empty() and not _bound_sim.has(name.text) and not _nodeless:
+			f.unread = errors.duplicate()
+			errors.clear()
+			f.body = []
+			_i = signature
+			_skip_func(true)
+		f.tokens = _toks.slice(signature, _i)
 		# What it says of a guessed input's fields, which only an input's `_init` may (PurrLower.guess_marks)
 		f.guess_tokens = _toks.slice(began, _i)
 	return f
@@ -1504,6 +1581,17 @@ func _primary() -> Dictionary:
 				var shape := _shape_here(_i - 1)
 				if not shape.is_empty():
 					return shape
+			if t.text == "$" or t.text == "%":
+				# A node of the scene, which is this machine's: the lowering says so where the match runs it
+				_i -= 1
+				var path := _node_path()
+				if path != "":
+					return {"k": "scene_node", "text": t.text + path.trim_prefix("%"), "car": _car, "line": t.line, "col": t.col}
+				if t.text == "$":
+					_i += 1
+				else:
+					_error(t, "PGD0046", "Unexpected `%`.")
+					return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "$":
 				_error(t, "PGD0035", ("`$` isn't supported here. Name a wheel with a field of the script and its type: `@onready var front_left: VehicleWheel3D = $FrontLeft`. For another simulated node" if _car else "`$` isn't supported here. For a collision shape, write `$CollisionShape3D.disabled` or give it a field with its type: `@onready var door: CollisionShape3D = $Door`. For another simulated node") + ", assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
 				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
@@ -1550,8 +1638,14 @@ func _lambda(t: Dictionary) -> Dictionary:
 	while not _is(_peek(), ")") and _peek().k != "eof":
 		var p := _expect_ident()
 		var param := {"name": p.text, "type": "", "line": p.line, "col": p.col}
-		if _accept(":"):
-			param.type = _type()
+		if _accept(":="):
+			param["default"] = _expr()
+			param.type = _literal_type(param.default)
+		else:
+			if _accept(":"):
+				param.type = _type()
+			if _accept("="):
+				param["default"] = _expr()
 		params.append(param)
 		if not _accept(","):
 			break
@@ -1561,6 +1655,11 @@ func _lambda(t: Dictionary) -> Dictionary:
 		ret = _type()
 	var colon := _expect(":")
 	var body_start: int = colon.get("end", 0)
+	if _peek().k == "newline" and _peek(1).k == "indent":   # On lines of its own, under `var scaled := func(n: int):`
+		var from := _i
+		var block := _suite()
+		return {"k": "lambda", "params": params, "ret": ret, "toks": _toks.slice(from, _i), "raw": "", "body_start": body_start,
+			"body": block, "line": t.line, "col": t.col}
 	var body_toks := []
 	var d := 0
 	while _peek().k != "eof":
@@ -1584,5 +1683,10 @@ func _lambda(t: Dictionary) -> Dictionary:
 		if _i == end and errors.is_empty():
 			made["value"] = value
 		errors.clear()
+		_i = end
+	if _peek().k == "newline" and not body_toks.is_empty() and errors.is_empty():   # The rest of a line a local is given
+		var end := _i
+		_i = end - body_toks.size()
+		made["body"] = _suite()
 		_i = end
 	return made

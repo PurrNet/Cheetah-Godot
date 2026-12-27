@@ -41,6 +41,12 @@ account, and rooms work in it.
 | [Text and numbers](text.md) | Text and numbers written the same on every machine |
 | [What this machine saved](saved.md) | A high score or a setting, this machine's and out of the match |
 
+| Page | What it answers |
+|---|---|
+| [State machines](state-machines.md) | Different code depending on what an object is doing |
+| [Long work on another thread](workers.md) | A worker and its result, with or without a match |
+| [Call a native function](native-functions.md) | A buffer of values worked on in native code |
+
 ## The world
 
 | Page | What it answers |
@@ -54,6 +60,11 @@ account, and rooms work in it.
 | [Navigation](navigation.md) | Paths over walkable ground, rays along it, the nearest walkable point |
 | [Procedural geometry](geometry.md) | Meshes made in code, and colliders made from them |
 | [Endless worlds](chunks.md) | Chunks streamed to the players near them |
+
+| Page | What it answers |
+|---|---|
+| [Cars and wheels](cars.md) | A body held up and driven by its wheels |
+| [VR: a headset and hands](vr.md) | A headset and two hands as a player's input |
 
 ## Playing together
 

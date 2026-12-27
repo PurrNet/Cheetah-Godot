@@ -10,10 +10,13 @@ has the same bits on every machine. Hand it to a mesh collider to make it the gr
 ```csharp
 using System.Collections.Generic;
 
-public partial class Island : SimulatedIdentity
+public partial class Island : SimulatedStaticBody3D
 {
     public int Triangles;
     public Vector3 Middle;
+
+    [On<Events.EarlySpawned>]
+    void Prepare() => AddComponent(new PurrMeshCollider());
 
     [On<Events.Spawned>]
     void Build(PurrMeshCollider collider)
@@ -72,8 +75,9 @@ backwards, or call `FlipWinding()` on a copy.
 
 ## The mesh as a collider
 
-A mesh collider is a static body's shape: dynamic and kinematic bodies don't collide with one. Set it again whenever
-the mesh changes, or clear it.
+Only a static body can have a mesh collider. Dynamic and kinematic bodies collide with it. Set it again whenever the
+mesh changes, or clear it.
 
-- Give the entity a `PurrMeshCollider` (`Spawn(new Island(), new PurrMeshCollider())`, or a `PurrMeshCollider` child
-  node), take it as a parameter, and call `Set(mesh)` on it (or `Set(vertices, indices)`). `Clear()` removes the shape.
+- Put the script on a `StaticBody3D` in your scene and extend `SimulatedStaticBody3D`. Add a `PurrMeshCollider` in
+  `EarlySpawned`, take it as a parameter in a later method, and call `Set(mesh)` on it (or `Set(vertices, indices)`).
+  `Clear()` removes the shape.

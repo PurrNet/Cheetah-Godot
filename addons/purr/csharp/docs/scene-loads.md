@@ -76,8 +76,39 @@ Moving a node under any other node means what it did before.
 
 ## Scenes beside each other
 
-Godot's scene tree has one current scene, so a change always replaces it. A part of a level that comes and goes is a
-scene you instantiate and free, as [spawning](spawning.md) shows.
+Godot's scene tree has one current scene, so a change always replaces it. A scene beside it is one you instantiate, add
+and free, as in Godot. Nobody joins again for these.
+
+```csharp
+public partial class Shop : SimulatedIdentity
+{
+    [Export] public PackedScene FloorScene;
+
+    [Command]
+    public void Open([Sender] PlayerID sender = default)
+    {
+        foreach (var there in FindAll<ShopFloor>()) return; // It's open already
+        var made = FloorScene.Instantiate<ShopFloor>();
+        made.Position = new Vector3(40, 0, 0);
+        AddSibling(made);
+    }
+
+    [Command]
+    public void Close([Sender] PlayerID sender = default)
+    {
+        foreach (var there in FindAll<ShopFloor>()) there.QueueFree();
+    }
+}
+```
+
+The script on the root of that scene:
+
+```csharp
+public partial class ShopFloor : SimulatedIdentity { }
+```
+
+The scene's root needs a simulated script, `ShopFloor` here, which can be empty. Everything under the root comes with
+it on every machine at the same tick, and goes with it: its simulated nodes, its bodies and its plain nodes.
 
 ## Waiting for a load
 

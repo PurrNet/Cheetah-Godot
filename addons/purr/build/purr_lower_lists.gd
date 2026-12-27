@@ -46,6 +46,17 @@ const WRITTEN := {
         for (mut int i = from; i < list.count; i++) if (list[i] == what) return i;
         return -1;
     }""",
+	"Erase": """    void Erase_{N}(mut List<{T}> list, {T} what)
+    {
+        for (mut int i = 0; i < list.count; i++)
+        {
+            if (list[i] == what)
+            {
+                list.RemoveAt(i);
+                return;
+            }
+        }
+    }""",
 	"FindLast": """    int FindLast_{N}(List<{T}> list, {T} what, int from)
     {
         for (mut int i = Math.Min(from < 0 ? from + list.count : from, list.count - 1); i >= 0; i--) if (list[i] == what) return i;

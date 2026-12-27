@@ -368,6 +368,29 @@ func _check_unresolved_links(packed: PackedScene, nodes: Array) -> void:
 			"message": PurrLower.unresolved_link_message(owner, link.field, link.path, link.target), "notes": []})
 
 
+# The signals that a scene connects in the editor to a method which changes the match (`changes`, what purr-cs lists of
+# each class), or to a [Command], which only a call in C# sends
+static func wired_problems(changes: Array, by_path: Dictionary) -> Array[Dictionary]:
+	var of := {}      # "<class> <method>" -> what is listed of it
+	var names := {}
+	for one in changes:
+		of["%s %s" % [one["class"], one.method]] = one
+		names[one.method] = true
+	var scenes := []
+	if not names.is_empty():
+		PurrBuild._scene_files("res://", scenes)
+	return PurrBuild.Wired.problems(scenes, names, "PCS0506", func(file: String, name: String, _sig: String, _own: bool) -> String:
+		var one: Dictionary = of.get("%s %s" % [by_path.get(file.to_lower(), {}).get("class", ""), name], {})
+		if one.is_empty():
+			return ""
+		var at := "%s line %d" % [str(one.file).get_file(), int(one.line)]
+		if one.get("sent", false):
+			return "`%s` (%s), a [Command], which Godot then calls on this machine without sending it. Connect a method that calls `%s(...)`: that sends it." % [name, at, name]
+		return "`%s` (%s), which changes simulation state, and it calls it on this machine only. " % [name, at] \
+			+ (("Make `%s` a [Command], and connect a method that calls it." if one.get("command", false)
+				else "Connect a method that calls a [Command], and call `%s` in the command.") % name))
+
+
 func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: String) -> Dictionary:
 	var main_path: String = PurrLower.main_scene_path()
 	var godot_json := {
@@ -414,6 +437,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 				heard_seen[ev_t] = true
 				heard_events.append(ev_t)
 
+	diagnostics.append_array(wired_problems(idents_root.get("changes", []), by_path))
 	if main_path == "" or not ResourceLoader.exists(main_path):
 		_remove_if_exists(scene_purr_path)
 		return godot_json
@@ -433,7 +457,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	if root != null:
 		_read_scene(root, by_path, by_name, shapes, scene_nodes, fixed_nodes, joint_nodes, export_scenes)
 		_check_unresolved_links(packed, scene_nodes)
-		_link_shapes(scene_nodes + fixed_nodes, main_path)
+		_link_shapes(scene_nodes + fixed_nodes, main_path, true)
 		PurrLowerCarried.settle(scene_nodes + fixed_nodes, {}, moves, _classes_on, _paths_held)
 		_build().free_instance(root)
 
@@ -450,7 +474,9 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 		return godot_json
 
 	# Resolve PackedScenes referenced by manifest["scenes"] in exact index order (GodotScene { scene = idx }).
-	var manifest_scenes: Array = manifest.get("scenes", [])
+	var manifest_scenes: Array = manifest.get("scenes", []).duplicate()
+	# ...and after them those the player spawners make, each by its path in place of a field's name
+	_spawner_scenes(scene_nodes, manifest_scenes, export_scenes)
 	var resolved_scenes := []   # [{path, class, body, scale, fields, flat}]
 	var inspected_paths := {}
 	# The scenes a path worked out as the game runs may change to: any level of the project
@@ -477,6 +503,9 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 			if level_root != null:
 				var its := {}
 				_collect_exports_from_node(level_root, by_path, by_name, its)
+				var level_nodes := []
+				_build().new()._walk(level_root, level_root, _simulated(level_root, by_path, by_name), level_nodes)
+				_spawner_scenes(level_nodes, manifest_scenes, export_scenes)
 				_build().free_instance(level_root)
 				for key: String in its:
 					if not key.begins_with("?") and not export_scenes.has(key):
@@ -576,6 +605,12 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	for k in range(1, levels.size()):
 		PurrLowerCarried.settle(levels[k].nodes + levels[k].fixed, {}, moves, _classes_on, _paths_held)
 
+	var spawned := _spawners(scene_nodes, main_path, manifest_scenes, resolved_scenes)
+	for k in range(1, levels.size()):
+		spawned.merge(_spawners(levels[k].nodes, levels[k].path, manifest_scenes, resolved_scenes))
+	for made in resolved_scenes:
+		_build().misplaced_spawners(made.nodes + [made.root], made.path, diagnostics)
+
 	# Build godot.json nodes list with stable hashes matching GodotSource { node = id }.
 	var path_to_index := {}
 	for n in scene_nodes:
@@ -653,7 +688,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 
 	# Emit scene.purr beside game.purr.
 	var before_emit := _errors()
-	var scene_purr := _emit_scene_purr(game_text, scene_nodes, fixed_nodes, joint_nodes, resolved_scenes, heard_events, phys_mode, levels)
+	var scene_purr := _emit_scene_purr(game_text, scene_nodes, fixed_nodes, joint_nodes, resolved_scenes, heard_events, phys_mode, levels, spawned)
 	if _errors() == before_emit:
 		var unwritten := PurrBuild.write_meshes(_mesh_files, scene_purr_path.get_base_dir())
 		if unwritten == "":
@@ -662,6 +697,60 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 			diagnostics.append({"file": "", "line": 0, "col": 0, "severity": "error", "code": "", "message": unwritten, "notes": []})
 	_mesh_files.clear()
 	return godot_json
+
+
+# The scenes the player spawners among a scene's nodes make, added to those the game's code does (`scenes`), each by its
+# own path, which `export_scenes` then has as it has a field's
+static func _spawner_scenes(nodes: Array, scenes: Array, export_scenes: Dictionary) -> void:
+	for n: Dictionary in nodes:
+		var path: String = n.get("spawner", {}).get("path", "")
+		if path != "" and not scenes.has(path):
+			scenes.append(path)
+			export_scenes[path] = path
+
+
+# Gives each player spawner of a scene the number of the scene it makes, and says what is wrong with one, as a GDScript
+# game's are (PurrLower._spawners); {number: whether one makes it}
+func _spawners(nodes: Array, file: String, scenes: Array, resolved: Array) -> Dictionary:
+	var made := {}
+	for n: Dictionary in nodes:
+		if not n.has("spawner"):
+			continue
+		var said := {"file": file, "line": 0, "col": 0, "severity": "error", "code": PurrLowerSpawner.CODE, "message": "", "notes": []}
+		if n.spawner.path == "":
+			said.severity = "warning"
+			said.message = PurrLowerSpawner.empty(n)
+		else:
+			var path: String = n.spawner.path
+			for i in resolved.size():
+				if resolved[i].path == path and str(scenes[i]) == path:
+					said.message = PurrLowerSpawner.problem(n, str(resolved[i].root.get("class", "")), resolved[i].flat)
+					if said.message == "":
+						n.spawner["scene"] = i
+						made[i] = true
+					break
+		if said.message != "":
+			diagnostics.append(said)
+	return made
+
+
+# What spawns a scene for a player spawner: its root as the code that makes one spawns it (Lowerer.Godot.Nodes.cs,
+# GodotSpawnStatements); the rest of it follows by its GodotScene, as theirs does
+static func _spawned_root(i: int, s: Dictionary) -> String:
+	var parts := _values({"chain_comps": s.root.get("chain_comps", []), "animator": s.root.get("animator", false), "animator_desc": s.root.get("animator_desc", {})})
+	var type: String = s.body.get("type", "")
+	if type != "" and s.typed_body:
+		var still: String = "type = %s.BodyType.Static, " % ("Box2D" if s.flat else "Box3D") if type == "Static" else ""
+		parts.append(("Box2D.Body { %sposition = flatPosition, angle = flatRotation }" if s.flat else "Box3D.Body { %sposition = position, rotation = rotation }") % still)
+		if s.body.has("vehicle"):
+			parts.append("Vehicles.Vehicle")
+		if type == "Character":
+			parts.append("Godot.Character2D" if s.flat else "Godot.Character3D")
+	else:
+		parts.append("Transform { localPosition = position, localRotation = rotation }")
+	parts.append("GodotScene { scene = %d }" % i)
+	parts.append("Owner { player = owner }")
+	return "return Spawn(%s);" % ", ".join(parts)
 
 
 # The game's text with each scene change named in the code made a level's number (SceneLoads.To), set by
@@ -726,7 +815,7 @@ func _levels_of(game_text: String, main_path: String, export_scenes: Dictionary,
 			if root != null:
 				_read_scene(root, by_path, by_name, shapes, lv.nodes, lv.fixed, lv.joints, {})
 				_check_unresolved_links(packed, lv.nodes)
-				_link_shapes(lv.nodes + lv.fixed, lv.path)
+				_link_shapes(lv.nodes + lv.fixed, lv.path, true)
 				_build().free_instance(root)
 		# A node's number is the main scene's path's hash there; a level's, its scene's and its path's
 		for n in lv.nodes + lv.fixed:
@@ -772,7 +861,7 @@ static func _bind_contact_bodies(shown: Array, fixed: Array, heard: Array) -> vo
 
 # The shapes of a scene's bodies that simulated code can reach, marked (PurrLowerShape.mark), and each path of
 # `GetNode<CollisionShape3D>("Door")` that finds none said at its line
-func _link_shapes(nodes: Array, file: String) -> void:
+func _link_shapes(nodes: Array, file: String, once := false) -> void:
 	var there := PurrLowerShape.paths(nodes)
 	var wanted := {}
 	for n: Dictionary in nodes:
@@ -788,7 +877,7 @@ func _link_shapes(nodes: Array, file: String) -> void:
 				for s: Dictionary in comp.get("lost_shapes", []):
 					diagnostics.append({"file": "res://" + str(s.file).replace("\\", "/").trim_prefix("/"), "line": int(s.line), "col": 0, "severity": "error",
 						"code": "PGD0121", "message": PurrLowerShape.not_found(there.keys(), holder.path, "GetNode(\"%s\")" % s.path, file), "notes": []})
-	PurrLowerShape.mark(nodes, wanted)
+	PurrLowerShape.mark(nodes, wanted, file if once else "")
 
 
 # The shapes code can reach, after the nodes the runner is given: each shows the `disabled` of its Godot.CollisionShape.
@@ -1067,6 +1156,15 @@ func _read_scene(root: Node, by_path: Dictionary, by_name: Dictionary, shapes: A
 			var its := _ident_of(child, by_path, by_name)
 			return {"path": c.path, "class": str(its.get("name", "")), "chain_comps": _read_chain(root, child, its, by_path, by_name, shapes, export_scenes, reqs)})
 		n["animator"] = reqs.has("Animator.Animated") or not n.animator_desc.is_empty()
+		var pedals := PurrLowerVehicle.pedals_problem(n)
+		if pedals == "" and node != null:
+			for child in node.get_children():
+				var its := child.get_script() as Script
+				if its != null and its.resource_path == PurrLowerVehicle.PEDALS_SCRIPT:
+					pedals = "%s is a GDScript PurrCar, which C# can't drive. Attach %s to it in place of %s, and set its fields again." % [
+						root.get_path_to(child), PurrLowerVehicle.PEDALS_CSHARP_SCRIPT, PurrLowerVehicle.PEDALS_SCRIPT.get_file()]
+		if pedals != "":
+			diagnostics.append({"file": file, "line": 0, "col": 0, "severity": "error", "code": "PGD0128", "message": pedals, "notes": []})
 		if PurrLower._still(n):
 			n["scriptless_static"] = (node is StaticBody2D or node is StaticBody3D) and node.get_script() == null
 			fixed_nodes.append(n)
@@ -1095,9 +1193,10 @@ static func _simulated(node: Node, by_path: Dictionary, by_name: Dictionary, int
 
 
 func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array, joint_nodes: Array,
-		resolved_scenes: Array, heard_events: Array, phys_mode: String, levels: Array = []) -> String:
+		resolved_scenes: Array, heard_events: Array, phys_mode: String, levels: Array = [], spawned := {}) -> String:
 	_mesh_fields.clear()
 	_mesh_files.clear()
+	_shapes_sized = PurrLowerShape.sizes(game_text)
 	_links = PurrLower.new()
 	_link_types = _node_field_types(game_text)
 	var has_settings := RegEx.create_from_string("(?m)^settings\\b").search(game_text) != null
@@ -1116,12 +1215,15 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		var extra := ""
 		if ProjectSettings.get_setting(_build().HOST_MIGRATION, false):
 			extra += " hostMigration = true;"
+		if not ProjectSettings.get_setting(_build().PROPAGATE_OWNERSHIP, true):
+			extra += " propagateOwnership = false;"
 		var timeout := clampi(int(ProjectSettings.get_setting(_build().TIMEOUT, PurrLower.DEFAULT_TIMEOUT)), 2, 3600)
 		if timeout != PurrLower.DEFAULT_TIMEOUT:
 			extra += " timeout = %d;" % timeout
 		var rewind := float(ProjectSettings.get_setting(_build().MAX_REWIND, 0.0))
 		if rewind > 0.0:
 			extra += " maxRewind = %s;" % PurrLower._float(rewind)
+		extra += PurrLower.prediction_setting(int(ProjectSettings.get_setting(_build().PREDICTION, 0)))
 		out.append("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s }" % [title, PurrLower.tick_rate(), max_p, extra])
 	if not has_scene:
 		out.append("scene Main { }")
@@ -1241,12 +1343,20 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		out.append(PurrLower.follow_body(phys_mode == "2d", _takes))
 		out.append("")
 	if _takes:
-		out.append(PurrLowerCarried.glue(phys_mode == "2d"))
+		out.append(PurrLowerCarried.glue(phys_mode == "2d", carried))
 		out.append("")
 
 	var wheeled := func(s: Dictionary) -> bool: return s.nodes.any(func(n: Dictionary) -> bool: return n.has("wheel"))
 	if wheeled.call({"nodes": scene_nodes}) or resolved_scenes.any(wheeled) or levels.any(wheeled):
 		out.append(PurrLowerVehicle.SHOWN.replace("\r", "").strip_edges())
+		out.append("")
+	if RegEx.create_from_string("(?m)^\\s*component PurrCar\\b").search(game_text) != null:
+		out.append(PurrLowerVehicle.driven(true).strip_edges())
+		out.append("")
+	var has_spawner := func(s: Dictionary) -> bool: return s.nodes.any(func(n: Dictionary) -> bool: return n.has("spawner"))
+	if has_spawner.call({"nodes": scene_nodes}) or levels.any(has_spawner):
+		out.append(PurrLowerSpawner.text(spawned.keys().map(func(i: int) -> Dictionary:
+			return {"number": i, "flat": resolved_scenes[i].flat, "spawn": _spawned_root(i, resolved_scenes[i])})))
 		out.append("")
 
 	# Embed local event hooks so Purr delivers lifecycle & [On<T>, Local] events to PurrRunner.
@@ -1383,6 +1493,7 @@ static func _writer() -> PurrLower:
 	var lower := PurrLower.new()
 	lower.mesh_fields = _mesh_fields
 	lower.mesh_files = _mesh_files
+	lower.shapes_sized = _shapes_sized
 	return lower
 
 
@@ -1743,6 +1854,7 @@ static func _field_float(v: float) -> String:
 	return s
 
 
+static var _shapes_sized := false   # Whether the game's code moves or resizes a collision shape
 var _links := PurrLower.new()   # Whose link events a build's scenes send (_link_lines)
 var _link_types := {}           # What the game's components hold nodes as (_node_field_types)
 

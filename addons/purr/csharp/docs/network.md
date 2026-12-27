@@ -9,6 +9,22 @@ Pick Player Hosted for a game that needs a host: one that [checks who joins](who
 
 Set it in **Project Settings > Cheetah > Hosting Mode**.
 
+### Start flags, for testing
+
+Two players can meet with no menu and no code. In **Project Settings > Cheetah > Testing**, tick **Editor** in **Start
+Server Flags**. In **Debug > Customize Run Instances...**, tick **Enable Multiple Instances** and set it to 2. Press
+Play: both windows are in one match.
+
+| Flag | Where it applies |
+|---|---|
+| **Editor** | A game you run from the editor |
+| **Client Build** | An exported game with a window |
+| **Server Build** | An exported game run with `--headless`, or exported as a dedicated server |
+
+A game that **Start Server Flags** names hosts the match and plays in it. If another one on this computer hosts already,
+it joins that one. A game that only **Start Client Flags** names always joins. A test run with `--script` ignores both.
+Clear the flags before you release, so that your menu decides.
+
 Pressing Play starts a match on this machine, with this machine as its host. `Session` opens that match to others,
 joins theirs and leaves. These are plain calls, made from a menu's buttons:
 

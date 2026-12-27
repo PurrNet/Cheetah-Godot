@@ -31,6 +31,6 @@ Import `PurrNet.Cheetah.Godot.props` in your Godot `.csproj`:
 </Project>
 ```
 
-Use .NET SDK 8.0.400 or newer. A `[Command]` you call from ordinary code must be `public` or `internal`, as must its class, or the build fails with `PGC0008`.
+Use .NET SDK 8.0.400 or newer. Godot 4.8 needs 10 or newer, and `net10.0`. A `[Command]` you call from ordinary code must be `public` or `internal`, as must its class, or the build fails with `PGC0008`.
 
 The `.props` file enables generic attributes (`LangVersion=preview`), excludes `addons/purr/csharp/Api/**/*.cs` from double-compilation, references `PurrNet.Cheetah.Godot.Api.csproj`, and attaches the Roslyn analyzer (`PurrNet.Cheetah.CSharp.Analyzer.dll`).

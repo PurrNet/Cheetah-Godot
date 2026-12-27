@@ -13,6 +13,7 @@ the one every player uses.
 | Timeout | How many seconds a player can go silent before they're dropped, and how long players wait for a silent host, from 2 to 3600 ([When a player's game freezes](network.md#when-a-players-game-freezes)). It can change without a new build for the others: each machine goes by its own |
 | Max rewind | How many seconds back physics queries can look, for lag compensation ([Physics](physics.md)). `0` keeps no collider history |
 | Host migration | When the host leaves, another player's machine takes the match over ([Where a match is played](network.md#when-the-host-leaves)). It can only restore what that player could see, so leave it off in a game that hides state from players ([Visibility](visibility.md)) |
+| Propagate ownership | An owner given to an object is given to its children too, and taken from them with it ([Owners](spawning.md#its-children-get-the-owner-too)). Turn it off to give each child its own |
 | Authenticator | Who may join ([Who may join a match](who-joins.md)). Without one, anyone can join |
 
 One line of C#, once, in any script of the game:
@@ -43,15 +44,27 @@ A field you leave out keeps its default.
 | `predictionRange` | With `Prediction.Rollback`, how far from this player's objects a client predicts, in world units; objects farther away show their last confirmed state. Needs a place (a `Transform`, a node's position) | everything is predicted |
 | `maxRewind` | Max rewind, in seconds | `0` |
 | `hostMigration` | Host migration | `false` |
+| `propagateOwnership` | Propagate ownership | `true` |
 | `shards` | Splits the world between several servers by position, for worlds too big for one. Needs `reach` | `false` |
 | `reach` | With `shards`, how far anything in the game can see or act, in world units | none |
 | `authenticator` | Who may join: `typeof` a `MatchAuthenticator<T>` of yours | anyone can join |
 
 A game with no `[assembly: Settings(...)]` takes **Project Settings > Cheetah**, as GDScript does (below): Max
-Players (16 unless you change it), Timeout, Host Migration and Max Rewind. It ticks at Godot's own rate, **Physics > Common >
+Players (16 unless you change it), Timeout, Host Migration, Propagate Ownership, Max Rewind and Prediction. It ticks at Godot's own rate, **Physics > Common >
 Physics Ticks per Second**. Once the game has the attribute, the attribute is all its settings: a field it leaves out
 has the attribute's default, not the Project Settings' value. The game's title is Godot's **Application > Config > Name**.
 
 For a headless build, set `cheetah/max_players` in `project.godot` before building. For example, to allow eight
 players, put `max_players=8` under `[cheetah]`. The other keys are `cheetah/timeout` (seconds),
-`cheetah/host_migration`, `cheetah/max_rewind` (seconds), `cheetah/correction_smoothing`, `cheetah/authenticator` and `cheetah/debug/desync_check`.
+`cheetah/host_migration`, `cheetah/propagate_ownership`, `cheetah/max_rewind` (seconds), `cheetah/prediction` (`0` Rollback, `1` Delay, `2` Owned),
+`cheetah/correction_smoothing`, `cheetah/authenticator` and `cheetah/debug/desync_check`.
+
+## Other players overshoot when they stop
+
+A client guesses that another player still holds what they last held, for up to 0.15 seconds. So when they let go, you
+see them go a little too far and ease back. Your own player never does this. To have less of it:
+
+- **Show others from confirmed ticks**: `prediction = Prediction.Owned`. They no longer overshoot, and are shown slightly
+  in the past. So is everything else you don't own: a ball you push moves once the host has confirmed it.
+- **Guess less**: give your own input an `Extrapolate` method ([Input](input.md#guess-less-of-another-players-input)).
+- **Ease back more softly**: set **Correction Smoothing** to `2`. They still go as far.

@@ -112,6 +112,17 @@ namespace PurrNet.Cheetah
         public ClampAttribute(float min, float max) { }
     }
 
+    /// <summary>
+    /// How fine a <see cref="TrackedTransform"/> is sent, in metres: <c>[Precision(0.001f)] public TrackedTransform leftFoot;</c>
+    /// is to the millimetre. From 0.0001 (a tenth of a millimetre, which it is without this) to 0.1. Its rotation is
+    /// coarser with it, down to about a third of a degree.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Field)]
+    public sealed class PrecisionAttribute : Attribute
+    {
+        public PrecisionAttribute(float metres) { }
+    }
+
     // UnityEngine has a MinAttribute too: Purr's is `using PurrNet.Cheetah.Builtins;`'s, with the other names both have
     namespace Builtins
     {

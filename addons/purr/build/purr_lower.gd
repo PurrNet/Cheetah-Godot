@@ -34,6 +34,8 @@ const PIXELS_PER_METER := 100.0
 ## [{file, line, col, code, message}]: what's wrong, at the scripts' lines (1-based)
 var errors: Array[Dictionary] = []
 var _called_local := {} # Class.method already diagnosed at its simulated call
+var sides := PurrLowerSides.new()   # which side each helper is on, and what is wrong where the two meet
+var _found_changes = null   # while a function is read for what it changes of the match (first_change): [{does, line}]
 ## The Purr written, and where each of its lines came from: lines[i] (1-based i - 1) = {file, line}
 var text := ""
 var lines: Array = []
@@ -50,6 +52,7 @@ var physics := false
 var uses_chunks := false
 ## Whether the game has cars (`VehicleBody3D`): packages/vehicles
 var uses_vehicles := false
+var shapes_sized := false   # Whether code moves or resizes a collision shape, or reads where or how large one is (PurrLowerShape)
 ## Whether a scene of the match has a wheel for the runner to show (GodotWheel)
 var wheels_shown := false
 ## What a scene has that does nothing, said beside the errors and stopping nothing: [{file, line, col, code, message}]
@@ -66,6 +69,8 @@ var scene_reader: Callable
 var level_reader: Callable
 ## Every scene of the project with a node of the match, for a change to a scene worked out as the game runs
 var levels_finder: Callable
+## Whether a scene of the project has the addon's PurrCar, for one that no script names
+var pedals_finder: Callable
 ## The main scene, the match's first level (the project's run/main_scene)
 var main_scene := ""
 ## The scenes simulated code changes to (get_tree().change_scene_to_file, change_scene_to_packed, reload_current_scene),
@@ -92,6 +97,9 @@ var gravity_2d := Vector2(0.0, 980.0)
 var flat := false
 ## Whether a player takes the match over when its host leaves (Project Settings > Cheetah > Host Migration)
 var host_migration := false
+## Whether an owner given to a node is given to the simulated nodes under it too (Project Settings > Cheetah > Propagate
+## Ownership)
+var propagate_ownership := true
 ## The most players a match takes (Project Settings > Cheetah > Max Players), and what it is until the project says: every
 ## engine's default is purrc's own (compiler/src/builtins.c; tools/frontends.mjs holds them to it)
 const DEFAULT_MAX_PLAYERS := 16
@@ -101,6 +109,9 @@ const DEFAULT_TIMEOUT := 5
 var timeout := DEFAULT_TIMEOUT
 ## Historical collider query window in seconds (Project Settings > Cheetah > Max Rewind; 0 disables history)
 var max_rewind := 0.0
+## How clients keep up with the match (Project Settings > Cheetah > Prediction): which of Purr's Prediction, in its order
+const PREDICTIONS: Array[String] = ["Rollback", "Delay", "Owned"]
+var prediction := 0
 ## Compiled view lambdas for godot.json: {"Godot.Views.V0": {fn, params, body, verified}}
 var views := {}
 var system_views := []
@@ -175,11 +186,11 @@ var _view_events: Array = []  # [{name, fields: [{name, purr}], file, line}] for
 var _tick_entries: Array = [] # [{cls, fn, sys_name}]: every tick, for `.after(...)`/`.before(...)` of a function or a class
 var _event_entries := {}      # purr_event: [{cls, fn, sys_name}] for event handler ordering
 var _behavior_trees := {}     # "<Class>.<field>": {cls, field, place, run, root, leaves, used, bad, file, line, col}
-var _state_machines := {}     # "<Class>.<field>": {cls, field, key, state, enum, place, run, states, used, bad, file, line, col}
 var _animator_classes := {}       # cls: true (classes that declare a PurrAnimator field and need Animator.Animated)
 var animator_uses := []           # the names scripts use of an animator, as purr checks them (PurrBuildAnimator.write)
 var animator_players := []        # {controller, classes}: the classes of each node that plays one
 var baked_animators := {}         # controller's row: what PurrBuildAnimator.describe said of it
+var data: PurrLowerData           # the game's own data classes, `class Slot:`
 var _tokens := {}                 # each script's tokens by its text (PurrGDParser.read), while lower() runs
 
 
@@ -199,6 +210,8 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		if p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE:
 			given[p.name] = _kept(get(p.name))
 	var ok := _lower(scripts, scene, actions, title)
+	if data != null:
+		data.lower = null   # (each holds the other, and Godot would keep both)
 	# An `int` slot (field, static, local, parameter, return, signal, or container key/value/element) that's given a
 	# player holds one: the game is lowered again with it a PlayerID (or container of PlayerID), which views read as the
 	# same int (index + 1, 0 for none). Owner decision.
@@ -221,6 +234,8 @@ func lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> 
 		_tokens = tokens
 		_player_types = next
 		ok = _lower(scripts, scene, actions, title)
+		if data != null:
+			data.lower = null
 	_tokens = {}
 	return ok
 
@@ -376,10 +391,13 @@ static func _kept(v: Variant) -> Variant:
 
 func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) -> bool:
 	_changed_taps.clear()
+	sides = PurrLowerSides.new()
 	_enums.clear()
 	_cur_class = ""
 	_action_map = actions
+	scripts = PurrLowerVehicle.with_pedals(scripts, scene, pedals_finder)
 	var parsed := []
+	var texts := {}   # class: its script's text
 	# Pre-scan class names, extends and `_ready` simulated bindings so child scripts parse overridden simulated funcs
 	var pre_name := {}
 	var pre_ext := {}
@@ -416,7 +434,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 		for e in c.errors:
 			errors.append(e)
 		if c.errors.is_empty():
-			_escape_locals(c, s.text)
+			texts[c.name] = s.text
 			parsed.append(c)
 	# Stop before declaring/lowering if any script failed to parse, so one parse error doesn't drop a class from
 	# `_classes` and cascade into misleading unknown-class errors in other scripts.
@@ -429,6 +447,15 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	for c in parsed:
 		if c.get("extends_path", "") != "" and by_file.has(c.extends_path):
 			c.extends = by_file[c.extends_path].name
+	if not PurrLowerFunctions.new().prepare(self, parsed):
+		return false
+	for c in parsed:
+		for holder in [c] + c.classes:
+			_escape_locals(holder, texts[c.name])
+	data = PurrLowerData.new()
+	var stateless := parsed.filter(func(c): return c.extends in ["SimulatedInput", "SimulatedSystem"])
+	if not data.prepare(self, parsed.filter(func(c): return not c in stateless), stateless):
+		return false
 	var ordered := []
 	var system_scripts := []
 	var waiting := parsed.duplicate()
@@ -453,6 +480,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 				ordered.append(c)
 				waiting.erase(c)
 				declared = true
+	data.settle()
 	for c in ordered:
 		_file = c.file
 		_cur_class = c.name
@@ -462,11 +490,11 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_input_taken(ordered + system_scripts)
 	_declare_world_signals()
 	_discover_behavior_trees(ordered)
-	_discover_state_machines(ordered)
 	_find_levels(ordered + system_scripts)
 	var everywhere := scene.duplicate()   # the nodes of every scene the match has: the main scene's, and its levels'
 	for k in range(1, levels.size()):
 		everywhere.append_array(levels[k].scene)
+	var spawners := _spawners(scene)   # before the scenes' own physics is looked at: what they spawn may have it
 	for n in everywhere:
 		if n.get("body", {}).size() > 0:
 			physics = true
@@ -498,20 +526,22 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_cur_class = ""
 	_find_workers(scripts, ordered, system_scripts)
 	_emit("// Generated from the project's simulated GDScript by Purr's Godot addon. Do not edit: edit the scripts.", "", 0)
-	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s%s }" % [_escape(title),
+	_emit("settings { title = \"%s\"; tickRate = %d; maxPlayers = %d;%s%s%s%s%s }" % [_escape(title),
 		tick_rate(),
 		maxi(max_players, 1),
 		" hostMigration = true;" if host_migration else "",
+		"" if propagate_ownership else " propagateOwnership = false;",
 		(" timeout = %d;" % clampi(timeout, 2, 3600)) if timeout != DEFAULT_TIMEOUT else "",
-		(" maxRewind = %s;" % _float(max_rewind)) if max_rewind > 0.0 else ""], "", 0)
+		(" maxRewind = %s;" % _float(max_rewind)) if max_rewind > 0.0 else "",
+		prediction_setting(prediction)], "", 0)
 	_emit("scene Main { }", "", 0)
 	_emit("component GodotSource { int node; } // Which node of the main scene an entity stands for", "", 0)
 	_emit("component GodotScene { int scene; } // Which scene an entity code instantiated stands for", "", 0)
 	_emit_enums(ordered, system_scripts + _inputs.values().map(func(own): return {"name": own.name, "file": own.file, "enums": own.enums_list}))
+	data.emit()
 	_signal_events()
 	_plan_copies(ordered)
 	_inherit_bindings(ordered)
-	_check_state_bindings()
 	_index_order_targets(ordered, system_scripts)
 	for c in ordered:
 		if _classes.has(c.name):
@@ -541,7 +571,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	_check_early()
 	_input_functions()
 	_emit_behavior_trees()
-	_emit_state_machines()
+	_settle_sides()
 	_emit_by_class()
 	moves = PurrLowerCarried.moves("\n".join(_out))
 	_scene(scene)
@@ -552,7 +582,7 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	if _carries:
 		_emit(follow_body(flat, carried), "", 0)
 	if carried:
-		_emit(PurrLowerCarried.glue(flat), "", 0)
+		_emit(PurrLowerCarried.glue(flat, _carries), "", 0)
 	if _parted:
 		_emit(PARTS.replace("\r", ""), "", 0)
 	if _helpers_used.has("Animate2D"):
@@ -560,8 +590,13 @@ func _lower(scripts: Array, scene: Array, actions: Dictionary, title: String) ->
 	if _helpers_used.has("Animate3D"):
 		_emit(animate_3d(), "", 0)
 	_view_events_code()
+	if _classes.has(PurrLowerVehicle.PEDALS):
+		uses_vehicles = true
+		_emit(PurrLowerVehicle.driven(), "", 0)
 	if wheels_shown:
 		_emit(PurrLowerVehicle.SHOWN.replace("\r", ""), "", 0)
+	if spawners.any:
+		_emit(PurrLowerSpawner.text(spawners.made), "", 0)
 	_heard_taps()
 	_godot_helpers()
 	_actions()
@@ -620,11 +655,47 @@ func _dimensions(scene: Array, system_scripts: Array = []) -> void:
 		_error(0, 0, "PGD0091", "Choose one physics dimension per match. Found 2D at %s and 3D at %s." % [flat_at, deep_at])
 
 
-func _error(line: int, col: int, code: String, message: String) -> void:
+# `local`: what of this machine's the line uses, where that is what's wrong (PurrLowerSides)
+func _error(line: int, col: int, code: String, message: String, local := "") -> void:
 	message = _word_marks().sub(message, "", true)   # an escaped local is said as the script has it
 	var e := {"file": _file, "line": line, "col": col, "code": code, "message": gd_words(message)}
+	if local != "":
+		e.local = _word_marks().sub(local, "", true)
 	if not errors.has(e):   # an ancestor's function copied for a child is lowered twice: each problem said once
 		errors.append(e)
+
+
+## Says one of PurrLowerSides': a line of a helper's, or where one is called
+func say(e: Dictionary) -> void:
+	e = e.duplicate()
+	e.erase("local")
+	e.message = gd_words(_word_marks().sub(e.message, "", true))
+	if not errors.has(e):
+		errors.append(e)
+
+
+## The script a class or a system is in
+func file_of(cls: String) -> String:
+	return _classes[cls].file if _classes.has(cls) else _systems.get(cls, {}).get("file", "")
+
+
+## The function "<Class>.<name>" as its script has it, {} for none
+func function_of(key: String) -> Dictionary:
+	for f in _classes.get(key.get_slice(".", 0), {}).get("funcs", []):
+		if f.name == key.get_slice(".", 1):
+			return f
+	return {}
+
+
+## The first line of a function's (`tokens`, its signature first) that changes the match: {does, line}, {} for none
+func first_change(cls: String, tokens: Array) -> Dictionary:
+	if tokens.is_empty() or not _classes.has(cls):
+		return {}
+	_found_changes = []
+	_check_view_access(cls, tokens)
+	var found: Array = _found_changes
+	_found_changes = null
+	return {} if found.is_empty() else found[0]
 
 
 ## What purr calls each function the scripts became, as GDScript has it, in game.purr.map's `name` lines:
@@ -637,7 +708,7 @@ func host_names() -> Dictionary:
 		for cls: String in holder:
 			var info: Dictionary = holder[cls]
 			for f: Dictionary in info.funcs + info.get("copies", {}).values():
-				names["%s_%s" % [cls, f.name]] = "%s.%s" % [cls, f.get("property", f.name)]
+				names["%s_%s" % [cls, f.name]] = "%s.%s" % [cls, f.get("inside", f.get("property", f.name))]
 			for b: Dictionary in info.bindings:
 				var said := "%s.%s" % [cls, b.fn]
 				if b.has("sys_name"):
@@ -651,10 +722,9 @@ func host_names() -> Dictionary:
 	for own in _inputs.values():
 		for f in own.funcs:
 			names["%s_%s" % [own.name, f.name]] = "%s.%s" % [own.name, f.name]
-	# ...and what runs a behavior tree or a state machine, by the variable that holds it
-	for held in [_behavior_trees, _state_machines]:
-		for key: String in held:
-			names[held[key].run] = key + ".run"
+	# ...and what runs a behavior tree, by the variable that holds it
+	for key: String in _behavior_trees:
+		names[_behavior_trees[key].run] = key + ".run"
 	return names
 
 
@@ -683,7 +753,8 @@ static func _escape(s: String) -> String:
 # A simulated class: its component, its statics, its signals
 
 const TYPES := {"int": "int", "float": "float", "bool": "bool", "String": "string", "Vector2": "float2",
-	"Vector3": "float3", "Vector4": "float4", "Vector2i": "int2", "Vector3i": "int3", "Quaternion": "quaternion", "Color": "Color"}
+	"Vector3": "float3", "Vector4": "float4", "Vector2i": "int2", "Vector3i": "int3", "Quaternion": "quaternion", "Color": "Color",
+	"Rect2": "Godot.Rect2", "Rect2i": "Godot.Rect2i", "AABB": "Godot.AABB"}
 ## Packed*Array types accepted as Purr List<T>, and the corresponding GDScript array types
 const PACKED_ARRAYS := {
 	"PackedInt32Array": ["List<int>", "Array[int]"],
@@ -755,6 +826,8 @@ func _declare(c: Dictionary) -> void:
 	var statics := {}
 	var local_statics := {}
 	for sf in c.get("statics", []):
+		if sf.get("in_match", false):
+			continue   # a constant, among them since an earlier build
 		if sf.name.begins_with("_"):
 			local_statics[sf.name] = sf
 		else:
@@ -795,8 +868,21 @@ func _declare(c: Dictionary) -> void:
 				f.type = t
 			elif t.begins_with("Enum:"):
 				f.type = t.substr(5)
-			elif f in c.consts and t.begins_with("Array["):   # `const STEPS := [1, 2]`
+			elif f in c.consts and (t.begins_with("Array[") or t.begins_with("Dictionary[")):   # `const STEPS := [1, 2]`
 				f.type = t.replace("Enum:", "")
+	# A constant dictionary or list of text, which no constant of Purr's holds: a static the match keeps, which nothing sets
+	for k in c.consts:
+		if k.value != null and _kept_in_match(k, c.name):
+			k.in_match = true
+			statics[k.name] = k
+			if not k in c.statics:
+				c.statics.append(k)
+
+
+func _kept_in_match(k: Dictionary, cls: String) -> bool:
+	if k.value.k == "dictionary":
+		return k.type.begins_with("Dictionary[") and not k.value.pairs.is_empty() and _purr_type(k.type, cls) != ""
+	return k.value.k == "array" and k.type == "Array[String]" and not k.value.items.is_empty()
 
 
 # The last class of `chain` has its own `name` (written, or copied): each ancestor's that has one runs without it
@@ -917,7 +1003,7 @@ func _declare_signals(c: Dictionary) -> void:
 			check_name(p)
 			var skey := "signal:%s.%d" % [s.name, pi]
 			var ptype: String = _apply_player_type(p.type, _player_types[skey]) if _player_types.has(skey) else p.type
-			var t := _purr_type(ptype)
+			var t := _purr_type(ptype) if not "TrackedTransform" in ptype else ""
 			if t == "":
 				_type_error(p.line, p.col, "PGD0050", "Signal `%s` parameter `%s`" % [s.name, p.name], ptype, "%s: int" % p.name)
 				continue
@@ -952,7 +1038,7 @@ func _declare_world_signals() -> void:
 				check_name(p)
 				var skey := "signal:%s.%d" % [sig.name, pi]
 				var ptype: String = _apply_player_type(p.type, _player_types[skey]) if _player_types.has(skey) else p.type
-				var t := _purr_type(ptype)
+				var t := _purr_type(ptype) if not "TrackedTransform" in ptype else ""
 				if t == "":
 					_type_error(p.line, p.col, "PGD0050", "Signal `%s` parameter `%s`" % [sig.name, p.name], ptype, "%s: int" % p.name)
 					continue
@@ -1094,7 +1180,9 @@ func _purr_type(t: String, ctx_cls := "") -> String:
 		return "VisibilityGroup"
 	if t == "PlayerCamera":
 		return "PurrPlayerCamera"
-	if t in NODE_TYPES or _classes.has(t):
+	if t == "TrackedTransform":
+		return t
+	if t in NODE_TYPES or _classes.has(t) or PurrLowerShape.SHAPES.has(t):
 		return "Entity"
 	var g := parse_generic(t)
 	if g.size() == 2 and g[0] == "Array":
@@ -1114,7 +1202,7 @@ func _purr_type(t: String, ctx_cls := "") -> String:
 func _ctx_type(t: String, ctx_cls := "") -> String:
 	if shared_types.has(t):
 		return t
-	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID" or t == "Audience" or t == "VisibilityGroup" or t == "PlayerCamera":
+	if TYPES.has(t) or t == "PackedScene" or t == "PlayerID" or t == "Audience" or t == "VisibilityGroup" or t == "PlayerCamera" or t == "TrackedTransform":
 		return t
 	var ek := resolve_enum(t, ctx_cls)
 	if ek != "":
@@ -1137,7 +1225,7 @@ func _ctx_type(t: String, ctx_cls := "") -> String:
 		return "Entity:" + t
 	if t == "SimulatedVehicleBody3D":
 		return PurrLowerVehicle.CAR
-	if t in ["VehicleBody3D", "VehicleWheel3D"] or t in PurrLowerShape.TYPES:
+	if t in ["VehicleBody3D", "VehicleWheel3D"] or t in PurrLowerShape.TYPES or PurrLowerShape.SHAPES.has(t):
 		return "Entity:" + t   # Whose members simulated code has with no class of the game's (PurrLowerVehicle, PurrLowerShape)
 	if t in NODE_TYPES:
 		return "Entity"
@@ -1198,6 +1286,8 @@ func purr_of_ctx(t: String) -> String:
 		return "VisibilityGroup"
 	if t == "PlayerCamera":
 		return "PurrPlayerCamera"
+	if t == "TrackedTransform":
+		return t
 	if t == "Entity" or t.begins_with("Entity:"):
 		return "Entity"
 	var g := parse_generic(t)
@@ -1274,7 +1364,7 @@ func _find_written(classes: Array) -> void:
 					continue
 				var key := _written_key(c.name, f.name)
 				for pi in f.params.size():
-					if not by_reference(f.params[pi].type) or _written.get(key, {}).has(pi):
+					if not (by_reference(f.params[pi].type) or data.by_reference(c.name, f.name, pi, f.params[pi].type)) or _written.get(key, {}).has(pi):
 						continue
 					var at := _written_at(f.body, f.params[pi].name)
 					if at < 0:
@@ -1295,7 +1385,7 @@ func _find_written(classes: Array) -> void:
 func _written_at(node, name: String) -> int:
 	var at := -1
 	if node is Dictionary:
-		if node.get("k", "") == "assign" and node.target.k in ["attr", "index"] and _place_root(node.target) == name:
+		if node.get("k", "") == "assign" and node.target.k != "name" and _place_root(node.target) == name:
 			at = node.line
 		elif node.get("k", "") == "call":
 			if node.callee.k == "attr" and node.callee.name in MUTATING_METHODS and _place_root(node.callee.obj) == name:
@@ -1320,10 +1410,16 @@ func _set_at(stmts: Array, name: String) -> int:
 	return -1
 
 
+# What a place starts at, a name or a call
+static func _place_base(e: Dictionary) -> Dictionary:
+	while e.k in ["attr", "index", "data_get", "data_some"]:
+		e = e.e if e.k == "data_some" else e.obj
+	return e
+
+
 # The name a place starts at: `bag` of `bag.items[0]`, "" for what isn't one
 static func _place_root(e: Dictionary) -> String:
-	while e.k in ["attr", "index"]:
-		e = e.obj
+	e = _place_base(e)
 	return e.id if e.k == "name" else ""
 
 
@@ -1456,7 +1552,7 @@ func _not_in_result(t: String) -> String:
 			return "Dictionary by %s" % g[1]
 		var key := _not_in_result(g[1])
 		return key if key != "" else _not_in_result(g[2])
-	if t.begins_with("Entity") or t in ["PackedScene", "Audience", "VisibilityGroup", "PlayerCamera", "StateMachine"]:
+	if t.begins_with("Entity") or t in ["PackedScene", "Audience", "VisibilityGroup", "PlayerCamera", "TrackedTransform"]:
 		return t
 	return ""
 
@@ -1604,7 +1700,7 @@ func _validate_bindings(c: Dictionary) -> void:
 
 static func _watchable(ftype: String) -> bool:
 	return not (ftype == "String" or ftype.begins_with("Array") or ftype.begins_with("Dictionary") or ftype.begins_with("Packed") \
-			or ftype in ["Geometry.Mesh", "Navigation.NavMesh", "Navigation.Path", "BehaviorTree", "StateMachine", "PurrAnimator"])
+			or ftype in ["Geometry.Mesh", "Navigation.NavMesh", "Navigation.Path", "BehaviorTree", "PurrAnimator"])
 
 
 func _validate_changed_binding(info: Dictionary, c: Dictionary, b: Dictionary, attempted_bound: Dictionary) -> void:
@@ -2275,6 +2371,9 @@ static func _escape_words(e: Variant, held: Dictionary) -> void:
 func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 	check_name(f)
 	var t := _purr_type(f.type)
+	if PurrLowerShape.SHAPES.has(f.type.trim_prefix("Array[").trim_suffix("]")) and (not f.has("shapes") or f.type.begins_with("Array[")):
+		_error(f.line, f.col, "PGD0121", "`%s` holds no node's Shape. The match resizes the one a collision shape has: `@onready var %s: %s = $CollisionShape%s.shape`." % [f.name, f.name, f.type.trim_prefix("Array[").trim_suffix("]"), "2D" if flat else "3D"])
+		return ""
 	if t == "":
 		if f.type == "":
 			if f.value != null and f.value.k == "array":
@@ -2285,6 +2384,9 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 				_error(f.line, f.col, "PGD0003", "Give `%s` a type or infer it with `%svar %s := value`." % [f.name, "static " if is_static else "", f.name])
 		else:
 			_type_error(f.line, f.col, "PGD0005", "`%s`" % f.name, f.type, "%svar %s: int = 0" % ["static " if is_static else "", f.name])
+		return ""
+	if "TrackedTransform" in t:
+		_error(f.line, f.col, "PGD0005", "`%s` can't be a %s, which is what a player's input holds. Keep its `position` in a Vector3 and its `rotation` in a Quaternion." % [f.name, f.type])
 		return ""
 	var marks := PackedStringArray()
 	if f.has("correction"):
@@ -2301,10 +2403,11 @@ func _field_decl_line(c: Dictionary, f: Dictionary, is_static: bool) -> String:
 		if (f.value.k == "array" and f.value.items.is_empty()) \
 				or (PACKED_ARRAYS.has(f.type) and _empty_packed_array(f.value) == f.type):
 			pass   # Purr List<T> defaults to empty
-		elif f.value.k == "dictionary":
-			if not f.value.pairs.is_empty():
-				_error(f.line, f.col, "PGD0005", "Start `%s` empty (`= {}`) and fill it in `early_spawned` or `spawned`." % f.name)
-				return ""
+		elif f.value.k == "dictionary" and f.value.pairs.is_empty():
+			pass
+		elif f.value.k == "dictionary" and ("PlayerID" in t or "Entity" in t):
+			_error(f.line, f.col, "PGD0005", "Start `%s` empty (`= {}`) and fill it in `early_spawned` or `spawned`: the match has no players or nodes before then." % f.name)
+			return ""
 		else:
 			var v := _expr_const(f.value, f.type, c.name)
 			if v != "":
@@ -2337,16 +2440,14 @@ func _class(c: Dictionary) -> void:
 	var static_body := PackedStringArray()
 	var static_from := []
 	for sf in c.get("statics", []):
-		if sf.name.begins_with("_"):
+		if sf.name.begins_with("_") and not sf.get("in_match", false):
 			continue
-		# A tree's and a machine's own state go in the class's component: where the node is in that tree, and which state
-		# it last entered and since when
-		var form_key := "%s.%s" % [c.name, sf.name]
-		var form: Dictionary = _behavior_trees.get(form_key, _state_machines.get(form_key, {}))
+		# A tree's own state goes in the class's component: where the node is in that tree
+		var form: Dictionary = _behavior_trees.get("%s.%s" % [c.name, sf.name], {})
 		if not form.is_empty() and not form.bad:
-			body.append("    %s %s;" % ["BehaviorTrees.Mind" if _behavior_trees.has(form_key) else "StateMachines.Machine", form.place])
+			body.append("    BehaviorTrees.Mind %s;" % form.place)
 			from.append(sf.line)
-		if not form.is_empty() or sf.type in ["BehaviorTree", "StateMachine"] or _is_bt_expr(sf.value) or _is_sm_expr(sf.value):
+		if not form.is_empty() or sf.type == "BehaviorTree" or _is_bt_expr(sf.value):
 			continue   # one that's bad was refused as it was discovered, with what to write
 		var line := _field_decl_line(c, sf, true)
 		if line != "":
@@ -2355,7 +2456,9 @@ func _class(c: Dictionary) -> void:
 	if not c.consts.is_empty():
 		_emit("", c.file, c.line)
 		_consts(c)
-	_emit("\ncomponent %s\n{" % c.name, c.file, c.line)
+	# What code tells a PurrCar counts in that tick, as what it tells the car itself does
+	var pedals: bool = c.name == PurrLowerVehicle.PEDALS
+	_emit("\n%scomponent %s\n{" % ["[Before(Box3D.PhysicsStages.Step)]\n" if pedals else "", c.name], c.file, c.line)
 	for i in body.size():
 		_emit(body[i], c.file, from[i])
 	_emit("}", c.file, c.line)
@@ -2471,6 +2574,8 @@ func const_list_of(t: String, cls: String) -> String:
 # elsewhere as `<Class>.NAME`
 func _consts(c: Dictionary) -> void:
 	for k in c.consts:
+		if k.get("in_match", false):
+			continue
 		var t: String = k.type   # inferred in _declare where it wasn't written
 		var held := const_list_of(t, c.name)
 		if held != "" and k.value != null and k.value.k == "array" and not k.value.items.is_empty():
@@ -2480,7 +2585,9 @@ func _consts(c: Dictionary) -> void:
 			continue
 		if not TYPES.has(t):
 			if t == "Array" or t.begins_with("Array[") or (k.value != null and k.value.k == "array"):
-				_error(k.line, k.col, "PGD0031", "A constant array holds numbers, bools, vectors, colors or an enum's members, all of one type: `const %s: Array[int] = [1, 2, 3]`. Keep anything else in a typed field, or a display-only array in a plain script." % k.name)
+				_error(k.line, k.col, "PGD0031", "A constant array holds numbers, bools, vectors, colors or an enum's members, all of one type: `const %s: Array[int] = [1, 2, 3]`. A simulated node's or component's can hold text. Keep anything else in a typed field, or a display-only array in a plain script." % k.name)
+			elif k.value != null and k.value.k == "dictionary":
+				_error(k.line, k.col, "PGD0031", "A constant dictionary goes in a simulated node's or component's script, with keys of one type and values of one: `const %s: Dictionary[int, int] = {1: 50}`." % k.name)
 			else:
 				_error(k.line, k.col, "PGD0031", "Give `%s` a supported constant type (%s)." % [k.name, ", ".join(TYPES.keys())])
 			continue
@@ -2591,7 +2698,10 @@ static func _statics_name(of: String) -> String:
 # A PurrLowerCtx, and its Needs, made by the script loaded here: this class doesn't name PurrLowerCtx, which names it, as
 # a cycle of names leaks both scripts at exit
 func _ctx_of(info: Dictionary, kind: String) -> RefCounted:
-	return _ctx_script.new(self, info, kind)
+	var ctx: RefCounted = _ctx_script.new(self, info, kind)
+	ctx.side = {"file": _file, "sites": [], "viewed": []}
+	sides.roots.append(ctx.side)
+	return ctx
 
 
 func _needs_new() -> RefCounted:
@@ -2646,9 +2756,7 @@ static func _assigned(stmts: Array, declared = null) -> Dictionary:
 	for s in stmts:
 		match s.k:
 			"assign":
-				var t: Dictionary = s.target
-				while t.k == "attr" or t.k == "index":
-					t = t.obj
+				var t := _place_base(s.target)
 				if t.k == "name":
 					out[t.id] = true
 				if s.value != null:
@@ -2666,10 +2774,10 @@ static func _assigned(stmts: Array, declared = null) -> Dictionary:
 					out.merge(_assigned(b[1], declared))
 				if s.else_body != null:
 					out.merge(_assigned(s.else_body, declared))
-			"while", "for":
-				if declared != null and s.k == "for":
+			"while", "for", "for_place":
+				if declared != null and s.k != "while":
 					declared[s.name] = true
-				_assigned_expr(s.cond if s.k == "while" else s.iter, out)
+				_assigned_expr(s.cond if s.k == "while" else (s.iter if s.k == "for" else s.list), out)
 				out.merge(_assigned(s.body, declared))
 			"return":
 				if s.value != null:
@@ -2682,9 +2790,7 @@ static func _assigned(stmts: Array, declared = null) -> Dictionary:
 
 static func _assigned_expr(e: Dictionary, out: Dictionary) -> void:
 	if e.k == "call" and e.callee.k == "attr" and e.callee.name in MUTATING_METHODS:
-		var t: Dictionary = e.callee.obj
-		while t.k == "attr" or t.k == "index":
-			t = t.obj
+		var t := _place_base(e.callee.obj)
 		if t.k == "name":
 			out[t.id] = true
 	if e.k == "call" and e.callee.k == "attr" and e.callee.name == "find_path" and e.args.size() >= 3:
@@ -3105,6 +3211,31 @@ func _want_super(cls: String, f: Dictionary) -> void:
 
 
 func _helper(info: Dictionary, f: Dictionary, fn_name := "") -> void:
+	if fn_name != "":
+		_helper_lines(info, f, fn_name)
+		return
+	var said := errors
+	errors = []
+	var from := _out.size()
+	for e in f.get("unread", []):
+		_error(e.line, e.col, e.code, e.message)
+	var ctx := _helper_lines(info, f)
+	_side_of(ctx, info.name, f, from)
+	errors = said
+
+
+# Keeps what a helper was found to do until every function is known: whether it's wrong is where it's called (PurrLowerSides)
+func _side_of(ctx: RefCounted, cls: String, f: Dictionary, from: int) -> void:
+	var spawns := 0
+	for l in ctx.code:
+		if spawns == 0 and RegEx.create_from_string("\\bSpawn\\(").search(l.text):
+			spawns = l.line
+	sides.roots.erase(ctx.side)
+	sides.helpers["%s.%s" % [cls, f.name]] = {"name": f.name, "cls": cls, "f": f, "file": _file, "from": from, "to": _out.size(),
+		"errs": errors, "sites": ctx.side.sites, "viewed": ctx.side.viewed, "spawns": spawns}
+
+
+func _helper_lines(info: Dictionary, f: Dictionary, fn_name := "") -> RefCounted:
 	var ctx := _new_ctx(info, f, "helper")
 	ctx.run(f.body)
 	var params := []
@@ -3115,22 +3246,25 @@ func _helper(info: Dictionary, f: Dictionary, fn_name := "") -> void:
 		var t := _param_type(ptype, info.name)
 		if t == "":
 			_type_error(p.get("line", f.line), p.get("col", 1), "PGD0056", "`%s` parameter `%s`" % [f.name, p.name], ptype, "%s: float" % p.name)
-			return
+			if ClassDB.class_exists(ptype) and not errors.is_empty():
+				errors.back().local = ptype
+			return ctx
 		params.append(_param_text(info.name, f, pi, t, pre))
 	var ret := "void"
 	var rtype := ret_gd_type(info.name, f.name, f.ret)
 	if rtype != "" and rtype != "void":
 		ret = _purr_type(rtype, info.name)
 		if ret == "":
-			_error(f.line, 1, "PGD0057", "`%s` can't return %s. Return a type the match supports, such as `float` or `Vector3`." % [f.name, rtype])
-			return
+			_error(f.line, 1, "PGD0057", "`%s` can't return %s. Return a type the match supports, such as `float` or `Vector3`." % [f.name, rtype], rtype if ClassDB.class_exists(rtype) else "")
+			return ctx
 	if ctx.awaits and _asks_input(f):
-		return
+		return ctx
 	if ctx.awaits and ret != "void":
 		_error(f.line, 1, "PGD0058", "`%s` can't both await and return a value. Remove the return value." % f.name)
-		return
+		return ctx
 	var out_name := fn_name if fn_name != "" else "%s_%s" % [info.name, f.name]
 	_emit_body(ctx, f, info.file, "\n%s%s %s(%s)%s" % ["async " if ctx.awaits else "", ret, out_name, ", ".join(params), _given(info, ctx.needs)], pre)
+	return ctx
 
 
 # ---------------------------------------------------------------------------
@@ -3192,9 +3326,34 @@ func _find_levels(classes: Array) -> void:
 			level_of(path)
 
 
+# Every function is lowered: says where the match's side and this machine's meet, and takes out what only this machine calls
+func _settle_sides() -> void:
+	for tree: Dictionary in _behavior_trees.values():
+		if tree.bad or not tree.used:
+			continue
+		var at := {"file": tree.file, "sites": [], "viewed": []}
+		for m in tree.leaves:
+			at.sites.append({"key": "%s.%s" % [tree.cls, m], "line": tree.line, "col": tree.get("col", 1)})
+		sides.roots.append(at)
+	var out := sides.settle(self)
+	out.sort_custom(func(a: String, b: String) -> bool: return sides.helpers[a].from > sides.helpers[b].from)
+	for key: String in out:
+		var h: Dictionary = sides.helpers[key]
+		_out = _out.slice(0, h.from) + _out.slice(h.to)
+		_from = _from.slice(0, h.from) + _from.slice(h.to)
+	for key: String in _by_class.keys():
+		if _by_class[key].variants.any(func(v: Array) -> bool: return out.has("%s.%s" % [v[0], v[1].name])):
+			_by_class.erase(key)
+
+
 # Local bodies are arbitrary GDScript. Check known reads and assignments without parsing their expressions
 # as simulated code. At this point all scripts and inherited fields have been declared.
 func _check_local_methods(classes: Array) -> void:
+	for cls: String in _classes:
+		for f in _classes[cls].funcs:
+			if f.read and not sides.changes(self, "%s.%s" % [cls, f.name]).is_empty():
+				sides.names[f.name] = true
+	var changing: Array = sides.names.keys()
 	for c in classes:
 		if not _classes.has(c.name):
 			continue
@@ -3205,6 +3364,16 @@ func _check_local_methods(classes: Array) -> void:
 				# PGD0021 already explains how to turn this local function into a helper.
 				var called: bool = _called_local.has(c.name + "." + f.name) and not _classes[c.name].bound_local.has(f.name)
 				_check_view_access(c.name, f.view_tokens, called)
+			elif f.read and not sides.uses(self, "%s.%s" % [c.name, f.name]).is_empty():
+				# This machine's by what it does: what it hands on to be called is read as its other code is, `tween.tween_callback(refill)`
+				var said := errors
+				errors = []
+				_check_view_access(c.name, f.tokens)
+				var its := errors
+				errors = said
+				for e in its:
+					if e.code == "PGD0099":
+						say(e)
 			for e in f.get("scene_changes", []):
 				_error(e.line, e.col, "PGD0112", "`%s` in `%s` would change the scene on this machine alone, and the match would go on in the old one. Change it in simulated code (a function `Simulated.on` runs), or send a command whose function changes it: `Simulated.send_command(node.restart, [])`." % [e.name, f.name])
 	for s in plain_scripts:
@@ -3212,7 +3381,7 @@ func _check_local_methods(classes: Array) -> void:
 			_file = s.path
 			var marks := PurrGDParser.new()
 			_misplaced_guess_marks(marks.read(s.text, _tokens))
-		if has_physics_read(s.text) and _names_a_body(s.text):
+		if (has_physics_read(s.text) or changing.any(func(name: String) -> bool: return s.text.contains(name))) and _names_a_body(s.text):
 			_file = s.path
 			var parser := PurrGDParser.new()
 			var tokens := parser.read(s.text, _tokens)
@@ -3353,13 +3522,84 @@ func _check_view_access(cls: String, tokens: Array, called_local := false) -> vo
 			i = _view_parameters(tokens, i, inner)
 		elif cls == "" and t.k == "kw" and t.text == "func" and i + 1 < tokens.size() and tokens[i + 1].text == "(":
 			i = _view_parameters(tokens, i + 1, inner)
-		elif t.k == "ident" and (t.text in _CONTACT_READS or t.text in _WHEEL_READS or t.text in _CAR_READS or t.text in ["velocity", "linear_velocity", "angular_velocity"]):
+		elif _found_changes != null and t.k == "ident" and t.text in PurrLowerSides.CHANGES and i < tokens.size() and tokens[i].text == "(":
+			if _receiver(cls, tokens, i - 1, names, inner) != "":
+				_found_changes.append({"does": "calls `%s`" % t.text, "line": t.line})
+		elif _found_changes != null and t.k == "ident" and t.text in ["view", "view_verified", "snap", "finish"] and i > 2 and tokens[i - 2].text == "." \
+				and tokens[i - 3].text == ("Match" if t.text == "finish" else "Simulated"):
+			_found_changes.append({"does": "calls `%s.%s`" % [tokens[i - 3].text, t.text], "line": t.line})
+			if t.text != "finish" and t.text != "snap":   # what a view shows is this machine's: read past it
+				var depth := 0
+				while i < tokens.size():
+					depth += 1 if tokens[i].text == "(" and tokens[i].k == "op" else -1 if tokens[i].text == ")" and tokens[i].k == "op" else 0
+					i += 1
+					if depth <= 0:
+						break
+		elif _found_changes == null and not called_local and t.k == "ident" and sides.names.has(t.text):
+			_check_view_call(cls, tokens, i - 1, names, inner)
+		elif _found_changes == null and t.k == "ident" and (t.text in _CONTACT_READS or t.text in _WHEEL_READS or t.text in _CAR_READS or t.text in ["velocity", "linear_velocity", "angular_velocity"]):
 			_check_physics_read(cls, tokens, i - 1, names, inner)
 		elif not called_local and cls != "" and t.k == "op" and (t.text in _ctx_script._VIEW_ASSIGN_OPS or t.text == "**="):
 			_check_view_target(cls, tokens, i - 2, names, inner)
 		elif not called_local and cls != "" and t.k == "ident" and t.text in MUTATING_METHODS and i > 2 and tokens[i - 2].text == "." \
 				and i < tokens.size() and tokens[i].text == "(":
 			_check_view_target(cls, tokens, i - 3, names, inner, true)
+
+
+# The simulated class of what the word at `at` is asked of: the script's own where it stands alone, and "" for what isn't one
+# or can't be told
+func _receiver(cls: String, tokens: Array, at: int, names: Dictionary, inner: Dictionary) -> String:
+	if at > 0 and (tokens[at - 1].k == "kw" or tokens[at - 1].text in ["$", "%"]) and tokens[at - 1].text in ["func", "var", "const", "for", "signal", "$", "%"]:
+		return ""
+	if at == 0 or tokens[at - 1].text != ".":
+		return "" if names.has(tokens[at].text) or inner.has(tokens[at].text) else cls
+	var first := at
+	while first >= 2 and tokens[first - 1].text == ".":
+		first -= 2
+	var root: String = tokens[first].text
+	if root == ")" and first >= 2 and tokens[first - 2].text == "as":   # (node as Player).hurt()
+		cls = tokens[first - 1].text
+	elif inner.has(root) or names.has(root):
+		cls = inner.get(root, names.get(root, ""))
+	elif _classes.has(root):
+		cls = root
+	elif root != "self":
+		first -= 2
+	first += 2
+	while first < at:
+		var field: String = tokens[first].text
+		var table := "local_fields" if field.begins_with("_") else "fields"
+		var owner := declaring(cls, table, field)
+		if owner == "":
+			return ""
+		cls = _classes[owner][table][field].type
+		first += 2
+	return cls if _classes.has(cls) else ""
+
+
+# A function that changes the match, called in this machine's code or handed on to be called there (`pressed.connect(refill)`)
+func _check_view_call(cls: String, tokens: Array, at: int, names: Dictionary, inner: Dictionary) -> void:
+	var t: Dictionary = tokens[at]
+	var next: String = tokens[at + 1].text if at + 1 < tokens.size() else ""
+	var of := _receiver(cls, tokens, at, names, inner)
+	if of == "" or next in _ctx_script._VIEW_ASSIGN_OPS or next == ":":
+		return
+	var run := nearest_run(of, t.text)
+	if run.is_empty() or declaring(of, "fields", t.text) != "":
+		return
+	if next != "(":
+		# Named to the simulation, which calls it itself: `Simulated.on(tick, move).after(aim)`, `Simulated.send_command(reset, [])`
+		var first := at
+		while first > 0 and not tokens[first - 1].k in ["newline", "indent", "dedent"]:
+			first -= 1
+		if tokens.slice(first, at).any(func(one: Dictionary) -> bool: return one.k == "ident" and one.text == "Simulated"):
+			return
+	var change := sides.changes(self, "%s.%s" % [run[0], t.text])
+	if change.is_empty():
+		return
+	var sent: bool = _classes[run[0]].cmd_names.has(t.text)
+	_error(t.line, t.col, "PGD0099", "`%s` %s (%s), and this code is this machine's. %s" % [t.text, change.does, sides.where(change, _file),
+		"Send it: `Simulated.send_command(%s, [...])`." % t.text if sent else "Call it from a simulated handler, or send a command that does."])
 
 
 # Walk back from an assignment, skipping subscripts. Require a statement boundary so a declaration, a parameter
@@ -3392,6 +3632,9 @@ func _check_view_target(cls: String, tokens: Array, end: int, names: Dictionary,
 	path.reverse()
 	if _view_state(cls, path, names, inner, called):
 		var at: Dictionary = tokens[i + 1]
+		if _found_changes != null:
+			_found_changes.append({"does": "changes `%s`" % ".".join(path), "line": at.line})
+			return
 		_error(at.line, at.col, "PGD0099", "Change `%s` in a simulated handler or send a command. Views can only read match state." % ".".join(path))
 
 
@@ -3421,7 +3664,9 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 		if not BASES.has(base):
 			# A node of Godot's own that a simulated field holds: its place is the match's, and a wheel's settings, but not
 			# how it looks
-			return base in NODE_TYPES and j > start and (placed or (base in PurrLowerShape.TYPES and field == "disabled") or (base == "VehicleWheel3D" and \
+			if PurrLowerShape.SHAPES.has(base):
+				return j > start and PurrLowerShape.SIZES.has(field)
+			return base in NODE_TYPES and j > start and (placed or (base in PurrLowerShape.TYPES and field in ["disabled", "shape"]) or (base == "VehicleWheel3D" and \
 				[PurrLowerVehicle.SAID, PurrLowerVehicle.TAKES, PurrLowerVehicle.SETTINGS].any(func(names: Dictionary) -> bool: return names.has(field))))
 		if field == "owner_id" or (base != "SimulatedComponent" and placed):
 			return true
@@ -3436,7 +3681,7 @@ func _view_state(cls: String, path: PackedStringArray, names: Dictionary, inner:
 			return owner != "" and value.call(owner, "statics", field)
 		var type: String = _classes[owner][kind][field].type
 		# A `_` field's node of Godot's own is this machine's, not the match's
-		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type) or (kind == "fields" and type in NODE_TYPES)):
+		if j == path.size() - 1 or not (_classes.has(type) or BASES.has(type) or (kind == "fields" and (type in NODE_TYPES or PurrLowerShape.SHAPES.has(type)))):
 			return kind == "fields" and value.call(owner, kind, field)
 		cls = type
 	return false
@@ -3622,7 +3867,7 @@ func _keeps_nested(n: Dictionary, scene_file: String, instanced := false) -> voi
 func _scene(scene: Array, level := 0) -> void:
 	var scene_file: String = levels[level].path if level > 0 else _scene_file()
 	PurrLowerVehicle.link(self, scene, scene_file)
-	PurrLowerShape.link(self, scene, scene_file)
+	PurrLowerShape.link(self, scene, scene_file, true)
 	PurrLowerCarried.settle(scene, {}, moves, _classes_on, _linked)
 	for n in scene:
 		_keeps_nested(n, scene_file)
@@ -3707,7 +3952,7 @@ func _classes_on(n: Dictionary) -> Array:
 # Whether a node is scenery, which nothing moves but a node above it and no code of the match's is on: the runner has
 # nothing to show of it
 static func _still(n: Dictionary) -> bool:
-	return not n.has("wheel") and not n.has("moved") and n.get("class", "") == "" and n.get("components", []).is_empty() and n.body.get("type", "") == "Static"
+	return not n.has("wheel") and not n.has("moved") and not n.has("spawner") and n.get("class", "") == "" and n.get("components", []).is_empty() and n.body.get("type", "") == "Static"
 
 
 # The components of a node's SimulatedComponent children, which go on its entity, with the Inspector's values; each is
@@ -3900,7 +4145,7 @@ func _place_3d(n: Dictionary, position: String, rotation: String) -> Array:
 	var body: Dictionary = n.get("body", {})
 	if body.is_empty():
 		# No class of its own: a plain Node3D is an entity only where it carries components
-		if n.get("class", "") == "" and n.get("components", []).is_empty():
+		if n.get("class", "") == "" and n.get("components", []).is_empty() and not n.has("spawner"):
 			return []
 		return ["Transform { localPosition = %s, localRotation = %s, localScale = %s }" % [position, rotation, _float3(n.scale)]]
 	var settings := body_settings_3d(body)
@@ -4141,7 +4386,7 @@ static func body_settings_2d(body: Dictionary) -> Array:
 func _place_2d(n: Dictionary, position: String, angle: String) -> Array:
 	var body: Dictionary = n.get("body", {})
 	if body.is_empty():
-		if n.get("class", "") == "":
+		if n.get("class", "") == "" and not n.has("spawner"):
 			return []
 		var p2: Vector2 = n.get("position", Vector2.ZERO)
 		var sc2: Vector2 = n.get("scale", Vector2.ONE)
@@ -4215,7 +4460,11 @@ func _shapes_2d(n: Dictionary) -> Array:
 		if s.kind == "Unsupported":
 			continue   # _shapes_held said it
 		var f := PackedStringArray()
-		match s.kind:
+		# A capsule as short as it's wide is a circle, but where code can make it longer
+		var kind: String = "Capsule" if shapes_sized and s.has("linked") and s.kind == "Circle" and s.get("sized", {}).get("kind", 0) == 3 else s.kind
+		if kind != s.kind:
+			s.merge({"a": s.offset, "b": s.offset})
+		match kind:
 			"Box":
 				f.append("size = " + _float2(s.size))
 				if s.offset != Vector2.ZERO:
@@ -4239,7 +4488,7 @@ func _shapes_2d(n: Dictionary) -> Array:
 			f.append("sensor = true")
 		if s.has("off"):
 			f.append("off = true")
-		var text := "Box2D.%s { %s }" % [s.kind, ", ".join(f)]
+		var text := "Box2D.%s { %s }" % [kind, ", ".join(f)]
 		# Solid all around its up but straight sideways (an arc of a half turn would stop what comes at its sides)
 		var way := ["Box2D.OneWay { angle = %s, arc = 3.1 }" % _float(s.one_way)] if s.has("one_way") else []
 		if s.has("linked"):
@@ -4605,6 +4854,40 @@ func scene_of(path: String) -> int:
 	return i
 
 
+# The player spawners of the match's scenes (PurrLowerSpawner): each given its scene's number, and what is wrong with one
+# said. {any: whether there is one, made: the scenes they spawn, for PurrLowerSpawner.text}
+func _spawners(scene: Array) -> Dictionary:
+	var made := {}
+	var any := false
+	var was := _file
+	for k in maxi(levels.size(), 1):
+		_file = levels[k].path if k > 0 else _scene_file()
+		for n: Dictionary in levels[k].scene if k > 0 else scene:
+			if not n.has("spawner"):
+				continue
+			any = true
+			if n.spawner.path == "":
+				warnings.append({"file": _file, "line": 0, "col": 0, "code": PurrLowerSpawner.CODE, "message": PurrLowerSpawner.empty(n)})
+				continue
+			var number := scene_of(n.spawner.path)
+			var cls: String = _scene_info[number].get("class", "")
+			if not _classes.has(cls):
+				cls = ""
+			var problem := PurrLowerSpawner.problem(n, cls, cls != "" and put_flat(_classes[cls].base))
+			if problem != "":
+				_error(0, 0, PurrLowerSpawner.CODE, problem)
+				continue
+			n.spawner["scene"] = number
+			if not _spawned.has(cls):
+				_spawned[cls] = {"file": _file, "line": 0, "col": 0}
+			var flat_scene := put_flat(_classes[cls].base)
+			var at := "flatPosition, flatRotation" if flat_scene else "position, rotation"
+			made[number] = {"number": number, "flat": flat_scene,
+				"spawn": "return Godot.Scenes.Spawn%s(%d, %s, Godot.Scenes.%s(%d, out _, out _), true, owner);" % [cls, number, at, cls, number]}
+	_file = was
+	return {"any": any, "made": made.values()}
+
+
 # For each class code instantiates: its scenes' values, and the Spawn of each (Godot.Scenes)
 func _scenes_code() -> void:
 	if _spawned.is_empty():
@@ -4750,7 +5033,8 @@ static func _carried_at(n: Dictionary, at: String, turn: String) -> String:
 
 
 ## What a view call takes: values a `[Shown]` event carries and the runner hands a function as Godot's own
-const VIEW_CALL_TYPES := ["int", "float", "bool", "String", "Vector2", "Vector3", "Vector4", "Vector2i", "Vector3i", "Quaternion", "Color", "Entity", "PlayerID"]
+const VIEW_CALL_TYPES := ["int", "float", "bool", "String", "Vector2", "Vector3", "Vector4", "Vector2i", "Vector3i", "Quaternion", "Color",
+	"Rect2", "Rect2i", "AABB", "Entity", "PlayerID"]
 
 
 # `Simulated.view_call(_play_hit)` / `Simulated.view_call_verified(_play_death)` at the top of `_ready()`: a local
@@ -4972,6 +5256,7 @@ static func _value(v) -> String:
 		TYPE_VECTOR3I: return "int3(%d, %d, %d)" % [v.x, v.y, v.z]
 		TYPE_QUATERNION: return _quat(v)
 		TYPE_COLOR: return "Color(%s, %s, %s, %s)" % [_float(v.r), _float(v.g), _float(v.b), _float(v.a)]
+		TYPE_RECT2, TYPE_RECT2I, TYPE_AABB: return PurrLowerRects.literal(v)
 		TYPE_ARRAY:
 			var items := PackedStringArray()
 			for x in v:
@@ -4997,6 +5282,12 @@ static func _float3(v: Vector3) -> String:
 
 static func _quat(q: Quaternion) -> String:
 	return "quaternion(%s, %s, %s, %s)" % [_float(q.x), _float(q.y), _float(q.z), _float(q.w)]
+
+
+
+# What the game's settings say of its prediction: nothing where it's rollback, which it is by default
+static func prediction_setting(which: int) -> String:
+	return " prediction = Prediction.%s;" % PREDICTIONS[which] if which > 0 and which < PREDICTIONS.size() else ""
 
 
 ## The ticks a second of a game that says no rate of its own: Godot's (Project Settings > Physics > Common > Physics
@@ -5133,7 +5424,7 @@ func _declare_input(c: Dictionary) -> void:
 			ctx.const_class = c.name
 			var t: String = ctx.expr(f.value)[1]
 			errors.resize(quiet)
-			if TYPES.has(t):
+			if TYPES.has(t) or t == "TrackedTransform":
 				f.type = t
 			elif t.begins_with("Enum:"):
 				f.type = t.substr(5)
@@ -5147,6 +5438,7 @@ func _declare_input(c: Dictionary) -> void:
 # `Simulated.absolute(at)` and `Simulated.dont_extrapolate(jump)` in a function's tokens: {mark, name (the field it names,
 # "" for anything but a plain name), line, col}
 const GUESS_MARKS := {"absolute": "Absolute", "dont_extrapolate": "DontExtrapolate"}
+const PRECISION := "precision" # `Simulated.precision(left_foot, 0.01)`, read as they are, with `value`: "" for no plain number
 const OLD_GUESS_MARK := "dont_predict" # dont_extrapolate's old name, refused with the new one
 
 
@@ -5154,7 +5446,12 @@ static func guess_marks(tokens: Array) -> Array:
 	var out := []
 	for i in range(tokens.size() - 2):
 		var t: Dictionary = tokens[i]
-		if t.k != "ident" or t.text != "Simulated" or tokens[i + 1].text != "." or tokens[i + 2].k != "ident" or not (GUESS_MARKS.has(tokens[i + 2].text) or tokens[i + 2].text == OLD_GUESS_MARK):
+		if t.k != "ident" or t.text != "Simulated" or tokens[i + 1].text != "." or tokens[i + 2].k != "ident" or not (GUESS_MARKS.has(tokens[i + 2].text) or tokens[i + 2].text in [OLD_GUESS_MARK, PRECISION]):
+			continue
+		if tokens[i + 2].text == PRECISION:
+			var given: bool = i + 7 < tokens.size() and tokens[i + 3].text == "(" and tokens[i + 4].k == "ident" and tokens[i + 5].text == "," \
+				and tokens[i + 7].text == ")"
+			out.append({"mark": PRECISION, "name": tokens[i + 4].text if given else "", "value": tokens[i + 6].text if given else "", "line": t.line, "col": t.col})
 			continue
 		var name := ""
 		if i + 5 < tokens.size() and tokens[i + 3].text == "(" and tokens[i + 4].k == "ident" and tokens[i + 5].text == ")":
@@ -5173,15 +5470,30 @@ func _guess_mark(c: Dictionary, fn: Dictionary, m: Dictionary) -> void:
 		_error(m.line, m.col, "PGD0117", "Say `%s(field)` in %s's `func _init() -> void:`, which is where it's read, not in `%s`." % [call, c.name, fn.name])
 		return
 	if m.name == "":
+		if m.mark == PRECISION:
+			_error(m.line, m.col, "PGD0117", "`%s` takes one of %s's TrackedTransforms by its name and a number of metres: `%s(left_foot, 0.01)`." % [call, c.name, call])
+			return
 		_error(m.line, m.col, "PGD0117", "`%s` takes one of %s's fields by its name: `%s(%s)`." % [call, c.name, call, fields.keys()[0] if not fields.is_empty() else "yaw"])
 		return
 	if m.name.begins_with("_"):
-		_error(m.line, m.col, "PGD0117", "`%s` stays on this machine, so no other machine guesses it. Remove `%s(%s)`." % [m.name, call, m.name])
+		_error(m.line, m.col, "PGD0117", "`%s` stays on this machine, so no other machine %s it. Remove `%s(%s)`." % [m.name, "is sent" if m.mark == PRECISION else "guesses", call, m.name])
 		return
 	if not fields.has(m.name):
 		_error(m.line, m.col, "PGD0117", "%s has no field `%s`. Name one of its fields: %s." % [c.name, m.name, ", ".join(fields.keys().map(func(k): return "`%s`" % k))])
 		return
 	var f: Dictionary = fields[m.name]
+	if m.mark == PRECISION:
+		var metres: float = m.value.to_float() if m.value.is_valid_float() else 0.0
+		if f.type != "TrackedTransform":
+			_error(m.line, m.col, "PGD0117", "`%s` says how fine a TrackedTransform is sent, and `%s` is `%s`. Remove it." % [call, m.name, f.type])
+		elif f.has("precision"):
+			_error(m.line, m.col, "PGD0117", "`%s` already has `%s` on line %d. Remove this one." % [m.name, call, f.precision_line])
+		elif metres < 0.0001 or metres > 0.1:
+			_error(m.line, m.col, "PGD0117", "`%s` takes a number from 0.0001 to 0.1 metres: `%s(%s, 0.001)` is a millimetre." % [call, call, m.name])
+		else:
+			f.precision = _float(metres)
+			f.precision_line = m.line
+		return
 	if f.has("guess"):
 		if f.guess == GUESS_MARKS[m.mark]:
 			_error(m.line, m.col, "PGD0117", "`%s` already has `%s` on line %d. Remove this one." % [m.name, call, f.guess_line])
@@ -5201,6 +5513,9 @@ func _misplaced_guess_marks(tokens: Array) -> void:
 	for m in guess_marks(tokens):
 		if m.mark == OLD_GUESS_MARK:
 			_renamed_guess_mark(m)
+			continue
+		if m.mark == PRECISION:
+			_error(m.line, m.col, "PGD0117", "`Simulated.precision(field, 0.001)` says how fine an input's TrackedTransform is sent, and goes in the `func _init() -> void:` of the script that extends SimulatedInput.")
 			continue
 		_error(m.line, m.col, "PGD0117", "`Simulated.%s(field)` says what a late player's guessed input does with one of its fields, and goes in the `func _init() -> void:` of the script that extends SimulatedInput%s." % [
 			m.mark, "" if _inputs.is_empty() else " (%s)" % ", ".join(_inputs.values().map(func(own): return own.file.get_file()))])
@@ -5232,8 +5547,13 @@ func _input_fields(given: Dictionary) -> Array:
 	var out := []
 	_file = given.file
 	for f in given.fields.values():
-		var line := "    %s%s %s" % ["[%s] " % f.guess if f.has("guess") else "", _purr_type(f.type, given.name), word(f.name)]
-		if f.value != null and f.value.k != "null":
+		var marks := PackedStringArray()
+		if f.has("guess"):
+			marks.append(f.guess)
+		if f.has("precision"):
+			marks.append("Precision(%s)" % f.precision)
+		var line := "    %s%s %s" % ["[%s] " % ", ".join(marks) if not marks.is_empty() else "", _purr_type(f.type, given.name), word(f.name)]
+		if f.value != null and f.value.k != "null" and not (f.type == "TrackedTransform" and f.value.k == "call" and f.value.args.is_empty()):
 			var v := _expr_const(f.value, f.type, given.name)
 			if v != "":
 				line += " = " + v
@@ -5295,7 +5615,19 @@ func _input_functions() -> void:
 					more = true
 					_file = given.file
 					_cur_class = given.name
+					var said := errors
+					errors = []
 					_input_function(given, _find_func_any(given.name, name))
+					var its := errors
+					errors = said
+					var uses := its.filter(func(e: Dictionary) -> bool: return e.has("local"))
+					if not uses.is_empty():   # this machine's: told where the match calls it
+						_file = given.called[name].file
+						_error(given.called[name].line, given.called[name].col, "PGD0117", "Simulated code calls `%s.%s`, which the match can't run (%s line %d: %s)" % [
+							given.name, name, uses[0].file.get_file(), uses[0].line, uses[0].message])
+						continue
+					for e in its:
+						say(e)
 	_cur_class = ""
 	_file = ""
 
@@ -5686,7 +6018,18 @@ func _system_ctx(sys: Dictionary, f: Dictionary) -> RefCounted:
 
 
 func _system_static_helper(sys: Dictionary, f: Dictionary) -> void:
+	var said := errors
+	errors = []
+	var from := _out.size()
+	for e in f.get("unread", []):
+		_error(e.line, e.col, e.code, e.message)
 	var ctx := _ctx_of({}, "helper")
+	_system_helper_lines(sys, f, ctx)
+	_side_of(ctx, sys.name, f, from)
+	errors = said
+
+
+func _system_helper_lines(sys: Dictionary, f: Dictionary, ctx: RefCounted) -> void:
 	ctx.fname = f.name
 	ctx.fclass = sys.name
 	ctx.scope_class = sys.name
@@ -5735,18 +6078,21 @@ func worker_call(f: Dictionary, cls: String) -> String:
 
 
 ## Whether a worker takes or returns a GDScript type: a value (a number, a bool, a String, a vector, a Quaternion, a
-## Color, an enum), a packed array, or an Array or a Dictionary of values. A node, a scene or a mesh is the match's,
-## and a worker has only what it is passed.
+## Color, an enum), a packed array, a data class whose fields are such values, or an Array or a Dictionary of values. A
+## node, a scene or a mesh is the match's, and a worker has only what it is passed.
 func is_worker_type(t: String, ctx_cls := "") -> bool:
 	if TYPES.has(t) or PACKED_ARRAYS.has(t):
 		return true
+	if data.types.has(t.trim_suffix("?")):
+		var of: Dictionary = data.types[t.trim_suffix("?")]
+		return of.fields.values().all(func(f: Dictionary) -> bool: return is_worker_type(f.type if f.type != "" else "int", of.owner))
 	if t == "" or shared_types.has(t):
 		return false
 	var g := parse_generic(t)
 	if g.size() == 2 and g[0] == "Array":
-		return TYPES.has(g[1])
+		return TYPES.has(g[1]) or data.types.has(g[1]) and is_worker_type(g[1], ctx_cls)
 	if g.size() == 3 and g[0] == "Dictionary":
-		return g[1] in ["int", "String", "Vector2i", "Vector3i"] and TYPES.has(g[2])
+		return g[1] in ["int", "String", "Vector2i", "Vector3i"] and (TYPES.has(g[2]) or data.types.has(g[2]) and is_worker_type(g[2], ctx_cls))
 	return g.is_empty() and resolve_enum(t, ctx_cls) != ""
 
 
@@ -5872,30 +6218,38 @@ func _worker(owner: String, ctx: RefCounted, f: Dictionary, file: String) -> voi
 		_native_entry(owner, ctx, f, file)
 		return
 	var start := "`Simulated.%s(%s, ...)` starts `%s` as a worker" % [starter, f.name, f.name]
-	var takes := "a number, a bool, a String, a vector, a Quaternion, a Color, an enum, a packed array, an `Array[T]` or a `Dictionary[K, V]` of such values"
+	var takes := "a number, a bool, a String, a vector, a Quaternion, a Color, an enum, a packed array, a `class` of the script with such fields, an `Array[T]` or a `Dictionary[K, V]` of such values"
 	if f.ret == "" or f.ret == "void":
 		_error(f.line, 1, "PGD0109", "%s, so it has to return what it made. Give it a return type, for example `func %s(...) -> PackedFloat32Array:`." % [start, f.name])
 		return
 	if not is_worker_type(f.ret, owner):
-		_error(f.line, 1, "PGD0109", "%s, and a worker can't return `%s`. Return %s." % [start, f.ret, takes])
+		_error(f.line, 1, "PGD0109", "%s, and a worker can't return `%s`. Return %s." % [start, data.written(f.ret), takes])
 		return
 	if f.params.size() > WORKER_VALUES:
 		_error(f.line, 1, "PGD0109", "%s, and a worker takes %d values at most (`%s` has %d parameters). Pass some of them together, in an Array or a Dictionary." % [start, WORKER_VALUES, f.name, f.params.size()])
 		return
 	var params := PackedStringArray()
+	var pre := []
 	for p in f.params:
 		if p.get("default", false):
 			_error(p.get("line", f.line), p.get("col", 1), "PGD0109", "%s, and a worker is passed every value: `%s` can't have a default. Remove `= ...`, and pass it in `Simulated.%s(%s, ...)`." % [start, p.name, starter, f.name])
 			return
 		if not is_worker_type(p.type, owner):
-			var written: String = p.name if p.type == "" else "%s: %s" % [p.name, p.type]
+			var written: String = p.name if p.type == "" else "%s: %s" % [p.name, data.written(p.type)]
 			_error(p.get("line", f.line), p.get("col", 1), "PGD0109", "%s, and a worker can't take `%s`. Give it %s: what a node or the match holds is passed as its values." % [start, written, takes])
 			return
-		params.append("%s %s" % [_purr_type(p.type, owner), p.name])
+		# What it changes of what it's passed is its own: a worker has copies
+		if _assigned(f.body).has(p.name) or handed_written(f.body).has(p.name):
+			pre.append("mut %s %s = %s__given;" % [_purr_type(p.type, owner), p.name, p.name])
+			params.append("%s %s__given" % [_purr_type(p.type, owner), p.name])
+		else:
+			params.append("%s %s" % [_purr_type(p.type, owner), p.name])
+	if data.holds(f.ret):
+		data.returns["%s_%s" % [owner, f.name]] = f.ret
 	ctx.worker = true
 	ctx.worker_call = starter
 	ctx.run(f.body)
-	_emit_body(ctx, f, file, "\n[Embed]\nlocal worker %s %s_%s(%s)" % [_purr_type(f.ret, owner), owner, f.name, ", ".join(params)], [])
+	_emit_body(ctx, f, file, "\n[Embed]\nlocal worker %s %s_%s(%s)" % [_purr_type(f.ret, owner), owner, f.name, ", ".join(params)], pre)
 
 
 # ---------------------------------------------------------------------------
@@ -6050,7 +6404,7 @@ func _parse_bt_leaf_lambda(e: Dictionary, bti: Dictionary) -> Dictionary:
 	return {}
 
 
-# A tree or a machine runs the functions of its own script (`used`): an override in a script under it wouldn't run, so
+# A tree runs the functions of its own script (`used`): an override in a script under it wouldn't run, so
 # it's refused. So is a function with the name of its Run, which is one of the class's in the match and would be written
 # twice.
 func _check_form_functions(form: Dictionary, used: Array) -> bool:
@@ -6098,186 +6452,6 @@ func _emit_bt_node(bti: Dictionary, node: Dictionary, pad: String) -> void:
 	_emit(pad + "}", bti.file, node.line)
 
 
-# ---------------------------------------------------------------------------
-# StateMachine declarations: a static var built by `StateMachine.of(func(g): return g.<field>)`
-# and a `.state(value, enter, simulate, exit)` per state, each a lambda that calls a function of the class or `null`
-
-static func _is_sm_expr(e) -> bool:
-	while e is Dictionary and e.get("k", "") == "paren":
-		e = e.e
-	while e is Dictionary and e.get("k", "") == "call" and e.callee.get("k", "") == "attr" and e.callee.name == "state":
-		e = e.callee.obj
-		while e is Dictionary and e.get("k", "") == "paren":
-			e = e.e
-	return e is Dictionary and e.get("k", "") == "call" and e.callee.get("k", "") == "attr" and e.callee.name == "of" \
-		and e.callee.obj.get("k", "") == "name" and e.callee.obj.get("id", "") == "StateMachine"
-
-
-func _discover_state_machines(ordered: Array) -> void:
-	for c in ordered:
-		if not _classes.has(c.name):
-			continue
-		_file = c.file
-		var info: Dictionary = _classes[c.name]
-		for sf in c.get("statics", []):
-			if sf.name.begins_with("_"):
-				continue
-			if sf.type != "StateMachine" and not _is_sm_expr(sf.value):
-				continue
-			info.statics.erase(sf.name)
-			if sf.value == null or not _is_sm_expr(sf.value):
-				_error(sf.line, sf.col, "PGD0101", "Initialize `%s` with `StateMachine.of(func(g): return g.state)` and a `.state(...)` for each state." % sf.name)
-				continue
-			var key := "%s.%s" % [c.name, sf.name]
-			var smi := {
-				"cls": c.name, "field": sf.name, "key": key, "state": "", "enum": "",
-				"place": "purrMachine_" + sf.name, "run": "%s_%s_Run" % [c.name, sf.name], "states": [], "used": false,
-				"file": c.file, "line": sf.line, "col": sf.get("col", 1), "at": {}, "bad": false,
-			}
-			# One refused stays known, so what calls it says nothing more of it
-			smi.bad = not _parse_state_machine(sf.value, smi)
-			_state_machines[key] = smi
-
-
-# A state's function is one only states run: a signal's handler, a command or a worker is refused (bindings are known
-# after the machines are, so this comes after _inherit_bindings)
-func _check_state_bindings() -> void:
-	for key in _state_machines:
-		var smi: Dictionary = _state_machines[key]
-		if smi.bad:
-			continue
-		var info: Dictionary = _classes[smi.cls]
-		for mname in smi.at:
-			var fn := {}
-			for f in info.funcs:
-				if f.name == mname:
-					fn = f
-			if info.bound_sim.has(mname) or info.bound_local.has(mname) or fn.get("rpc", false) or (not fn.is_empty() and is_worker(fn, smi.cls)):
-				var file := _file
-				_file = smi.file
-				_error(smi.at[mname].line, smi.at[mname].col, "PGD0101", "`%s` is bound already (a signal's handler, a command, a worker): a state's function is one only states run. Move what both need to a function of its own, and call it from both." % mname)
-				_file = file
-				smi.bad = true
-
-
-# The chain from its last `.state(...)` back to `StateMachine.of(...)`
-func _parse_state_machine(e: Dictionary, smi: Dictionary) -> bool:
-	var calls := []
-	while e.k == "paren":
-		e = e.e
-	while e.k == "call" and e.callee.k == "attr" and e.callee.name == "state":
-		calls.push_front(e)
-		e = e.callee.obj
-		while e.k == "paren":
-			e = e.e
-	var cls: String = smi.cls
-	var info: Dictionary = _classes[cls]
-	# `StateMachine.of(func(g): return g.mode)`: the enum field that holds the state
-	var field := ""
-	if e.args.size() == 1 and e.args[0].k == "lambda" and e.args[0].params.size() == 1:
-		var lam: Dictionary = e.args[0]
-		var toks: Array = lam.toks
-		var i := 1 if not toks.is_empty() and toks[0].k == "kw" and toks[0].text == "return" else 0
-		if toks.size() == i + 3 and toks[i].k == "ident" and toks[i].text == lam.params[0].name \
-				and toks[i + 1].k == "op" and toks[i + 1].text == "." and toks[i + 2].k == "ident":
-			field = toks[i + 2].text
-	if field == "":
-		_error(e.line, e.col, "PGD0101", "`StateMachine.of` takes the field that holds the state: `StateMachine.of(func(g): return g.mode)`.")
-		return false
-	if not info.fields.has(field):
-		var above := declaring(cls, "fields", field)
-		if above != "" and above != cls:
-			_error(e.line, e.col, "PGD0101", "`%s` is %s's: declare `%s` on %s, where `%s` is declared. Its run works for the scripts under it too." % [field, above, smi.field, above, field])
-		else:
-			_error(e.line, e.col, "PGD0101", "`%s` isn't a field of %s. Declare `var %s: <Enum> = ...` on %s and pass it to `StateMachine.of`." % [field, cls, field, cls])
-		return false
-	var enum_key := resolve_enum(str(info.fields[field].type), cls)
-	if enum_key == "":
-		_error(e.line, e.col, "PGD0101", "`%s` must be typed as an enum of the game's, like `var %s: Mode = Mode.IDLE`, to hold a state." % [field, field])
-		return false
-	smi.state = field
-	smi.enum = enum_key
-	for c in calls:
-		var args: Array = c.args
-		if args.is_empty() or args.size() > 4:
-			_error(c.line, c.col, "PGD0101", "`.state` takes the state and up to three functions: `.state(%s.<VALUE>, enter, simulate, exit)`, `null` for one it hasn't." % _enums[enum_key].name)
-			return false
-		var member := _sm_member(args[0], enum_key)
-		if member == "":
-			_error(args[0].line, args[0].col, "PGD0101", "A state is a value of `%s`, like `%s.%s`." % [_enums[enum_key].name, _enums[enum_key].name, _enums[enum_key].order[0].name])
-			return false
-		var methods := ["", "", ""]
-		for k in range(1, args.size()):
-			var m: Variant = _sm_method(args[k], smi)
-			if m == null:
-				return false
-			methods[k - 1] = m
-		smi.states.append({"member": member, "line": args[0].line, "enter": methods[0], "simulate": methods[1], "exit": methods[2]})
-	return _check_form_functions(smi, smi.at.keys())
-
-
-# `Mode.CHASE` (or `Guard.Mode.CHASE`): the member's name, or "" when it isn't one of the enum's
-func _sm_member(e: Dictionary, enum_key: String) -> String:
-	if e.k != "attr" or not _enums[enum_key].members.has(e.name):
-		return ""
-	var en: String = _enums[enum_key].name
-	if e.obj.k == "name" and e.obj.id == en:
-		return e.name
-	if e.obj.k == "attr" and e.obj.name == en and e.obj.obj.k == "name" and e.obj.obj.id == _enums[enum_key].owner:
-		return e.name
-	return ""
-
-
-# A state's function: `null` (""), or `func(g): g.method()` (its name); null after saying what's wrong
-func _sm_method(e: Dictionary, smi: Dictionary):
-	if e.k == "null":
-		return ""
-	if e.k == "lambda" and e.params.size() == 1:
-		var toks: Array = e.toks
-		var p: String = e.params[0].name
-		var i := 1 if not toks.is_empty() and toks[0].k == "kw" and toks[0].text == "return" else 0
-		if toks.size() == i + 5 and toks[i].k == "ident" and toks[i].text == p and toks[i + 1].k == "op" and toks[i + 1].text == "." \
-				and toks[i + 2].k == "ident" and toks[i + 3].k == "op" and toks[i + 3].text == "(" \
-				and toks[i + 4].k == "op" and toks[i + 4].text == ")":
-			var mname: String = toks[i + 2].text
-			var info: Dictionary = _classes[smi.cls]
-			var fn := {}
-			for f in info.funcs:
-				if f.name == mname:
-					fn = f
-			var above := ""
-			for a in info.chain:
-				if fn.is_empty() and a != smi.cls and _classes[a].funcs.any(func(f): return f.name == mname):
-					above = a
-			if fn.is_empty() and above != "":
-				_error(e.line, e.col, "PGD0101", "`%s` is %s's: declare the machine on %s, where `%s` is declared, or give %s a function of its own for the state." % [mname, above, above, mname, smi.cls])
-				return null
-			smi.at[mname] = {"line": e.line, "col": e.col}   # where it's named, for _check_state_bindings
-			if fn.is_empty() or not fn.read or not fn.params.is_empty() or mname.begins_with("_"):
-				_error(e.line, e.col, "PGD0101", "`%s.%s()` can't be a state's function. It must be a simulated function of %s with no parameters whose name doesn't start with `_`." % [smi.cls, mname, smi.cls])
-				return null
-			return mname
-	_error(e.line, e.col, "PGD0101", "A state's function is `null` or a lambda that calls a function of %s with no arguments, like `func(g): g.chase()`." % smi.cls)
-	return null
-
-
-# A call of a state's function or of a tree's leaf, from the machine's or the tree's Run
+# A call of a tree's leaf, from the tree's Run
 func _form_call(form: Dictionary, m: String) -> String:
 	return "%s_%s()" % [form.cls, m]
-
-
-func _emit_state_machines() -> void:
-	for key in _state_machines:
-		var smi: Dictionary = _state_machines[key]
-		if smi.bad or not smi.used:
-			continue
-		var comp := _comp_name(smi.cls)
-		_emit("\nvoid %s() given (mut %s %s, Time time)\n{\n    machine (%s.%s, %s.%s, time.tick)\n    {" % [smi.run, smi.cls, comp,
-			comp, smi.place, comp, smi.state], smi.file, smi.line)
-		for s in smi.states:
-			var parts := ["        case %s.%s:" % [_enums[smi.enum].purr, s.member]]
-			for part in ["enter", "simulate", "exit"]:
-				if s[part] != "":
-					parts.append("%s %s;" % [part, _form_call(smi, s[part])])
-			_emit(" ".join(parts), smi.file, s.line)
-		_emit("    }\n}", smi.file, smi.line)

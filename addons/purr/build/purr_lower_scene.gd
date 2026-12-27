@@ -97,6 +97,8 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 			parts.append_array(["GodotCarried"] + PurrLowerCarried.sized(lower, n))
 		lower.carried = lower.carried or goes or takes
 		parts.append_array(says.values.call(n))
+		if n.has("spawner"):
+			parts.append(PurrLowerSpawner.component(lower, n.spawner))
 		var on_bone: bool = n.has("bone") and names.has(n.bone.animator)   # (above it in the scene, so spawned before)
 		if on_bone:
 			parts.append("Animator.OnBone { animated = %s, %s }" % [names[n.bone.animator], n.bone.on])

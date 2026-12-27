@@ -1,6 +1,6 @@
 // Shared by the Unity package and the Godot addon (compiler/csharp/Analyzer/build.mjs).
 #pragma warning disable UAC0009
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || (GODOT && DEBUG)
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || (UNITY_7000_0_OR_NEWER && DEBUG) || (GODOT && DEBUG)
 #pragma warning restore UAC0009
 #nullable enable
 using System;

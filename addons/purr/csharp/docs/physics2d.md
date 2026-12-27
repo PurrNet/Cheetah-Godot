@@ -106,7 +106,8 @@ public partial class Stomper2D : SimulatedRigidBody2D
     void Look()
     {
         var space = GetWorld2D().DirectSpaceState;
-        var query = PhysicsRayQueryParameters2D.Create(Position, Position + Vector2.Down * 110f);
+        // The ground is on layer 1, and this body isn't
+        var query = PhysicsRayQueryParameters2D.Create(Position, Position + Vector2.Down * 110f, 1);
         var hit = space.IntersectRay(query);
         Grounded = hit.Count > 0;
     }
@@ -117,7 +118,8 @@ Rays and shape queries are 3D's ([Queries](physics.md)) with 2D's names: `get_wo
 `PhysicsRayQueryParameters2D`, `PhysicsShapeQueryParameters2D` with a `CircleShape2D`, `RectangleShape2D` or
 `CapsuleShape2D` made in the function, and a `transform` of `global_transform` or `Transform2D(angle, at)` (in C#
 `GetWorld2D().DirectSpaceState`, `IntersectRay`, `IntersectShape`), and `cast_motion` (`CastMotion`) with a `motion` set. A shape made with no size has Godot's: a circle of
-radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30.
+radius 10, a rectangle 20 by 20, a capsule of radius 10 and height 30. A 2D ray meets what it starts in, its
+own body too.
 
 `test_move(from, motion)` and `move_and_collide(motion, true)` (`TestMove`, `MoveAndCollide(motion, testOnly: true)`
 in C#) say what a `SimulatedRigidBody2D` or `SimulatedCharacterBody2D` would meet, and move nothing
@@ -129,7 +131,8 @@ A 2D body's **Collision Layer** and **Collision Mask** are read and set as in [3
 `collision_mask`, `set_collision_layer_value` and `set_collision_mask_value` (in C# `CollisionLayer` and the others).
 
 One `CollisionShape2D` or `CollisionPolygon2D` goes off and on by its `disabled`, as in 3D
-([A collider turned off](physics.md)).
+([A collider turned off](physics.md)), and a shape is resized and moved by its `shape.size`, `shape.radius` and
+`position` ([A collider's size](physics.md)).
 
 For one-sided contacts with runtime layer changes, see the [Area query limits](physics.md#layers).
 
@@ -213,7 +216,9 @@ public partial class Gunner : SimulatedRigidBody2D
     void Fire()
     {
         var space = Simulated.Rewind2D();
-        var shot = space.IntersectRay(PhysicsRayQueryParameters2D.Create(Position, Position + Vector2.Right * 5000f));
+        // What it can hit is on layer 1, and this body isn't
+        var ray = PhysicsRayQueryParameters2D.Create(Position, Position + Vector2.Right * 5000f, 1);
+        var shot = space.IntersectRay(ray);
         HitAny = shot.Count > 0;
     }
 }

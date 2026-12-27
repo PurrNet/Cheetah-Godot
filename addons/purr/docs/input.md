@@ -72,7 +72,8 @@ func _move(delta: float) -> void:                    # reads the owner's actions
 ```
 
 In a game of one player that is the player's. In a game of several, give each player's object its owner where you
-make it:
+make it. Its children get the same owner ([Owners](spawning.md#its-children-get-the-owner-too)), so a hand or a weapon
+under it reads that player's input too:
 
 ```gdscript
 class_name Spawner
@@ -286,6 +287,8 @@ func _step(delta: float, aim: Aim) -> void:             # the owner's, on every 
 
 A handler of the node's own signals takes it the same way, after the signal's own parameters, and either can hand it on
 to a helper. The input's own functions can be called too, if all they read is its fields.
+
+A headset, a hand or anything else that's tracked goes in a `TrackedTransform`: [VR](vr.md).
 
 ### Several inputs
 

@@ -79,8 +79,43 @@ Moving a node under any other node means what it did before.
 
 ## Scenes beside each other
 
-Godot's scene tree has one current scene, so a change always replaces it. A part of a level that comes and goes is a
-scene you instantiate and free, as [spawning](spawning.md) shows.
+Godot's scene tree has one current scene, so a change always replaces it. A scene beside it is one you instantiate, add
+and free, as in Godot. Nobody joins again for these.
+
+```gdscript
+class_name Shop
+extends SimulatedIdentity
+
+@export var floor_scene: PackedScene
+
+
+func _ready() -> void:
+	Simulated.command(open).with_sender()
+	Simulated.command(close).with_sender()
+
+
+func open(_sender: int) -> void:
+	for there: ShopFloor in Simulated.find_all(ShopFloor):
+		return   # it's open already
+	var made := floor_scene.instantiate() as ShopFloor
+	made.position = Vector3(40, 0, 0)
+	add_sibling(made)
+
+
+func close(_sender: int) -> void:
+	for there: ShopFloor in Simulated.find_all(ShopFloor):
+		there.queue_free()
+```
+
+The script on the root of that scene:
+
+```gdscript
+class_name ShopFloor
+extends SimulatedIdentity
+```
+
+The scene's root needs a simulated script, `ShopFloor` here, which can be empty. Everything under the root comes with
+it on every machine at the same tick, and goes with it: its simulated nodes, its bodies and its plain nodes.
 
 ## Waiting for a load
 

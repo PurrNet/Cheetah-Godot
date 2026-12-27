@@ -130,8 +130,13 @@ static func sized(lower: RefCounted, n: Dictionary, body := "") -> Array:
 
 ## The Purr that takes them along, once in a game that has one. In the tick's order: code moves what it moves, what a body
 ## carries is put where that has the body, each carried one goes along, and then characters ride and the step runs
-static func glue(flat: bool) -> String:
-	return (GLUE_2D if flat else GLUE_3D).replace("\r", "")
+## `carries`: whether a body has something under it, or only nodes that are none do
+static func glue(flat: bool, carries: bool) -> String:
+	var code := (GLUE_2D if flat else GLUE_3D).replace("\r", "")
+	if carries:
+		return code
+	var from := code.find("// What carries them")
+	return code.substr(0, from) + code.substr(code.find("}\n\n", from) + 3)
 
 
 const GLUE_3D := """
@@ -160,10 +165,10 @@ quaternion Godot_CarriedTurn(float4x4 at)
     return quaternion.LookRotation(at.c2.xyz * way, at.c1.xyz * way);
 }
 
+// What its own code does this tick is from where it stood, whatever the node above does in it
 [FixedStep, Stage(Box3D.PhysicsStages.Step, -2)]
-system Godot_Carry(mut Box3D.Body body, mut Transform transform, mut GodotCarried carried, World world)
+system Godot_CarriedMoves(Box3D.Body body, mut Transform transform, GodotCarried carried, World world)
 {
-    // What its own code does this tick is from where it stood, whatever the node above does in it
     var stood = body.id == 0 ? carried.position : body.stepPosition;
     var faced = body.id == 0 ? carried.rotation : body.stepRotation;
     if (body.position != stood) transform.position = world.LocalToWorld(this).c3.xyz + (body.position - stood);
@@ -172,6 +177,12 @@ system Godot_Carry(mut Box3D.Body body, mut Transform transform, mut GodotCarrie
         var above = world.ParentToWorld(this);
         transform.localRotation = Math.Inverse(Godot_CarriedTurn(above)) * (body.rotation * Math.Inverse(faced)) * Godot_CarriedTurn(world.LocalToWorld(this));
     }
+}
+
+// ...and then each goes where that has it: one under another that its own code moved is there in the same tick
+[FixedStep, Stage(Box3D.PhysicsStages.Step, -2), After(Godot_CarriedMoves)]
+system Godot_Carry(mut Box3D.Body body, with Transform, mut GodotCarried carried, World world)
+{
     var at = world.LocalToWorld(this);
     quaternion turn = Godot_CarriedTurn(at);
     if (at.c3.xyz != carried.position)
@@ -205,10 +216,10 @@ system Godot_Carries(Box2D.Body body, mut Transform transform, without GodotCarr
     transform.localRotation = quaternion.AxisAngle(float3(0.0, 0.0, 1.0), body.angle);
 }
 
+// What its own code does this tick is from where it stood, whatever the node above does in it
 [FixedStep, Stage(Box2D.PhysicsStages.Step, -2)]
-system Godot_Carry(mut Box2D.Body body, mut Transform transform, mut GodotCarried carried, World world)
+system Godot_CarriedMoves(Box2D.Body body, mut Transform transform, GodotCarried carried, World world)
 {
-    // What its own code does this tick is from where it stood, whatever the node above does in it
     var stood = body.id == 0 ? carried.position : body.stepPosition;
     var faced = body.id == 0 ? carried.angle : body.stepAngle;
     if (body.position != stood) transform.position = world.LocalToWorld(this).c3.xyz + float3(body.position.x - stood.x, body.position.y - stood.y, 0.0);
@@ -218,6 +229,12 @@ system Godot_Carry(mut Box2D.Body body, mut Transform transform, mut GodotCarrie
         float way = above.c0.x * above.c1.y < above.c0.y * above.c1.x ? -1.0 : 1.0; // Under a mirrored one it turns the other way
         transform.localRotation = quaternion.AxisAngle(float3(0.0, 0.0, 1.0), way * (body.angle - faced)) * transform.localRotation;
     }
+}
+
+// ...and then each goes where that has it: one under another that its own code moved is there in the same tick
+[FixedStep, Stage(Box2D.PhysicsStages.Step, -2), After(Godot_CarriedMoves)]
+system Godot_Carry(mut Box2D.Body body, with Transform, mut GodotCarried carried, World world)
+{
     var at = world.LocalToWorld(this);
     float turn = Math.Atan2(at.c0.y, at.c0.x);
     if (at.c3.xy != carried.position)

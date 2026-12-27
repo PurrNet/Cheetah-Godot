@@ -85,5 +85,5 @@ Text you only show (a label set in a `[View]` method (or unmarked `_Process`), o
 engine's own, with every format it has:
 
 ```csharp
-[View] void Show() => Label.Text = Speed.ToString("E2");      // fine: plain C#
+[View] void ShowSpeed() => Label.Text = Speed.ToString("E2"); // fine: plain C#
 ```

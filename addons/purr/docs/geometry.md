@@ -71,11 +71,10 @@ backwards, or call `FlipWinding()` on a copy.
 
 ## The mesh as a collider
 
-A mesh collider is a static body's shape: dynamic and kinematic bodies don't collide with one. Set it again whenever
-the mesh changes, or clear it.
+Only a static body can have a mesh collider. Dynamic and kinematic bodies collide with it. Set it again whenever the
+mesh changes, or clear it.
 
-- `PurrMeshCollider.set_mesh(node, mesh)` sets it (`set_triangles(node, vertices, indices)` from your own lists), and
-  `PurrMeshCollider.clear(node)` removes it.
-- Only a `StaticBody3D` collides with a mesh. To spawn pieces of ground, make a scene with a `SimulatedIdentity` root,
-  a `StaticBody3D` child and a `SimulatedComponent` child, and set the mesh from a `SimulatedSystem` registered
-  `.before(Stages.PHYSICS)`.
+- `PurrMeshCollider.set_mesh(node, mesh)` sets it on a `StaticBody3D` (`set_triangles(node, vertices, indices)` from
+  your own lists), and `PurrMeshCollider.clear(node)` removes it.
+- To spawn pieces of ground, make a scene with a `SimulatedIdentity` root, a `StaticBody3D` child and a
+  `SimulatedComponent` child, and set the mesh from a `SimulatedSystem` registered `.before(Stages.PHYSICS)`.
