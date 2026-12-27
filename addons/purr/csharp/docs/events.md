@@ -115,6 +115,9 @@ leaving, bodies touching.
 Godot's own `_Ready`, `_Process` and `_ExitTree` stay Godot's, on this machine; marking one `[Simulate]` or `[On<T>]`
 is refused (`PGC0001`).
 
+**A plain script**, such as a menu's, isn't simulated, so none of these reach it. `Session` tells it who joined and left:
+[Show who is in the match](network.md#show-who-is-in-the-match).
+
 ### A player who comes back
 
 A player who left, or whose connection was lost, joins again when they come back. `e.Rejoined` says so:
@@ -194,3 +197,47 @@ public partial class Hud : Control
     void Flash(Hit hit) { }
 }
 ```
+
+## C# events between simulated scripts
+
+A C# event that one simulated script raises and another subscribes to is part of the match. A raise calls the subscribed
+methods right there, while an event sent with `Send` is heard at the end of the tick. The subscriptions are the match's
+too: rolled back with it, and there for a player who joins later.
+
+```csharp
+using System;
+
+public partial class Enemy : SimulatedIdentity
+{
+    public int Hp = 10;
+    public event Action<Enemy> Died;
+
+    public void TakeDamage(int amount)
+    {
+        if (Hp <= 0) return;
+        Hp -= amount;
+        if (Hp <= 0) Died?.Invoke(this);     // Kills has gone up when this line is done
+    }
+}
+```
+
+Another one subscribes as it spawns:
+
+```csharp
+public partial class Arena : SimulatedIdentity
+{
+    [Export] public Enemy Enemy;
+    public int Kills;
+
+    [On<Events.Spawned>]
+    void Listen() => Enemy.Died += Count;
+
+    [Simulate]
+    void Strike() => Enemy.TakeDamage(1);    // a hit a tick
+
+    void Count(Enemy dead) => Kills++;
+}
+```
+
+Subscribe with `+=` and unsubscribe with `-=` in a `[Simulate]`, `[On<T>]` or `[Command]` method, or in what they call. A
+destroyed node's methods are no longer called.

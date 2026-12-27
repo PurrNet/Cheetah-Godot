@@ -1325,6 +1325,8 @@ static func _body(node: Node) -> Dictionary:
 		var cb := node as CharacterBody3D
 		b = {
 			"type": "Character",
+			# Whether its script is a SimulatedCharacterBody3D, whose code moves it (its `rewind` is on no other CharacterBody3D)
+			"moved": (node.get("rewind") != null or node.get("Rewind") != null) and (node.get_script() as Script).get_instance_base_type() == &"CharacterBody3D",
 			"character": {
 				"velocity": cb.velocity,
 				"up": cb.up_direction.normalized() if cb.up_direction.length_squared() > 0.0 else Vector3.UP,

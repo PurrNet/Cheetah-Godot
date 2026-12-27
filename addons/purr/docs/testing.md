@@ -423,8 +423,11 @@ when predicting other players' moves. Investigate a rise in `resyncs` in a full-
 | `world_resends` | Other world resends, for example after falling behind or a build change. Includes all resends with hidden state. |
 | `repairs` | Updates to the player's visible state accepted in place of a whole world or frame. Hidden information can make these necessary. |
 | `sent_bytes`, `received_bytes` | Cumulative network traffic. Subtract two samples to measure an interval. |
+| `sent_rate`, `received_rate`, `again_rate` | Bytes sent, bytes received and predicted ticks rerun, each per second. |
 | `disconnects`, `reason`, `message` | Count of disconnect events, reason code (`Session.Reason`) and optional explanation. A denied open can leave solo play running. Catch each event with `Session.disconnected`. |
 | `quit` | The game requested an exit. |
+
+In a debug build, the editor's **Debugger > Monitors** has the ping, both traffic rates, resyncs and repairs under **Purr**.
 
 ### Measure frame time during a join
 

@@ -163,13 +163,6 @@ func _site(e: Dictionary, key: String) -> void:
 		side.sites.append({"key": key, "line": e.line, "col": e.col})
 
 
-# Report this at the GDScript expression, before the compiler sees a mangled enum name.
-func _check_enum_number(at: Dictionary, expected: String, actual: String) -> void:
-	if expected == "int" and actual.begins_with("Enum:") and not planning:
-		var enum_name := actual.trim_prefix("Enum:")
-		err(at, "PGD0116", "This expects an int. Use `int(value)` for the number, or declare the parameter or return type as `%s`." % enum_name)
-
-
 func run(stmts: Array) -> void:
 	_waits = _stmts_have_await(stmts)
 	assigned.merge(lower.handed_written(stmts))
@@ -338,10 +331,8 @@ func block(stmts: Array, depth: int) -> Array:
 				if r[0] != "":
 					if t == "PlayerID" and r[1] == "int":
 						rhs = " = " + _as_player_id(r)
-					elif t.begins_with("Enum:") and r[1] == "int":
-						rhs = " = %s(%s)" % [purr, r[0]]
 					else:
-						rhs = " = " + r[0]
+						rhs = " = " + _kept_as(r, t)
 				out.append({"text": "%s%s%s %s%s;" % [pad, "mut " if assigned.has(s.name) else "", purr, s.name, rhs], "line": s.line})
 			"assign":
 				if s.target.k == "name" and command_params.has(s.target.id):
@@ -358,7 +349,7 @@ func block(stmts: Array, depth: int) -> Array:
 				if _angles_assign(s, pad, out) or _other_assign(s, pad, out):
 					continue
 				var t := expr(s.target, true)
-				var v := expr(s.value)
+				var v := expr(_numbers_in(s.value, t[1]))
 				if t[0] == "" or v[0] == "":
 					continue
 				if s.op == "+=" and t[1].begins_with("Array[") and v[1].begins_with("Array["):
@@ -403,10 +394,7 @@ func block(stmts: Array, depth: int) -> Array:
 					var z_val := "1.0" if base_xf.ends_with("localScale") and s.op == "=" else "0.0"
 					out.append({"text": "%s%s %s float3((%s).x, (%s).y, %s);" % [pad, base_xf, s.op, v[0], v[0], z_val], "line": s.line})
 					continue
-				if t[1].begins_with("Enum:") and v[1] == "int" and s.op == "=":
-					out.append({"text": "%s%s = %s(%s);" % [pad, t[0], lower.purr_of_ctx(t[1]), v[0]], "line": s.line})
-					continue
-				out.append({"text": "%s%s %s %s;" % [pad, t[0], s.op, v[0]], "line": s.line})
+				out.append({"text": "%s%s %s %s;" % [pad, t[0], s.op, _kept_as(v, t[1]) if s.op == "=" else _number(v)[0]], "line": s.line})
 			"expr":
 				if _spawn_call(s, pad, out) or _layer_call(s, pad, out) or PurrLowerShape.stated(self, s, pad, out):
 					continue
@@ -488,10 +476,10 @@ func block(stmts: Array, depth: int) -> Array:
 				lower.check_name(s)
 				if _emitting():
 					needs.local_sites[s.name] = s
-				var it: Dictionary = s.iter
-				var ranged: bool = it.k == "call" and it.callee.k == "name" and it.callee.id == "range"
+				var it := PurrLowerLists.written(s.iter)
+				var ranged := PurrLowerLists.is_range(it)
 				if ranged and (it.args.is_empty() or it.args.size() > 3):
-					err(it, "PGD0009", "`range` takes an end, a start and an end, or a start, an end and a step: `range(0, 10, 2)`.")
+					err(it, "PGD0009", PurrLowerLists.RANGE_TAKES)
 					continue
 				var r: Array = ["", ""]
 				if not ranged:
@@ -561,7 +549,6 @@ func block(stmts: Array, depth: int) -> Array:
 						err(s, "PGD0010", "This function returns nothing. Write `return` alone.")
 						continue
 					var rv := expr(s.value)
-					_check_enum_number(s.value, ret_type, rv[1])
 					if rv[0] == "":
 						continue
 					if ret_type != "" and PurrLower.has_player_type(rv[1]) and PurrLower.merge_player_type(ret_type, rv[1]) != ret_type:
@@ -569,6 +556,8 @@ func block(stmts: Array, depth: int) -> Array:
 							lower.note_player("ret:%s.%s" % [_scope_cls(), fname], ret_type, rv[1])
 					elif ret_type == "PlayerID" and rv[1] == "int":
 						rv = [_as_player_id(rv), "PlayerID"]
+					else:
+						rv = [_kept_as(rv, ret_type), ret_type]
 					out.append({"text": "%sreturn %s;" % [pad, rv[0]], "line": s.line})
 				else:
 					out.append({"text": pad + "return;", "line": s.line})
@@ -713,7 +702,7 @@ func _counted_loop(s: Dictionary, args: Array, counted: Array, pad: String, out:
 				return false
 			if r[1] == "float":
 				r = ["int(%s)" % r[0], "int"]
-			given.append(r)
+			given.append(_number(r))
 	var end_at := 0 if given.size() == 1 else 1
 	var from: String = given[0][0] if end_at == 1 else "0"
 	var to: String = given[end_at][0]
@@ -1484,6 +1473,8 @@ func _pattern_test(p: Dictionary, value: String, type: String, binds: Dictionary
 		return ["!" + _exists(value)]
 	if type.begins_with("Enum:") and r[1] == "int":
 		return ["%s == %s(%s)" % [value, lower.purr_of_ctx(type), r[0]]]
+	if type == "int" and r[1].begins_with("Enum:"):
+		return ["%s(%s) == %s" % [lower.purr_of_ctx(r[1]), value, r[0]]]
 	return ["%s == %s" % [value, r[0]]]
 
 
@@ -1546,7 +1537,7 @@ func _container_var(s: Dictionary, pad: String, out: Array, lkey := "") -> bool:
 			locals[s.name] = ct
 		var items := PackedStringArray()
 		for r in items_r:
-			items.append(_as_player_id(r) if elem_ctx == "PlayerID" and r[1] == "int" else r[0])
+			items.append(_as_player_id(r) if elem_ctx == "PlayerID" and r[1] == "int" else _kept_as(r, elem_ctx))
 		out.append({"text": "%s%s%s %s = [%s];" % [pad, mut_kw, purr, s.name, ", ".join(items)], "line": s.line})
 		return true
 	if s.value.k == "dictionary":
@@ -1576,8 +1567,8 @@ func _container_var(s: Dictionary, pad: String, out: Array, lkey := "") -> bool:
 			locals[s.name] = ct
 		out.append({"text": "%s%s%s %s = [];" % [pad, mut_kw, purr, s.name], "line": s.line})
 		for pr in pairs_r:
-			var kcode: String = _as_player_id(pr[0]) if k_ctx == "PlayerID" and pr[0][1] == "int" else pr[0][0]
-			var vcode: String = _as_player_id(pr[1]) if v_ctx == "PlayerID" and pr[1][1] == "int" else pr[1][0]
+			var kcode: String = _as_player_id(pr[0]) if k_ctx == "PlayerID" and pr[0][1] == "int" else _kept_as(pr[0], k_ctx)
+			var vcode: String = _as_player_id(pr[1]) if v_ctx == "PlayerID" and pr[1][1] == "int" else _kept_as(pr[1], v_ctx)
 			out.append({"text": "%s%s[%s] = %s;" % [pad, s.name, kcode, vcode], "line": s.line})
 		return true
 	var r := expr(s.value)
@@ -1984,20 +1975,24 @@ func _spawn_call(s: Dictionary, pad: String, out: Array) -> bool:
 		var sp: Dictionary = _spawns[x]
 		sp.done = true
 		var parent := _added_under(e, name, sp.cls)
-		if parent != "":
-			sp.needs_ent = true
 		# Owned where a give_ownership before it ran, which a branch may not have (`x__owned`)
 		var owned_flag: String = x + "__owned" if sp.owner != "" else "false"
 		var spawn_call := "Godot.Scenes.Spawn%s(%s, %s, %s, %s, %s, %s)" % [sp.cls, sp.scene,
 			sp.position, sp.rotation, x, owned_flag, sp.owner if sp.owner != "" else "default"]
-		if sp.needs_ent:
+		if parent != "":   # under the node it was added to, its place local to that node's, as Godot's
+			lower.spawned_under[sp.cls] = true
+			needs.world = maxi(needs.world, 1)
+			spawn_call = spawn_call.replace("Spawn%s(" % sp.cls, "Spawn%sUnder(world, %s, " % [sp.cls, parent])
+		# Another node, named: where there's none, this line's SetParent says so
+		var named := parent != "" and parent != me() and parent != "world.Parent(%s)" % me()
+		if sp.needs_ent or named:
 			out.append({"text": "%svar %s = %s;" % [pad, sp.ent, spawn_call], "line": s.line})
+			if named:
+				out.append({"text": "%s%s.SetParent(%s, false);" % [pad, sp.ent, parent], "line": s.line})
 			if sp.get("group_var", "") != "":
 				out.append({"text": "%sif (%sed) %s.PatchVisibility(Visibility { group = %s });" % [pad, sp.group_var, sp.ent, sp.group_var], "line": s.line})
 			if sp.viewer != "":
 				out.append({"text": "%s%s.Add(%s);" % [pad, sp.ent, sp.viewer], "line": s.line})
-			if parent != "":   # under the node it was added to, its place local to that node's, as Godot's
-				out.append({"text": "%s%s.SetParent(%s, false);" % [pad, sp.ent, parent], "line": s.line})
 		else:
 			out.append({"text": "%s%s;" % [pad, spawn_call], "line": s.line})
 		return true
@@ -2208,6 +2203,36 @@ func _dotted(e: Dictionary) -> String:
 	return of + "." + e.name if of != "" else ""
 
 
+# An enum's value where a number is worked out: an int in GDScript, which Purr takes only as `int(value)`
+static func _number(r: Array) -> Array:
+	return ["int(%s)" % r[0], "int"] if r[1].begins_with("Enum:") and r[0] != "" else r
+
+
+# A value as a place of the type `type` keeps it: an enum's as a number where that's an int or a float, and an int as
+# the enum's where it's one
+func _kept_as(r: Array, type: String) -> String:
+	if type in ["int", "float"]:
+		return _number(r)[0]
+	if type.begins_with("Enum:") and r[1] == "int" and r[0] != "":
+		return "%s(%s)" % [lower.purr_of_ctx(type), r[0]]
+	return r[0]
+
+
+# `e` as a place of the type `type` takes it: the enum values written in a list or a dictionary of ints are ints
+func _numbers_in(e: Dictionary, type: String) -> Dictionary:
+	var g := PurrLower.parse_generic(type) if type.contains("[") else []
+	var numbers := g.slice(1).map(func(t: String) -> bool: return t in ["int", "float"])
+	if not true in numbers:
+		return e
+	var item := func(i: Dictionary, number: bool) -> Dictionary:
+		return {"k": "number", "e": i, "line": i.get("line", 0), "col": i.get("col", 0)} if number and i.k in ["attr", "name", "call", "paren", "ternary", "index"] else i
+	if e.k == "array" and g.size() == 2:
+		return e.merged({"items": e.items.map(func(i: Dictionary) -> Dictionary: return item.call(i, true))}, true)
+	if e.k == "dictionary" and g.size() == 3:
+		return e.merged({"pairs": e.pairs.map(func(p: Array) -> Array: return [item.call(p[0], numbers[0]), item.call(p[1], numbers[1])])}, true)
+	return e
+
+
 func _as_player_id(r: Array) -> String:
 	if r[1] == "PlayerID" or r[0] == "default" or r[0] == "":
 		return r[0]
@@ -2248,7 +2273,7 @@ func expr(e: Dictionary, target := false) -> Array:
 		"data_make":
 			var given := PackedStringArray()
 			for f in e.fields:
-				var v: String = expr(f[1])[0]
+				var v := _kept_as(expr(f[1]), lower.shared_types.get(e.type, {}).get("fields", {}).get(f[0], ""))
 				if v == "":
 					return ["", ""]
 				given.append("%s = %s" % [PurrLower.word(f[0]), v])
@@ -2274,6 +2299,8 @@ func expr(e: Dictionary, target := false) -> Array:
 		"paren":
 			var r := expr(e.e)
 			return ["(" + r[0] + ")", r[1]]
+		"number":
+			return _number(expr(e.e))
 		"unary":
 			var op: String = {"not": "!", "!": "!", "-": "-", "+": "+"}.get(e.op, e.op)
 			var r := _truth(expr(e.e), true) if op == "!" else _there(expr(e.e))
@@ -2282,6 +2309,8 @@ func expr(e: Dictionary, target := false) -> Array:
 			if op == "-" and r[1] == "PlayerID":
 				_player_arith_err(e, "-")
 				return ["", ""]
+			if op in ["-", "~"]:
+				r = _number(r)
 			if op == "-" and r[0].begins_with("-"):
 				return ["-(" + r[0] + ")", r[1]]
 			if op == "!" and r[0].begins_with("!") and r[0].substr(1).is_valid_identifier():
@@ -2301,6 +2330,9 @@ func expr(e: Dictionary, target := false) -> Array:
 			if e.has("data"):   # an object, or null: a local given the one or the other
 				a[1] = e.data
 				lower.purr_of_ctx(a[1])
+			elif a[1] != b[1] and (a[1].begins_with("Enum:") or b[1].begins_with("Enum:")):
+				a = _number(a)
+				b = _number(b)
 			if (_ahead.size() > from or e.has("data")) and a[0] != "" and b[0] != "" and lower.purr_of_ctx(a[1]) != "":
 				# What a side needs ahead runs only where that side is the one taken
 				var lines_a := _ahead.slice(from, second)
@@ -2359,6 +2391,8 @@ func expr(e: Dictionary, target := false) -> Array:
 					_record_slot(e.obj, o[1], "Dictionary[%s, ?]" % idx[1])
 				elif k_ctx == "PlayerID" and idx[1] == "int":
 					idx = [_as_player_id(idx), "PlayerID"]
+				else:
+					idx = [_kept_as(idx, k_ctx), k_ctx]
 				return ["%s[%s]" % [o[0], idx[0]], v_ctx]
 			if o[1] == "String":
 				if target:
@@ -2377,11 +2411,15 @@ func expr(e: Dictionary, target := false) -> Array:
 				items_r.append(r)
 				if elem == "" or (elem == "int" and r[1] == "float"):   # `[1, 2.5]`: floats
 					elem = r[1]
+				elif elem != r[1] and "Enum:" in [elem.left(5), r[1].left(5)] and _number([elem, elem])[1] in ["int", "float"] and _number(r)[1] in ["int", "float"]:
+					elem = "float" if "float" in [elem, r[1]] else "int"   # `[Mood.CHASE, 7]`: ints
 				else:
 					elem = PurrLower.merge_player_type(elem, r[1])
 			var parts := PackedStringArray()
 			for r in items_r:
-				parts.append(_as_player_id(r) if elem == "PlayerID" and r[1] == "int" else r[0])
+				parts.append(_as_player_id(r) if elem == "PlayerID" and r[1] == "int" else (_number(r)[0] if elem in ["int", "float"] else r[0]))
+			e["texts"] = parts   # (PurrLowerLists.sought)
+			e["types"] = PackedStringArray(items_r.map(func(r: Array) -> String: return r[1]))
 			return ["[%s]" % ", ".join(parts), "Array[%s]" % elem]
 		"dictionary":
 			if e.pairs.is_empty():
@@ -2402,6 +2440,17 @@ func expr(e: Dictionary, target := false) -> Array:
 		return ["", ""]
 	err(e, "PGD0013", "Unsupported simulated expression. Move local work to `Simulated.view(func(): ...)` or `_process`.")
 	return ["", ""]
+
+
+# Whether `x + 1 in list` needs its left side worked out ahead: Godot does that first, and Purr's `list.Contains(x + 1)`
+# the list, which tells where a function that one of the two calls changes the other. A variable alone is read last in both
+func _in_order(e: Dictionary) -> bool:
+	if PurrLowerLists.written(e.l).k in ["name", "num", "str", "bool", "null"]:
+		return false
+	if _runs_code(e.r):
+		return not _settled(e.l, {}, [e.r])
+	var list := PurrLowerLists.written(e.r)
+	return list.k == "array" and _runs_code(e.l) and not list.items.all(func(i: Dictionary) -> bool: return _settled(i, {}, [e.l]))
 
 
 func _binary(e: Dictionary) -> Array:
@@ -2426,6 +2475,8 @@ func _binary(e: Dictionary) -> Array:
 			return placed
 	if op == "%" and e.l.k == "str":
 		return _format(e)
+	if op == "in" and PurrLowerLists.is_range(e.r):
+		return PurrLowerLists.in_range(self, e)
 	var truth: bool = op in ["&&", "||"]
 	var l := _truth(expr(e.l), true) if truth else _there(expr(e.l))
 	var from := _ahead.size()
@@ -2433,7 +2484,7 @@ func _binary(e: Dictionary) -> Array:
 	var r := _truth(expr(e.r), true) if truth else _there(expr(e.r))
 	if l[0] == "" or r[0] == "":
 		return ["", ""]
-	if not truth and _put > put:
+	if not truth and (_put > put or op == "in" and _in_order(e)):
 		l = _kept_before(l, e, from, "left")
 	if truth and _ahead.size() > from:   # what the right side needs ahead runs only where the left lets it
 		var both := "both__%d_%d" % [e.line, e.col]
@@ -2456,6 +2507,10 @@ func _binary(e: Dictionary) -> Array:
 		return [("!" if op == "==" else "") + l[0], "bool"]
 	if op in ["==", "!="] and [l[1], r[1]].has("Null") and (l[1].begins_with("Entity") or r[1].begins_with("Entity")):
 		return [("!" if op == "==" else "") + _exists(l[0] if r[1] == "Null" else r[0]), "bool"]
+	# Two of one enum are compared as they are, and one with an int as the enum's (below)
+	if not op in ["==", "!=", "<", ">", "<=", ">=", "in"] or (l[1] != r[1] and op != "in" and not (op in ["==", "!="] and "int" in [l[1], r[1]])):
+		l = _number(l)
+		r = _number(r)
 	if op == "**":
 		if "PlayerID" in [l[1], r[1]]:
 			_player_arith_err(e, "**")
@@ -2465,6 +2520,9 @@ func _binary(e: Dictionary) -> Array:
 		return ["Math.Pow(%s, %s)" % [l[0], r[0]], "float"]
 	if op == "in":
 		if r[1].begins_with("Array["):
+			r = PurrLowerLists.sought(self, e.r, r, e.l, l)
+			if r[0] == "":
+				return r
 			var elem_ctx: String = PurrLower.parse_generic(r[1])[1]
 			if PurrLowerRects.TYPES.has(elem_ctx):
 				return ["(%s >= 0)" % PurrLowerRects.found(self, r[0], elem_ctx, l[0]), "bool"]
@@ -2476,7 +2534,7 @@ func _binary(e: Dictionary) -> Array:
 				_record_slot(e.r, r[1], "Array[%s]" % l[1])
 			elif elem_ctx == "PlayerID" and l[1] == "int":
 				return ["%s.Contains(%s)" % [r[0], _as_player_id(l)], "bool"]
-			return ["%s.Contains(%s)" % [r[0], l[0]], "bool"]
+			return ["%s.Contains(%s)" % [r[0], _kept_as(l, elem_ctx)], "bool"]
 		if r[1].begins_with("Dictionary["):
 			var k_ctx: String = PurrLower.parse_generic(r[1])[1]
 			if (k_ctx == "int" or k_ctx == "?") and l[1] == "PlayerID":
@@ -2485,9 +2543,12 @@ func _binary(e: Dictionary) -> Array:
 				_record_slot(e.r, r[1], "Dictionary[%s, ?]" % l[1])
 			elif k_ctx == "PlayerID" and l[1] == "int":
 				return ["%s.Has(%s)" % [r[0], _as_player_id(l)], "bool"]
-			return ["%s.Has(%s)" % [r[0], l[0]], "bool"]
+			return ["%s.Has(%s)" % [r[0], _kept_as(l, k_ctx)], "bool"]
 		if r[1] == "String":
 			return ["%s.Contains(%s)" % [r[0], l[0]], "bool"]
+		if r[1] in ["EmptyArray", "EmptyDictionary"]:
+			err(e.r, "PGD0014", "This is empty, so nothing is ever in it.")
+			return ["", ""]
 		err(e, "PGD0014", "`in` needs an `Array[T]`, `Dictionary[K, V]` or `String`. This is a %s." % r[1])
 		return ["", ""]
 	if op == "%" and l[1] == "String":
@@ -2634,7 +2695,8 @@ func _other_assign(s: Dictionary, pad: String, out: Array) -> bool:
 		return true
 	elif part == "" and s.op == "=" and f_ctx == "PlayerID" and v[1] == "int":
 		v = [_as_player_id(v), "PlayerID"]
-	out.append({"text": pad + _edited(cls, o[0], "edited.%s%s %s %%s;" % [t.name, part, s.op], [v[0]]), "line": s.line})
+	var given_to: String = _kept_as(v, f_ctx) if part == "" and s.op == "=" else _number(v)[0]
+	out.append({"text": pad + _edited(cls, o[0], "edited.%s%s %s %%s;" % [t.name, part, s.op], [given_to]), "line": s.line})
 	return true
 
 
@@ -3248,8 +3310,7 @@ func _input_call(e: Dictionary, own: String, text: String, name: String) -> Arra
 		var r := expr(e.args[i])
 		if r[0] == "":
 			return ["", ""]
-		_check_enum_number(e.args[i], lower.param_ctx_type(given.name, name, i, f.params[i].type), r[1])
-		texts.append(r[0])
+		texts.append(_kept_as(r, lower.param_ctx_type(given.name, name, i, f.params[i].type)))
 	texts.append_array(_defaults(e, f, given.name))
 	return ["%s_%s(%s)" % [given.name, name, ", ".join(texts)], lower.ret_ctx_type(given.name, name, f.ret) if f.ret != "" else "void"]
 
@@ -4010,6 +4071,8 @@ func _called(e: Dictionary) -> Array:
 			for i in args.size():
 				args[i] = _kept_before(args[i], e.args[i], from, "before")
 		args.append(r)
+	if callee.k == "name" and (MATH.has(name) or not PurrLowerMath.of(name).is_empty() or name in ["float", "floori", "ceili", "Vector2", "Vector3", "Vector2i", "Vector3i"]):
+		args = args.map(_number)
 	var texts := PackedStringArray()
 	for a in args:
 		texts.append(a[0])
@@ -4676,6 +4739,7 @@ func _exists(entity: String) -> String:
 # What GDScript takes as a condition: a number or a vector is true where it isn't zero, a node where it's there, a
 # String where it has text. `inside`: as a part of a longer one
 func _truth(r: Array, inside := false) -> Array:
+	r = _number(r)
 	if r[0] != "" and r[1].begins_with("Entity"):
 		return [_exists(r[0]), "bool"]
 	if r[0] != "" and (r[1] in ["int", "float", "String"] or r[1].begins_with("Vector")):
@@ -5104,7 +5168,6 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 	for ai in call_args.size():
 		if ai < found.params.size():
 			var p_ctx := lower.param_ctx_type(cls, found.name, ai, found.params[ai].type)
-			_check_enum_number(e.args[ai], p_ctx, call_args[ai][1])
 			if PurrLower.has_player_type(call_args[ai][1]) and PurrLower.merge_player_type(p_ctx, call_args[ai][1]) != p_ctx:
 				if not planning:
 					for v in variants:
@@ -5114,6 +5177,8 @@ func _other_call(e: Dictionary, o: String, other: String, name: String, texts: P
 							lower.note_player("param:%s.%s.%d" % [v[0], v[1].name, ai], vc_t, call_args[ai][1])
 			elif p_ctx == "PlayerID" and call_args[ai][1] == "int":
 				adj_texts[ai] = _as_player_id(call_args[ai])
+			else:
+				adj_texts[ai] = _kept_as([adj_texts[ai], call_args[ai][1]], p_ctx)
 	for ai in lower.written_params(cls, found.name):
 		if ai < e.args.size():
 			adj_texts[ai] = _handed_itself(e.args[ai], lower.param_ctx_type(cls, found.name, ai, found.params[ai].type), found)[0]
@@ -5196,12 +5261,13 @@ func _given(e: Dictionary, f: Dictionary, cls: String) -> Array:
 				if not written.has(i):
 					texts[i] = _kept_before([texts[i], lower.param_ctx_type(cls, f.name, i, f.params[i].type)], e.args[i], from, "before")[0]
 		var code: String = ar[0]
-		_check_enum_number(e.args[ai], p_ctx, ar[1])
 		if PurrLower.has_player_type(ar[1]) and PurrLower.merge_player_type(p_ctx, ar[1]) != p_ctx:
 			if not planning:
 				lower.note_player("param:%s.%s.%d" % [cls, f.name, ai], p_ctx, ar[1])
 		elif p_ctx == "PlayerID" and ar[1] == "int":
 			code = _as_player_id(ar)
+		else:
+			code = _kept_as(ar, p_ctx)
 		texts.append(code)
 	return texts + _defaults(e, f, cls)
 
@@ -5338,6 +5404,8 @@ func _emit_signal(e: Dictionary, target: String, sig: String, args: Array) -> Ar
 				lower.note_player("signal:%s.%d" % [sig, i], p_ctx, args[i][1])
 		elif p_ctx == "PlayerID" and args[i][1] == "int":
 			code = _as_player_id(args[i])
+		else:
+			code = _kept_as(args[i], p_ctx)
 		fields.append("%s = %s" % [PurrLower.word(s.params[i].name), code])
 	if target == "":
 		return ["Send(Godot.Signals.%s { %s })" % [sig, ", ".join(fields)], "void"]
@@ -5512,6 +5580,32 @@ func _is_sim_member(id: String) -> bool:
 	return false
 
 
+# Whether a view leaves the match's nodes as they are: one freed there, or a scene of a simulated script's made there,
+# would be this machine's alone, which is said
+func _view_keeps(toks: Array, lam_locals: Dictionary, fn_label: String) -> bool:
+	var typed := {}
+	for name: String in locals:
+		var type := str(locals[name])
+		typed[name] = type.substr(7) if type.begins_with("Entity:") else ""
+	for name: String in sys_params:
+		typed[name] = sys_params[name].get("cls", "")
+	for name: String in lam_locals:
+		typed[name] = ""
+	for i in toks.size() - 1:
+		var t: Dictionary = toks[i]
+		if t.k != "ident" or toks[i + 1].text != "(":
+			continue
+		if t.text in PurrLower.FREES:
+			var whose := lower.freed(info.get("name", ""), toks, i, typed, {}, {})
+			if whose != "":
+				err(t, "PGD0099", "`%s` in `Simulated.%s` would only free this machine's copy of %s, and the match brings it back. Free it before the view." % [t.text, fn_label, whose])
+				return false
+		elif t.text == "instantiate" and i + 4 < toks.size() and toks[i + 2].text == ")" and toks[i + 3].text == "as" and lower._classes.has(toks[i + 4].text):
+			err(t, "PGD0099", "`Simulated.%s` can't add a `%s` to the match. Add it before the view, or instantiate a scene with no simulated script." % [fn_label, toks[i + 4].text])
+			return false
+	return true
+
+
 func _view_call(e: Dictionary, verified: bool) -> Array:
 	var fn_label := "view_verified" if verified else "view"
 	if worker:
@@ -5533,6 +5627,8 @@ func _view_call(e: Dictionary, verified: bool) -> Array:
 	for k in toks.size():
 		if toks[k].k == "kw" and toks[k].text in ["var", "for"] and k + 1 < toks.size() and toks[k + 1].k == "ident":
 			lam_locals[toks[k + 1].text] = true
+	if not _view_keeps(toks, lam_locals, fn_label):
+		return ["", ""]
 	var captures := []       # [{key, param, expr_text, purr}]
 	var cap_by_key := {}     # key -> param
 	var replacements := []   # [{start, end, text}]
@@ -6089,6 +6185,12 @@ func _string_method(e: Dictionary, recv: String, name: String, args: Array, text
 
 
 func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, args: Array, texts: PackedStringArray, recv_node := {}) -> Array:
+	if name in ["has", "find", "rfind", "count"] and args.size() > 0 and not recv_node.is_empty():
+		var held := PurrLowerLists.sought(self, recv_node, [recv, arr_type], e.args[0], args[0])
+		if held[0] == "":
+			return held
+		recv = held[0]
+		arr_type = held[1]
 	var g := PurrLower.parse_generic(arr_type)
 	var elem_ctx: String = g[1]
 	var elem_purr := lower.purr_of_ctx(elem_ctx)
@@ -6105,9 +6207,7 @@ func _array_method(e: Dictionary, recv: String, arr_type: String, name: String, 
 				_record_slot(recv_node, arr_type, "Array[%s]" % a[1])
 		elif elem_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
-		elif elem_ctx == "int" and a[1].begins_with("Enum:"):
-			return "int(%s)" % texts[idx]
-		return texts[idx]
+		return _kept_as([texts[idx], a[1]], elem_ctx)
 	match name:
 		"size":
 			return ["%s.count" % recv, "int"]
@@ -6203,9 +6303,7 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 				_record_slot(recv_node, dict_type, "Dictionary[%s, ?]" % a[1])
 		elif k_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
-		elif k_ctx == "int" and a[1].begins_with("Enum:"):
-			return "int(%s)" % texts[idx]
-		return texts[idx]
+		return _kept_as([texts[idx], a[1]], k_ctx)
 	var val_arg := func(idx: int) -> String:
 		var a: Array = args[idx]
 		if (v_ctx == "int" or v_ctx == "?") and a[1] == "PlayerID":
@@ -6219,9 +6317,7 @@ func _dict_method(e: Dictionary, recv: String, dict_type: String, name: String, 
 				_record_slot(recv_node, dict_type, "Dictionary[?, %s]" % a[1])
 		elif v_ctx == "PlayerID" and a[1] == "int":
 			return _as_player_id(a)
-		elif v_ctx == "int" and a[1].begins_with("Enum:"):
-			return "int(%s)" % texts[idx]
-		return texts[idx]
+		return _kept_as([texts[idx], a[1]], v_ctx)
 	match name:
 		"size":
 			return ["%s.count" % recv, "int"]

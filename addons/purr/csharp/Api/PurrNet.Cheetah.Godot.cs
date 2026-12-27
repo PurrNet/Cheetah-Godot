@@ -9,6 +9,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using Godot;
 
 namespace PurrNet.Cheetah
@@ -214,6 +215,27 @@ namespace PurrNet.Cheetah
         public static float T => PurrGodotBridge.T();
     }
 
+    /// <summary>How a call of <c>Session.JoinAsync</c>, <c>OpenAsync</c> or <c>ConnectToAsync</c> went.</summary>
+    public readonly struct SessionResult
+    {
+        /// <summary>Whether this machine is in the match, or others can join the one it opened.</summary>
+        public bool Ok { get; }
+        /// <summary>Why it failed. <c>Left</c> if another <c>Session</c> call took its place.</summary>
+        public DisconnectReason Reason { get; }
+        /// <summary>Why it failed, in words to show the player. "" if there is nothing to add.</summary>
+        public string Message { get; }
+        /// <summary>The code others join the match with. "" for a match without one.</summary>
+        public string Room { get; }
+
+        internal SessionResult(bool ok, DisconnectReason reason, string message, string room)
+        {
+            Ok = ok;
+            Reason = reason;
+            Message = message;
+            Room = room;
+        }
+    }
+
     /// <summary>The state of time travel and replay (<see cref="Session.Travel"/>).</summary>
     public struct TravelInfo
     {
@@ -259,14 +281,87 @@ namespace PurrNet.Cheetah
         public static bool Unban(PlayerID player) => PurrGodotBridge.SessionRequest(14, "", (int)player.Id);
 
         /// <summary>
+        /// Joins the room with this code, like <c>Join</c>, and tells you how it went. A join that fails returns a result with
+        /// <c>Ok</c> false and why in <c>Message</c>: it never throws. <c>Disconnected</c> is raised for it too.
+        /// <code>var result = await Session.JoinAsync(code);
+        /// if (!result.Ok) status.Text = result.Message;</code>
+        /// </summary>
+        public static Task<SessionResult> JoinAsync(string code) => PurrGodotBridge.SessionRequestAsync(2, code);
+
+        /// <summary>
+        /// Lets others join this match, like <c>Open</c>, and returns once they can, with the code in <c>Room</c>.
+        /// </summary>
+        public static Task<SessionResult> OpenAsync(int port = 0) => PurrGodotBridge.SessionRequestAsync(5, "", port);
+
+        /// <summary>
+        /// Connects directly to a match, like <c>ConnectTo</c>, and tells you how it went, like <c>JoinAsync</c>.
+        /// </summary>
+        public static Task<SessionResult> ConnectToAsync(string address, int port = 7777) => PurrGodotBridge.SessionRequestAsync(3, address, port);
+
+        /// <summary>
+        /// Every player in the match, this machine's included. Empty when this machine is in no match.
+        /// </summary>
+        public static IReadOnlyList<PlayerID> Players => PurrGodotBridge.SessionPlayers();
+
+        /// <summary>
+        /// Raised once this machine is in a match, the one it starts by itself included. <c>Players</c> already has everyone
+        /// in it. Remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// </summary>
+        public static event Action Connected
+        {
+            add { PurrGodotBridge.SessionConnected += value; PurrGodotBridge.HearSession("Connected"); }
+            remove => PurrGodotBridge.SessionConnected -= value;
+        }
+
+        /// <summary>
         /// Raised when this machine leaves a match, is removed from it, or can't join it. The message is "" if there is
         /// nothing to add. Use it from plain code like a menu, and remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
         /// <code>Session.Disconnected += (reason, message) =&gt; { if (reason == DisconnectReason.Denied) why.Text = message; };</code>
         /// </summary>
         public static event Action<DisconnectReason, string> Disconnected
         {
-            add => PurrGodotBridge.HearDisconnects(value, true);
-            remove => PurrGodotBridge.HearDisconnects(value, false);
+            add { PurrGodotBridge.SessionDisconnected += value; PurrGodotBridge.HearSession("Disconnected"); }
+            remove => PurrGodotBridge.SessionDisconnected -= value;
+        }
+
+        /// <summary>
+        /// Raised when <c>Room</c> changes: with the code once others can join, and with "" once they can't.
+        /// Remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// <code>Session.RoomChanged += room =&gt; code.Text = room;</code>
+        /// </summary>
+        public static event Action<string> RoomChanged
+        {
+            add { PurrGodotBridge.SessionRoomChanged += value; PurrGodotBridge.HearSession("RoomChanged"); }
+            remove => PurrGodotBridge.SessionRoomChanged -= value;
+        }
+
+        /// <summary>
+        /// Raised when another player joins the match this machine is in. Those who were there before this machine are in
+        /// <c>Players</c> once <c>Connected</c> is raised. Remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// </summary>
+        public static event Action<PlayerID> PlayerJoined
+        {
+            add { PurrGodotBridge.SessionPlayerJoined += value; PurrGodotBridge.HearSession("PlayerJoined"); }
+            remove => PurrGodotBridge.SessionPlayerJoined -= value;
+        }
+
+        /// <summary>
+        /// Raised when another player leaves the match this machine is in. Remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// </summary>
+        public static event Action<PlayerID> PlayerLeft
+        {
+            add { PurrGodotBridge.SessionPlayerLeft += value; PurrGodotBridge.HearSession("PlayerLeft"); }
+            remove => PurrGodotBridge.SessionPlayerLeft -= value;
+        }
+
+        /// <summary>
+        /// Raised when another machine takes over the match, as its host left: true if it's this one. A Consensus room has no
+        /// host, so it's never raised in one. Remove the handler (<c>-=</c>) in <c>_ExitTree</c>.
+        /// </summary>
+        public static event Action<bool> HostChanged
+        {
+            add { PurrGodotBridge.SessionHostChanged += value; PurrGodotBridge.HearSession("HostChanged"); }
+            remove => PurrGodotBridge.SessionHostChanged -= value;
         }
 
         /// <summary>
@@ -592,6 +687,13 @@ namespace PurrNet.Cheetah
     public interface IShownOnce
     {
         bool PurrPlay(int line, ref ShownValues values);
+    }
+
+    // A class with lines that follow its fields: the ones whose fields changed run, or all of them where `first`
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public interface IShownKept
+    {
+        void PurrShow(bool first);
     }
 
     [EditorBrowsable(EditorBrowsableState.Never)]

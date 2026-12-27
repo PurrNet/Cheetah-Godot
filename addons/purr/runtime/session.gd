@@ -2,6 +2,8 @@
 ##   Session.open()                             # opens this match, and Session.room holds its code
 ##   Session.open(7777)                         # also listens on UDP port 7777
 ##   Session.join(code)                         # joins a room by code, or "<address>:<port>" on Godot's UDP
+##   var result := await Session.join_async(code)   # the same, and tells you how it went
+##   if not result.ok: label.text = result.message
 ##   Session.connect_to("192.168.1.20", 7777)   # connects directly to a host (godot_network = false)
 ##   Session.connect_to("192.168.1.20/0", 7777) # creates a match on a dedicated server
 ##   Session.leave()                            # leaves the current match
@@ -26,16 +28,78 @@ enum Reason {
 	# </embed_api>
 }
 
+## How a call of `join_async`, `open_async` or `connect_to_async` went.
+class _Result extends RefCounted:
+	## Whether this machine is in the match, or others can join the one it opened.
+	var ok := false
+	## Why it failed. `LEFT` if another Session call took its place.
+	var reason := Reason.FAILED
+	## Why it failed, in words to show the player. "" if there is nothing to add.
+	var message := ""
+	## The code others join the match with. "" for a match without one.
+	var room := ""
+
+	signal _told
+	var _over := false
+
+	func _tell(ok_: bool, reason_: Reason, message_: String, room_: String) -> void:
+		ok = ok_
+		reason = reason_
+		message = message_
+		room = room_
+		_over = true
+		_told.emit()
+
+
+## Emitted once this machine is in a match, the one it starts by itself included. `players` already has everyone in it.
+static var connected: Signal:
+	get:
+		return _signal(&"connected")
+
+
 ## Emitted when this machine leaves a match, is removed from it, or can't join it. `message` is "" if there is nothing to add.
 ##   Session.disconnected.connect(func(reason: Session.Reason, message: String):
 ##       if reason == Session.Reason.DENIED: login.show_error(message))
 static var disconnected: Signal:
 	get:
+		return _signal(&"disconnected")
+
+
+## Emitted when `room` changes: with the code once others can join, and with "" once they can't.
+##   Session.room_changed.connect(func(room: String): code_label.text = room)
+static var room_changed: Signal:
+	get:
+		return _signal(&"room_changed")
+
+
+## Emitted when another player joins the match this machine is in, with their number. Those who were there before
+## this machine are in `players` once `connected` is emitted.
+##   Session.player_joined.connect(func(player: int): add_row(player))
+static var player_joined: Signal:
+	get:
+		return _signal(&"player_joined")
+
+
+## Emitted when another player leaves the match this machine is in, with their number.
+static var player_left: Signal:
+	get:
+		return _signal(&"player_left")
+
+
+## Emitted when another machine takes over the match, as its host left. `here` is true if it's this one.
+## A Consensus room has no host, so it's never emitted in one.
+static var host_changed: Signal:
+	get:
+		return _signal(&"host_changed")
+
+
+## The number of every player in the match, this machine's included. Empty when this machine is in no match.
+static var players: Array[int]:
+	get:
 		var runner: Variant = _runner()
 		if runner == null:
-			push_error("Purr: Session.disconnected isn't there, as " + Simulated._no_runner())
-			return Signal()
-		return runner.disconnected
+			return []
+		return runner.players
 
 
 ## What others join with: a room code, or "<address>:<port>" on Godot's UDP. A guest can read the joined code once connected.
@@ -55,6 +119,13 @@ static func open(port: int = 0) -> bool:
 	return _ask(PurrRunner.Request.OPEN, "", port)
 
 
+## Lets others join this match, like `open`, and returns once they can, with the code in `result.room`.
+##   var result := await Session.open_async()
+##   code_label.text = result.room if result.ok else result.message
+static func open_async(port: int = 0) -> _Result:
+	return await _ask_async(PurrRunner.Request.OPEN, "", port)
+
+
 ## Stops new players from joining. Players already in the match stay.
 static func close() -> bool:
 	return _ask(PurrRunner.Request.CLOSE)
@@ -65,9 +136,22 @@ static func join(code: String) -> bool:
 	return _ask(PurrRunner.Request.JOIN, code)
 
 
+## Joins the room with `code`, like `join`, and tells you how it went. A join that fails returns a result with `ok` false
+## and why in `message`. `disconnected` is emitted for it too.
+##   var result := await Session.join_async(code)
+##   if not result.ok: label.text = result.message
+static func join_async(code: String) -> _Result:
+	return await _ask_async(PurrRunner.Request.JOIN, code)
+
+
 ## Connects directly to a match at `address` and `port`. Add "/0" to the address to create one on a dedicated server.
 static func connect_to(address: String, port: int = 7777) -> bool:
 	return _ask(PurrRunner.Request.CONNECT, address, port)
+
+
+## Connects directly to a match, like `connect_to`, and tells you how it went, like `join_async`.
+static func connect_to_async(address: String, port: int = 7777) -> _Result:
+	return await _ask_async(PurrRunner.Request.CONNECT, address, port)
 
 
 ## Leaves this match and starts a fresh solo match.
@@ -177,6 +261,29 @@ static func inspect_packet() -> PackedByteArray:
 static func _runner() -> Node:
 	var tree := Engine.get_main_loop() as SceneTree
 	return tree.root.get_node_or_null("Purr") if tree else null
+
+
+static func _signal(called: StringName) -> Signal:
+	var runner := _runner()
+	if runner == null:
+		push_error("Purr: Session.%s isn't there, as %s" % [called, Simulated._no_runner()])
+		return Signal()
+	return Signal(runner, called)
+
+
+static func _ask_async(kind: int, text := "", number := 0) -> _Result:
+	var result := _Result.new()
+	var runner: Variant = _runner()
+	if runner == null:
+		result.message = "Session can't reach a match, as " + Simulated._no_runner()
+		push_error("Purr: " + result.message)
+		return result
+	runner.ask(kind, text, number, result._tell)
+	if not result._over:
+		await result._told
+	if result.ok and result.room == "" and kind == PurrRunner.Request.JOIN:
+		result.room = room   # Some transports only report the code on the host
+	return result
 
 
 static func _ask(kind: int, text := "", number := 0) -> bool:

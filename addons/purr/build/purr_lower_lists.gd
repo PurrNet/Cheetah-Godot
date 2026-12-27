@@ -9,6 +9,11 @@ extends RefCounted
 ## The methods that take a function, and how many values it gets
 const TAKES_FUNCTION := {"filter": 1, "map": 1, "any": 1, "all": 1, "find_custom": 1, "reduce": 2, "sort_custom": 2}
 
+const RANGE_TAKES := "`range` takes an end, a start and an end, or a start, an end and a step: `range(0, 10, 2)`."
+
+# The types `==` compares by value, whose lists never have one of another
+const VALUES: Array[String] = ["bool", "int", "float", "String", "Vector2", "Vector2i", "Vector3", "Vector3i", "Color", "Quaternion"]
+
 # {T} the element's Purr type, {N} its name in a function's; {less} whether `a` is below `b`
 const WRITTEN := {
 	"AppendAll": """    void AppendAll_{N}(mut List<{T}> list, List<{T}> more)
@@ -335,3 +340,118 @@ static func _applied(ctx: PurrLowerCtx, fn: Dictionary, name: String, given: Arr
 		r = ctx._truth(r, true)
 	ctx._unbind(had)
 	return r
+
+## An expression without the brackets around it
+static func written(e: Dictionary) -> Dictionary:
+	return written(e.e) if e.k == "paren" else e
+
+
+static func is_range(e: Dictionary) -> bool:
+	e = written(e)
+	return e.k == "call" and e.callee.k == "name" and e.callee.id == "range"
+
+
+## `what` looked for in `list` (each [its Purr, its type], and `e` and `at` where they're written): the list as Purr
+## takes it, or ["", ""] where Godot never finds one there and a problem says so: a list tells an int from a float,
+## which `==` doesn't
+static func sought(ctx: PurrLowerCtx, at: Dictionary, list: Array, e: Dictionary, what: Array) -> Array:
+	var there := written(at)
+	var held: String = PurrLower.parse_generic(list[1])[1]
+	if there.k != "array":
+		if held != "float" and _apart(what[1], held):   # (an `Array[float]` makes the int looked for a float)
+			ctx.err(e, "PGD0014", "%s is %s and this list holds %ss%s" % [_named(ctx, e), _a(what[1]), held, _never(ctx, e, what[1], held, _named(ctx, e))])
+			return ["", ""]
+		return list
+	if what[1] == "PlayerID" and held == "int":   # `player in [1, 2]`
+		return ["[%s]" % ", ".join(Array(there.texts).map(func(text: String) -> String: return ctx._as_player_id([text, "int"]))), "Array[PlayerID]"]
+	for i in there.items.size():
+		var type: String = there.types[i]
+		if _apart(what[1], type):
+			var item: Dictionary = there.items[i]
+			ctx.err(item, "PGD0014", "%s is %s and %s is %s%s" % [_named(ctx, e), _a(what[1]), _named(ctx, item).replace("This", "this"), _a(type), _never(ctx, item, type, _plain(what[1]), _named(ctx, e))])
+			return ["", ""]
+	return list
+
+
+static func _apart(a: String, b: String) -> bool:
+	return _plain(a) != _plain(b) and _plain(a) in VALUES and _plain(b) in VALUES
+
+
+# An enum's value is an int
+static func _plain(type: String) -> String:
+	return "int" if type.begins_with("Enum:") else type
+
+
+static func _a(type: String) -> String:
+	return "an int" if _plain(type) == "int" else "a " + type
+
+
+# `speed`, `-2.5`, or "This" for what's longer than a name or a number
+static func _named(ctx: PurrLowerCtx, e: Dictionary) -> String:
+	e = written(e)
+	var minus: bool = e.k == "unary" and e.op == "-" and e.e.k == "num"
+	var text: String = (e.e if minus else e).text if e.k == "num" or minus else ctx._gd_text(e)
+	return "This" if text == "it" else "`%s%s`" % ["-" if minus else "", text]
+
+
+# How a problem ends that says two types are apart: `e`, of the type `from`, as what the other is, `to`. A number with a
+# part that no int has is left, and what's looked for (`name`) is made a float
+static func _never(ctx: PurrLowerCtx, e: Dictionary, from: String, to: String, name: String) -> String:
+	var pair := [_plain(from), to]
+	pair.sort()
+	if not pair in [["float", "int"], ["Vector2", "Vector2i"], ["Vector3", "Vector3i"]]:
+		return ", so it's never there."
+	var said := ", and Godot never finds one as the other in a list%s. Write `%%s`." % (", though `==` does" if to in ["int", "float"] else "")
+	e = written(e)
+	if e.k == "num":
+		if to == "float":
+			return said % (e.text + ".0" if e.text.is_valid_int() else "float(%s)" % e.text)
+		if float(e.text) == floorf(float(e.text)):
+			return said % str(int(float(e.text)))
+		return said % ("float(%s)" % _inside(name))
+	return said % ("%s(%s)" % [to, _inside(_named(ctx, e))])
+
+
+static func _inside(name: String) -> String:
+	return "..." if name == "This" else name.trim_prefix("`").trim_suffix("`")
+
+
+## `x in range(1, 5)`: from the start up to the end, which a range leaves out. No list is made
+static func in_range(ctx: PurrLowerCtx, e: Dictionary) -> Array:
+	var args: Array = written(e.r).args
+	if args.is_empty() or args.size() > 3:
+		ctx.err(e.r, "PGD0009", RANGE_TAKES)
+		return ["", ""]
+	var runs := ctx._runs_code(e)
+	var values := PackedStringArray()   # what's looked for, then what the range is given, each worked out once and in that order, and a variable alone read last
+	for node: Dictionary in [e.l] + args:
+		var r := ctx.expr(node)
+		if r[0] == "":
+			return ["", ""]
+		if r[1] == "PlayerID":
+			ctx._player_arith_err(node, "range")
+			return ["", ""]
+		if values.is_empty() and _plain(r[1]) != "int":
+			ctx.err(node, "PGD0014", "%s is %s and a `range` holds ints, so it's never there.%s" % [_named(ctx, node), _a(r[1]), " Compare it with the ends: `%s >= 1.0 and %s < 5.0`." % [ctx._gd_text(node), ctx._gd_text(node)] if r[1] == "float" else ""])
+			return ["", ""]
+		if _plain(r[1]) != "int":
+			r = ["int(%s)" % r[0], "int"]
+		r = ctx._number(r)
+		if "(" in r[0] or (runs and not written(node).k in ["name", "num"]):
+			r[0] = ctx._kept_ahead(node, r[0], "int", "ranged")
+		values.append("(%s)" % r[0] if " " in r[0] else r[0])
+	var x := values[0]
+	var from := values[1] if args.size() > 1 else "0"
+	var to := values[2] if args.size() > 1 else values[1]
+	var step := values[3] if args.size() > 2 else "1"
+	var up := "%s >= %s && %s < %s" % [x, from, x, to]
+	var down := "%s <= %s && %s > %s" % [x, from, x, to]
+	if step == "1":
+		return ["(%s)" % up, "bool"]
+	if step.is_valid_int() and int(step) == 0:
+		ctx.err(args[2], "PGD0009", "A `range` can't have a step of 0.")
+		return ["", ""]
+	var steps := "%s %% %s == 0" % [x if from == "0" else "(%s - %s)" % [x, from], step]
+	if step.is_valid_int():
+		return ["(%s && %s)" % [up if int(step) > 0 else down, steps], "bool"]
+	return ["((%s > 0 ? %s : %s < 0 && %s) && %s)" % [step, up, step, down, steps], "bool"]

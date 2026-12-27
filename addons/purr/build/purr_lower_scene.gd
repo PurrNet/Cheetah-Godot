@@ -10,9 +10,10 @@ extends RefCounted
 
 ## The lines, each a whole statement. `lower`: the PurrLower that writes bodies, shapes and joints. `nodes`: as PurrBuild
 ## describes them, a node after the one it is under. `root`: {} for a scene's fill; for what is under the root of a scene
-## code makes, {name: the root's variable, node: the root as described, owner: the text of who it was given to}, its nodes
-## put from the root's own place (PurrBuild.from_root), which the lines have as `position` and `rotation`, in 2D its axes
-## as `across` and `down`, and as `owned` whether anyone was given it.
+## code makes, {name: the root's variable, node: the root as described, owner: the text of who it was given to, size: the
+## scale its Transform has in the match}. A node of that is put from what it's under, and a body from where the root is in
+## the world, which the lines have as `position` and `rotation`, in 2D its axes as `across` and `down`, and as `owned`
+## whether anyone was given it. Their places are as described from the root's own (PurrBuild.from_root).
 ## `says`, of each node `n` (a Callable each):
 ##   held(n)          whether the match has it; what it can't have of it is said there
 ##   values(n)        the components of its classes, of its SimulatedComponent children and of its animator
@@ -49,7 +50,10 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 	var bodies := {}   # path: {name (its entity's variable), node}
 	var out := PackedStringArray()
 	var carried := []   # [the variable of a body that goes with the node above it, that node's path]
+	var by := {}       # path: the node there, for what is under it
 	if under:
+		by["."] = root.node.merged({"position": Vector2.ZERO, "angle": 0.0, "scale": root.size} if root.node.get("flat", false)
+			else {"position": Vector3.ZERO, "rotation": Quaternion.IDENTITY, "scale": root.size}, true)
 		names["."] = root.name
 		if not root.node.get("body", {}).is_empty():
 			bodies["."] = {"name": root.name, "node": {"position": Vector2.ZERO, "angle": 0.0, "body": root.node.body} if root.node.get("flat", false)
@@ -81,6 +85,16 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 			continue
 		var has_body: bool = not n.get("body", {}).is_empty()
 		var goes: bool = has_body and n.get("carried", "") != ""
+		by[n.path] = n
+		var from := n   # where its Transform puts it: under a made root, from what it's under, wherever code puts the root
+		var from_at := at
+		var from_turn := turn
+		if under and (goes or not has_body):
+			from = _from(n, by.get(PurrLowerCarried.up(n), by["."]))
+			from_at = lower._float2(from.position) if flat else lower._float3(from.position)
+			from_turn = lower._float(from.angle) if flat else lower._quat(from.rotation)
+			if not has_body:
+				parts = lower._place(from, from_at, from_turn)
 		# Its height maps, a body each, which go with this one where it goes anywhere
 		var takes: bool = (goes or n.has("moved")) and not under and n.body.shapes.any(func(s: Dictionary) -> bool: return s.kind == "HeightField")
 		if not flat and not under:   # (one under a made root is refused: PurrLower._shapes_held)
@@ -91,7 +105,7 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 		# A body a node is nested under has a Transform too, for it to be under: where the body is after each step
 		# (Godot_FollowBody). So has one that goes with the node it's under itself (PurrLowerCarried), which says where
 		if has_body and (goes or takes or above.has(n.path)):
-			parts.insert(1, lower._carried_at(n, at, turn))
+			parts.insert(1, lower._carried_at(from, from_at, from_turn))
 			lower._carries = lower._carries or not goes
 		if goes:
 			parts.append_array(["GodotCarried"] + PurrLowerCarried.sized(lower, n))
@@ -110,7 +124,8 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 		var up: String = names.get(n.get("parent", ""), root.get("name", ""))
 		var name := ""
 		if under:
-			name = "part_%d" % k
+			if not has_body or not beside.is_empty() or shaped or joined.has(n.path) or goes or above.has(n.path) or linked.has(n.path) or owned:
+				name = "part_%d" % k
 		elif has_body and (not beside.is_empty() or shaped or joined.has(n.path) or goes or takes):
 			name = "body_%d" % k
 		elif above.has(n.path) or up != "" or linked.has(n.path):
@@ -130,14 +145,14 @@ static func lines(lower: RefCounted, nodes: Array, says: Dictionary, root := {})
 		_spawned(out, says, n, its, up == "" and not goes and not on_bone and not above.has(n.path) and not joined.has(n.path) and not linked.has(n.path) and
 			not shaped and not n.get("body", {}).get("shapes", []).any(func(s: Dictionary) -> bool: return s.kind == "HeightField"))
 		if not has_body and up != "":   # (a body is where it is in the world)
-			out.append("%s.SetParent(%s);%s" % [name, up, "" if under else " // where it is, under " + n.parent])
+			out.append("%s.SetParent(%s);%s" % [name, up + ", false" if under else up, "" if under else " // where it is, under " + n.parent])
 		if goes:
 			carried.append([name, n.carried])
 		if owned:
 			out.append(_given(name, root))
 	for its: Array in carried:   # Once all are there: a C# game's scenery is spawned before what carries it
 		if names.has(its[1]):
-			out.append("%s.SetParent(%s);%s" % [its[0], names[its[1]], "" if under else " // it goes with " + its[1]])
+			out.append("%s.SetParent(%s);%s" % [its[0], names[its[1]] + ", false" if under else names[its[1]], "" if under else " // it goes with " + its[1]])
 	for n: Dictionary in ([root.node] if under else []) + nodes:
 		if not n.has("joint") and names.has(n.path):
 			out.append_array(says.links.call(n, names))
@@ -157,6 +172,18 @@ static func _given(name: String, root: Dictionary) -> String:
 	return "if (owned) %s.Add(Owner { player = %s });" % [name, root.owner]
 
 
+# A node of a made scene as it's put from another of its, `above`, both described from the scene's root
+static func _from(n: Dictionary, above: Dictionary) -> Dictionary:
+	if above.get("path", "") == "." and above.scale == (Vector2.ONE if n.get("flat", false) else Vector3.ONE):
+		return n
+	if n.get("flat", false):
+		var at := Transform2D(above.angle, above.scale, 0.0, above.position).affine_inverse() * Transform2D(n.angle, n.scale, 0.0, n.position)
+		return n.merged({"position": at.origin, "angle": at.get_rotation(), "scale": at.get_scale()}, true)
+	var at := Transform3D(Basis(above.rotation).scaled_local(above.scale), above.position).affine_inverse() \
+		* Transform3D(Basis(n.rotation).scaled_local(n.scale), n.position)
+	return n.merged({"position": at.origin, "rotation": at.basis.get_rotation_quaternion(), "scale": at.basis.get_scale()}, true)
+
+
 ## Where a 2D node under a made scene's root goes, by the root's axes
 static func under_2d(lower: RefCounted, at: Vector2) -> String:
 	return "position + across * %s + down * %s" % [lower._float(at.x), lower._float(at.y)]
@@ -164,6 +191,37 @@ static func under_2d(lower: RefCounted, at: Vector2) -> String:
 
 ## The lines that say those axes, where the root is put at `position`, turned by `rotation`
 const AXES := ["var across = float2(Math.Cos(rotation), Math.Sin(rotation));", "var down = float2(-across.y, across.x);"]
+
+## Where what code makes under another node is in the world, as Godot's tree has it: a body is placed there. `above` a node
+## with no Transform (none, or a body) puts it nowhere else
+static func put_under(flat: bool) -> String:
+	return (PUT_UNDER_2D if flat else PUT_UNDER_3D).replace("\r", "")
+
+
+const PUT_UNDER_3D := """// Where what is put at `position` and turned by `rotation` under another node is in the world
+void Godot_PutUnder(World world, Entity above, float3 position, quaternion rotation, out float3 at, out quaternion turn)
+{
+    at = position;
+    turn = rotation;
+    if (!world.Has<Transform>(above)) return;
+    var over = world.LocalToWorld(above);
+    float way = Math.Dot(Math.Cross(over.c0.xyz, over.c1.xyz), over.c2.xyz) < 0.0 ? -1.0 : 1.0;
+    at = over.c0.xyz * position.x + over.c1.xyz * position.y + over.c2.xyz * position.z + over.c3.xyz;
+    turn = quaternion.LookRotation(over.c2.xyz * way, over.c1.xyz * way) * rotation;
+}"""
+
+const PUT_UNDER_2D := """// Where what is put at `position` and turned by `rotation` under another node is in the world
+void Godot_PutUnder(World world, Entity above, float2 position, float rotation, out float2 at, out float turn)
+{
+    at = position;
+    turn = rotation;
+    if (!world.Has<Transform>(above)) return;
+    var over = world.LocalToWorld(above);
+    float2 across = over.c0.xy * Math.Cos(rotation) + over.c1.xy * Math.Sin(rotation);
+    at = over.c0.xy * position.x + over.c1.xy * position.y + over.c3.xy;
+    turn = Math.Atan2(across.y, across.x);
+}"""
+
 
 ## Box2D's world in Godot's 2D units: a meter is PurrLower.PIXELS_PER_METER of them, told before every step, and not in the
 ## scene's fill: a start that calls C is refused a Consensus room, and a machine that joins from a snapshot never had it

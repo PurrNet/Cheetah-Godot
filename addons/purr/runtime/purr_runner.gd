@@ -11,6 +11,8 @@ enum Log { GAME = 1, PROBLEM = 2, RELOADED = 3, STARTED_OVER = 4, NOTICE = 5, GA
 enum _Weight { LINE = 0, WARNING = 1, ERROR = 2, QUIET = 3 }
 ## purr_session_request_kind
 enum Request { START = 1, JOIN = 2, CONNECT = 3, LEAVE = 4, OPEN = 5, CLOSE = 6, KICK = 7, KICK_ALL = 8, END = 9, BAN = 13, UNBAN = 14 }
+## What became of this machine's session (purr_embed_session_kind)
+enum _Told { CONNECTED = 1, DISCONNECTED = 2, ROOM = 3, JOINED = 4, LEFT = 5, HOST = 6, ASKED = 7 }
 # </embed_api>
 
 ## How others join a match opened with no port. Consensus: no player hosts, so the match goes on when any of them
@@ -60,9 +62,19 @@ var _network: PurrUdpNetwork   # while godot_network is on: before_frame, after_
 signal frame_shown(packet: PurrPacket)
 ## Emitted for each line the game logs (Debug.Log) and each message from Purr.
 signal logged(kind: int, text: String)
+## Emitted once this machine is in a match. Same as Session.connected.
+signal connected()
 ## Emitted when this machine leaves a match, is removed from it, or can't join it. `reason` is a Session.Reason.
 ## Same as Session.disconnected.
 signal disconnected(reason: int, message: String)
+## Emitted when the code others join with changes. Same as Session.room_changed.
+signal room_changed(room: String)
+## Emitted when another player joins the match. Same as Session.player_joined.
+signal player_joined(player: int)
+## Emitted when another player leaves the match. Same as Session.player_left.
+signal player_left(player: int)
+## Emitted when another machine takes over the match. Same as Session.host_changed.
+signal host_changed(here: bool)
 ## Emitted when the game can't start. `error` says why.
 signal failed(error: String)
 ## Emitted when find_hosts finds a match on the LAN. Join it with "<address>:<port>".
@@ -81,7 +93,8 @@ var _authentication := PurrAuthentication.new()
 ## What a PurrAnimator answers this machine's own code, GDScript's and C#'s
 var _animators := preload("res://addons/purr/runtime/animator_shown.gd").new(self)
 var _guest_frame_us := -1
-var _disconnects := 0   # The status' count, as last heard
+var _asked := {}        # Each request made with ask() that isn't over yet, by its number: what hears how it went
+var _asked_early: Array[Array] = []   # ...and those of a page whose program isn't there yet: [kind, text, number, told]
 var _finder := PurrLanFinder.new()
 var _monitors: PurrProfile._Monitors   # a debug build's Debugger > Monitors (purr_profile.gd)
 
@@ -152,7 +165,7 @@ static func opens_consensus(own: HostingMode) -> bool:
 # The game's command line, its hosting mode before what `arguments` says
 func _words() -> PackedStringArray:
 	if not opens_consensus(hosting_mode):
-		return arguments
+		return PackedStringArray(["--hosting", "player"]) + arguments   # The embed's own default is Consensus
 	if godot_network and hosting_mode == HostingMode.CONSENSUS:
 		push_warning("Purr: godot_network carries the match over Godot's UDP, so Hosting Mode's Consensus isn't used. Turn one of the two off on the PurrRunner.")
 	var words := PackedStringArray(["--hosting", "consensus"])
@@ -498,8 +511,8 @@ var _part_order: Array = []
 var _nested_order: Array = []
 var _watched_set := {}   # script class names watched for changed fields
 var _want_all_last := true
-## Each script's properties that hold an Object (another node, a PackedScene), which the match's values don't go into
-## as they are
+## Each script's properties that hold an Object (another node, a PackedScene) or a list of PackedScenes, which the match's
+## values don't go into as they are
 var _object_props := {}
 ## The scripts' data classes (`class Slot:`), whose objects the match has as values
 var _data := PurrData.new()
@@ -2915,6 +2928,9 @@ func _object_props_of(script: Script) -> Dictionary:
 				if p.type == TYPE_OBJECT:
 					objects[StringName(p.name)] = p.class_name
 					objects[p.name] = p.class_name
+				elif p.type == TYPE_ARRAY and p.hint_string.get_slice(":", p.hint_string.get_slice_count(":") - 1) == "PackedScene":
+					objects[StringName(p.name)] = "PackedScene"
+					objects[p.name] = "PackedScene"
 		_object_props[script] = objects
 	return _object_props[script]
 
@@ -3349,6 +3365,7 @@ func _process(delta: float) -> void:
 		_fail(simulation.last_error())
 		simulation.close()
 		_jobs._drop_work()
+		_end_asked()
 		return
 	if step[24]:
 		_guest_frame_us = poll_us if poll_us >= 0 else Time.get_ticks_usec()
@@ -3363,8 +3380,13 @@ func _process(delta: float) -> void:
 	packet._set_header(simulation, schema, int(step[2]), int(step[3]), float(step[4]), bool(step[5]))
 	if bool(step[1]):
 		_apply_step(step)
-	if int(step[23]) != _disconnects:
-		_hear_disconnects(int(step[23]))
+	if not _asked_early.is_empty() and schema != null:
+		var early := _asked_early
+		_asked_early = []
+		for one: Array in early:
+			ask(one[0], one[1], one[2], one[3])
+	if step[23]:
+		_hear_session()
 	for slot in _frame_views:
 		for view in _frame_views[slot]:
 			if view[1]:
@@ -3377,14 +3399,36 @@ func _process(delta: float) -> void:
 		get_tree().quit()
 
 
-# Each match gone from since the last frame, with its own reason (purr_embed_disconnect_next)
-func _hear_disconnects(count: int) -> void:
-	_disconnects = count
+# What became of this machine's session since the last frame, each thing once and in order (purr_embed_session_next)
+func _hear_session() -> void:
 	while simulation != null:   # What hears one may end the runner
-		var gone: Array = simulation.next_disconnect()
-		if gone.is_empty():
+		var told: Array = simulation.session_next()
+		if told.is_empty():
 			return
-		disconnected.emit(gone[0], gone[1])
+		match int(told[0]):
+			_Told.CONNECTED: connected.emit()
+			_Told.DISCONNECTED: disconnected.emit(told[1], told[2])
+			_Told.ROOM: room_changed.emit(told[2])
+			_Told.JOINED: player_joined.emit(told[1])
+			_Told.LEFT: player_left.emit(told[1])
+			_Told.HOST: host_changed.emit(told[1] != 0)
+			_Told.ASKED:
+				var heard: Callable = _asked.get(told[3], Callable())
+				_asked.erase(told[3])
+				if heard.is_valid():
+					heard.call(told[4], told[1], told[2], told[5])
+
+
+# The game stopped: what still waits for a request hears that
+func _end_asked() -> void:
+	var waiting := _asked.values()
+	for one in _asked_early:
+		waiting.append(one[3])
+	_asked = {}
+	_asked_early = []
+	for heard: Callable in waiting:
+		if heard.is_valid():
+			heard.call(false, Session.Reason.FAILED, "This machine's game ended first.", "")
 
 
 # The gamepad the match has: the first device Godot's joypad events came from, its axes raw (an action's deadzone is
@@ -3550,11 +3594,34 @@ func match_clock_value(which: String) -> Variant:
 ## A request of local code's Session: start, join a room, open the match to others, leave. False where it does nothing,
 ## which the match says itself, as a warning with what to do
 func request(kind: Request, text := "", number := 0) -> bool:
+	return _request(kind, text, number) != 0
+
+
+## The same, and `told.call(ok, reason, message, room)` once it's known how it went: what Session.join_async waits for, and
+## C#'s. A request that does nothing is told at once.
+func ask(kind: Request, text: String, number: int, told: Callable) -> void:
+	if kind != Request.OPEN and text.strip_edges() == "":
+		told.call(false, Session.Reason.FAILED, "Enter the match's code." if kind == Request.JOIN else "Enter the match's address.", "")
+		return
+	if schema == null and error == "" and simulation != null and simulation.is_running():
+		_asked_early.append([kind, text, number, told])
+		return
+	var asked := _request(kind, text, number)
+	if asked != 0:
+		_asked[asked] = told
+		return
+	var why: String = simulation.last_error() if simulation != null and simulation.is_running() else error
+	told.call(false, Session.Reason.FAILED, why.trim_prefix("Purr: ") if why != "" else "The game hasn't started yet.", "")
+
+
+# A request's number, which session_next says how it went by: 0 where it does nothing
+func _request(kind: Request, text: String, number: int) -> int:
 	if simulation == null or not simulation.is_running():
 		push_error("Purr: the game isn't running, so this did nothing: %s" % (error if error != "" else "it hasn't started yet"))
-		return false
-	if not simulation.request(kind, text, number):
-		return false
+		return 0
+	var asked: int = simulation.request(kind, text, number)
+	if asked == 0:
+		return 0
 	if kind in [Request.START, Request.JOIN, Request.CONNECT, Request.LEAVE, Request.CLOSE, Request.END]:
 		PurrStarts.left()
 	if kind == Request.JOIN:
@@ -3563,7 +3630,20 @@ func request(kind: Request, text := "", number := 0) -> bool:
 		_joined_room = ""
 	if kind == Request.LEAVE or kind == Request.START:
 		_status_dirty = true # Session.leave can follow a read of the guest's status in this frame.
-	return true
+	return asked
+
+
+## Everyone in the match this machine is in, lowest number first, as player_joined and player_left tell of them.
+var players: Array[int]:
+	get:
+		var here: Array[int] = []
+		if simulation != null and simulation.is_running():
+			while true:
+				var player: int = simulation.player_at(here.size())
+				if player == 0:
+					break
+				here.append(player)
+		return here
 
 
 ## Turns the desync check on or off.

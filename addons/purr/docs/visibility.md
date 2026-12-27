@@ -298,7 +298,7 @@ func _sight(_delta: float) -> void:
 	Visibility.update_group(group, seen_by)
 ```
 
-A seeker is a character of its own:
+A seeker is a character of its own, owned by its player:
 
 ```gdscript
 class_name Seeker

@@ -100,6 +100,9 @@ reference to it, as an entity you hold is. This machine's code (a HUD, a `_proce
 match has: it sends a [command](commands.md) that does. For an explosion or a sound as it goes, hear its destroyed
 event in a function connected with `Simulated.local(<signal>, fn)` in `_ready` ([Events](events.md)).
 
+The build refuses it at its line (PGD0099): `queue_free()` in `_process`, in a `Simulated.view` or in a button's function.
+A node your code made for itself, like a ghost that shows where a wall would go, is its own to free.
+
 What this machine's code destroys all the same is made again in the next frame, as the match still has it: the last one
 is gone with what your code had put on it.
 

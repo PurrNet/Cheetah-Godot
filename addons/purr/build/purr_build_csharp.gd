@@ -651,7 +651,7 @@ func _bake_scenes(manifest: Dictionary, game_text: String, scene_purr_path: Stri
 	for made in resolved_scenes:
 		diagnostics.append_array(keep_problems(made.nodes, made.path, by_name, true))
 	for made in resolved_scenes:
-		var at_root := {"path": made.path, "class": made["class"], "flat": made.flat, "body": made.body}
+		var at_root := {"path": made.path, "class": made["class"], "flat": made.flat, "body": made.body, "animator_desc": made.get("animator_desc", {})}
 		diagnostics.append_array(shape_problems([at_root] + made.nodes + made.fixed, made.path))
 		diagnostics.append_array(place_problems([at_root.merged({"path": "."}, true)] + made.nodes, made.path, by_name))
 
@@ -1196,6 +1196,8 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 		resolved_scenes: Array, heard_events: Array, phys_mode: String, levels: Array = [], spawned := {}) -> String:
 	_mesh_fields.clear()
 	_mesh_files.clear()
+	_under = game_text.contains("component GodotUnder")
+	_puts_under = false
 	_shapes_sized = PurrLowerShape.sizes(game_text)
 	_links = PurrLower.new()
 	_link_types = _node_field_types(game_text)
@@ -1338,6 +1340,9 @@ func _emit_scene_purr(game_text: String, scene_nodes: Array, fixed_nodes: Array,
 	out.append_array(_links.link_handlers())
 	if nested:
 		out.append(PurrLower.PARTS.replace("\r", ""))
+		out.append("")
+	if _puts_under:
+		out.append(PurrLowerScene.put_under(phys_mode == "2d"))
 		out.append("")
 	if carried:
 		out.append(PurrLower.follow_body(phys_mode == "2d", _takes))
@@ -1483,6 +1488,8 @@ func _joint_lines(j: Dictionary, bodies: Dictionary, under := false) -> PackedSt
 	return out
 
 
+var _under := false   # code adds a scene it makes under another node (Lowerer.Godot.Hierarchy.cs, GodotAddedUnder)
+var _puts_under := false   # a body there is put by where that has it (PurrLowerScene.put_under)
 var _takes := false   # a body goes with the node it's under (PurrLowerCarried)
 # PurrLower, which writes a GDScript game's bodies: a mesh or a height map it writes to a file is the whole build's
 static var _mesh_fields := {}
@@ -1639,6 +1646,7 @@ func _spawn_parts(idx: int, s: Dictionary) -> PackedStringArray:
 	var by_body: bool = body and s.get("typed_body", s.body.get("type", "") != "Static")
 	var above_root: bool = body and PurrLowerCarried.any_under_root(s.nodes + s.fixed)
 	var out := PackedStringArray()
+	var one: Variant = Vector2.ONE if flat else Vector3.ONE
 	if above_root and by_body:
 		out.append("this.Add(Transform { localPosition = %s, localRotation = %s, localScale = %s });" % [
 			"float3(position.x, position.y, 0.0)" if flat else "position",
@@ -1658,11 +1666,19 @@ func _spawn_parts(idx: int, s: Dictionary) -> PackedStringArray:
 			return _link_lines(n, names) if n.path != "." else _root_links(linked, root_comps, names, params),
 		"joint": func(j: Dictionary, bodies: Dictionary) -> PackedStringArray: return _joint_lines(j, bodies, true),
 		"owned": func(n: Dictionary) -> bool: return not n.has("scenery"),
-	}), {"name": "this", "node": at_root, "owner": "owner.player"}))
+	}), {"name": "this", "node": at_root, "owner": "owner.player", "size": at_root.scale if by_body else one}))
 	s["carried"] = above_root or lower._carries
 	_takes = _takes or lower.carried
 	var place := PackedStringArray()
-	if flat:
+	if _under and not by_body:   # What it was added under, which it isn't yet as this runs
+		var reads := RegEx.create_from_string("\\b(position|rotation|across|down)\\b(?! = )").search("\n".join(out)) != null
+		if reads:
+			place.append("    " + _put_under("transform", flat))
+			_puts_under = true
+		if flat:
+			place.append("    " + PurrLowerScene.AXES[0])
+			place.append("    " + PurrLowerScene.AXES[1])
+	elif flat:
 		place.append("    var position = %s;" % ("body.position" if by_body else "float2(transform.localPosition.x, transform.localPosition.y)"))
 		place.append("    var rotation = %s;" % ("body.angle" if by_body else "2.0 * Math.Atan2(transform.localRotation.value.z, transform.localRotation.value.w)"))
 		for axis in PurrLowerScene.AXES:
@@ -1673,6 +1689,10 @@ func _spawn_parts(idx: int, s: Dictionary) -> PackedStringArray:
 	# Only what the lines read: a car's wheels go by the car, and a component by neither
 	var read := "\n".join(out)
 	for k in range(place.size() - 1, -1, -1):
+		if place[k].contains("Godot_PutUnder"):
+			if not params.has(", World world"):
+				params.append(", World world")
+			continue
 		if RegEx.create_from_string("\\b%s\\b(?! = )" % place[k].get_slice(" ", 5)).search(read) == null:
 			place.remove_at(k)
 		else:
@@ -1681,12 +1701,19 @@ func _spawn_parts(idx: int, s: Dictionary) -> PackedStringArray:
 	if place.is_empty():
 		holds = "with " + holds.get_slice(" ", 0)
 	if not s.nodes.is_empty():
-		params.append(", World world")
+		if not params.has(", World world"):
+			params.append(", World world")
 		place.append("    var owned = world.TryGet<Owner>(this, out var owner);")
 	var head := PackedStringArray(["// What's under the root of %s, made with it" % s.path,
 		"event(EarlySpawned) GodotCSharp_SpawnScene%d(GodotScene gs, %s%s)" % [idx, holds, "".join(params)],
 		"{", "    if (gs.scene != %d) return;" % idx])
 	return head + place + PackedStringArray(Array(out).map(func(line: String) -> String: return "    " + line)) + PackedStringArray(["}", ""])
+
+
+# The line that says where the root of a made scene is in the world, by its Transform `at` and what it was added under
+static func _put_under(at: String, flat: bool) -> String:
+	return "Godot_PutUnder(world, world.TryGet<GodotUnder>(this, out var under) ? under.node : default, %s, out var position, out var rotation);" % (
+		"%s.localPosition.xy, 2.0 * Math.Atan2(%s.localRotation.value.z, %s.localRotation.value.w)" % [at, at, at] if flat else "%s.localPosition, %s.localRotation" % [at, at])
 
 
 # What a made scene's root is given once what is under it is there: its SimulatedComponent children's components, and the
@@ -1707,21 +1734,26 @@ func _root_links(linked: Array, comps: Array, names: Dictionary, params: PackedS
 # The bodies of the scenes code makes whose root's class is a plain node's (SimulatedIdentity on a RigidBody3D, or on a
 # wall): the code made each with a Transform where it put it, and the scene has its body, there. The Transform stays
 # for simulated nodes under it (Godot_FollowBody)
-static func _give_bodies(made: Array, dim: String) -> PackedStringArray:
+func _give_bodies(made: Array, dim: String) -> PackedStringArray:
 	var out := PackedStringArray()
 	for entry in made:
 		var s: Dictionary = entry.scene
 		if s.get("typed_body", s.body.get("type", "") != "Static"):
 			continue
 		if out.is_empty():
-			out.append("event(EarlySpawned) GodotCSharp_GiveSceneBodies%s(GodotScene gs, Transform tr, without Box%s.Body)" % [dim, dim])
+			out.append("event(EarlySpawned) GodotCSharp_GiveSceneBodies%s(GodotScene gs, Transform tr, %swithout Box%s.Body)" % [dim, "World world, " if _under else "", dim])
 			out.append("{")
 		var n := {"body": s.body, "flat": s.flat, "scale": s.scale,
-			"place": "tr.localPosition.xy" if s.flat else "tr.localPosition",
-			"turn": "2.0 * Math.Atan2(tr.localRotation.value.z, tr.localRotation.value.w)" if s.flat else "tr.localRotation"}
+			"place": "position" if _under else "tr.localPosition.xy" if s.flat else "tr.localPosition",
+			"turn": "rotation" if _under else "2.0 * Math.Atan2(tr.localRotation.value.z, tr.localRotation.value.w)" if s.flat else "tr.localRotation"}
 		out.append("    if (gs.scene == %d)" % entry.index)
 		out.append("    {")
-		if not PurrLowerCarried.any_under_root(s.nodes + s.fixed):
+		var carries := PurrLowerCarried.any_under_root(s.nodes + s.fixed)
+		if _under:   # (a body is in the world, under nothing)
+			_puts_under = true
+			out.append("        " + _put_under("tr", s.flat))
+			out.append("        this.SetParent(default%s);" % ("" if carries else ", false"))
+		if not carries:
 			out.append("        this.Remove(Transform);")
 		for comp in _body_components(n):
 			out.append("        this.Add(%s);" % comp)

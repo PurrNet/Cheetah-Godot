@@ -206,6 +206,65 @@ with `Remove` and one who sits down put in with `Add`, and the audience is hande
 A command that changes who sees what [runs on the server alone](commands.md#who-runs-a-command), so nobody learns more
 from it than the audience lets them.
 
+## Hidden by line of sight
+
+A node that is being spawned can be given its group in the method that adds it, so nobody outside it ever receives it.
+Keep the group in a field of the node, to change it later. Here each hider is its own player's alone as it spawns:
+
+```csharp
+public partial class HideArena : SimulatedIdentity
+{
+    [Export] public PackedScene HiderScene;
+
+    [On<Events.PlayerJoined>]
+    void AddHider(Events.PlayerJoined joined)
+    {
+        foreach (var theirs in FindAll<Hider>())
+            if (theirs.OwnerId == joined.Player) return;   // they came back, and still have it
+
+        var group = Visibility.CreateGroup(Audience.Only(joined.Player));
+        var body = HiderScene.Instantiate<Hider>();
+        body.GiveOwnership(joined.Player);
+        body.Group = group;
+        AddChild(body);
+        body.AddComponent(new Visibility { Group = group });
+    }
+}
+```
+
+Each tick, a hider works out who can see it: its own player, and every seeker with nothing between them. Only those
+receive it, so a seeker's machine has no position of a hider behind a wall to cheat with.
+
+```csharp
+public partial class Hider : SimulatedCharacterBody3D
+{
+    public VisibilityGroup Group;
+
+    [Simulate]
+    void Sight()
+    {
+        var seenBy = Audience.Only(OwnerId);
+        var space = GetWorld3D().DirectSpaceState;
+        foreach (var seeker in FindAll<Seeker>())
+        {
+            var ray = PhysicsRayQueryParameters3D.Create(seeker.GlobalPosition, GlobalPosition);
+            var hit = space.IntersectRay(ray);
+            if (hit.Count > 0 && hit["collider"].As<Node3D>() == this) seenBy.Add(seeker.OwnerId);
+        }
+        Visibility.Set(Group, seenBy);
+    }
+}
+```
+
+A seeker is a character of its own, owned by its player:
+
+```csharp
+public partial class Seeker : SimulatedCharacterBody3D { }
+```
+
+On a machine that can no longer see it, the hider is hidden, and it comes back when it's seen again: draw that in methods
+marked `[On<Events.Hidden>, Local]` and `[On<Events.Shown>, Local]`.
+
 ## Predicting without a secret
 
 A guest can run a join handler before receiving the server's correction. If that handler deals both

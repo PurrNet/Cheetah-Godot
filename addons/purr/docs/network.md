@@ -56,18 +56,89 @@ func _process(_delta: float) -> void:
 	($Room as Label).text = Session.room            # what others join with
 ```
 
-The room is empty until the match is open: show it every frame, not on the line after the call.
+The room is empty until the match is open: show it every frame, not on the line after the call. Or await the call, below.
+
+### Know how a join went
+
+Joining takes a moment, and can fail. To know how it went, await it. The result says whether this machine is in the match,
+and why not in words you can show the player. Opening a match works the same way: it is done once others can join.
+
+```gdscript
+extends Control
+
+
+func _on_join_pressed() -> void:
+	($Line as Label).text = "Joining..."
+	var result := await Session.join_async(($Code as LineEdit).text)
+	($Line as Label).text = "" if result.ok else result.message    # "No room with the code K7QF2M is running..."
+
+
+func _on_host_pressed() -> void:
+	($Line as Label).text = "Opening a room..."
+	var result := await Session.open_async()
+	($Line as Label).text = "Room: " + result.room if result.ok else result.message
+```
+
+| C# | GDScript, TypeScript | In the result |
+|---|---|---|
+| `result.ok` (Godot: `result.Ok`) | `result.ok` | `true` once this machine is in the match, or once others can join the one it opened |
+| `result.message` (`result.Message`) | `result.message` | Why it failed, in words to show the player |
+| `result.reason` (`result.Reason`) | `result.reason` | Why it failed, [as one of these](who-joins.md#show-why-a-join-failed), for code that acts on it |
+| `result.room` (`result.Room`) | `result.room` | The code others join the match with. Empty for a match without one |
+
+- **A failed join is a result, not an exception.** So is a code with a typing mistake, or an empty one.
+- **The last call wins.** If the player presses **Join** again before the first one is done, the first ends with the
+  reason `Left`.
+
+**`Session.connect_to_async(address)`** is the same for an address, and `Session.open_async(7777)` for a port. A match on a
+port can be open without a room code: `result.room` is empty then, and `result.message` says why.
+
+### Show who is in the match
+
+A plain script, such as a menu's, isn't simulated, so it can't hear the match's events. `Session` tells it when someone comes
+or goes, and lists who is there:
+
+```gdscript
+extends Label
+
+
+func _ready() -> void:
+	Session.connected.connect(func() -> void:
+		text = "%d playing" % Session.players.size())
+	Session.player_joined.connect(func(player: int) -> void:
+		text = "Player %d joined, %d playing" % [player, Session.players.size()])
+	Session.player_left.connect(func(player: int) -> void:
+		text = "Player %d left, %d playing" % [player, Session.players.size()])
+```
+
+| C# | GDScript | TypeScript | When |
+|---|---|---|---|
+| `Session.Connected` | `Session.connected` | `Session.onConnected(f)` | This machine is in a match, one of its own too. Everyone there is in the list already |
+| `Session.PlayerJoined` | `Session.player_joined` | `Session.onPlayerJoined(f)` | Another player joined, after this machine |
+| `Session.PlayerLeft` | `Session.player_left` | `Session.onPlayerLeft(f)` | Another player left |
+| `Session.RoomChanged` | `Session.room_changed` | `Session.onRoomChanged(f)` | The room's code came, or is empty as nobody can join any more |
+| `Session.HostChanged` | `Session.host_changed` | `Session.onHostChanged(f)` | The host left, and another player's machine runs the match: `true` if it is this one |
+| `Session.Disconnected` | `Session.disconnected` | `Session.onDisconnected(f)` | This machine left the match, was removed or couldn't join, and [why](who-joins.md#show-why-a-join-failed) |
+| `Session.players` (Godot: `Session.Players`) | `Session.players` | `Session.players` | The players in the match, this machine's too. Empty when it is in none |
+
+- **A player is told once the host has them**, so nobody is listed and taken back a moment later.
+- **A Consensus room has no host**, so nothing says that its host changed.
+- **In simulated code**, use the match's own events: [Events](events.md).
 
 A guest can read the joined code in `Session.room` (C# `Session.Room`) once connected. Use it for the room label.
-A solo match can have an empty code, and a successful join request can still be waiting for the host.
+A solo match can have an empty code. `Session.join` returns `true` once the join is asked for, not once it worked: await
+`Session.join_async` (C# `Session.JoinAsync`) for that.
 
 To hide the menu when a guest is playing, read `Purr.status` each frame. In C# use
 `GetNode<Node>("/root/Purr").Get("status").AsGodotDictionary()`. The `state` entry is 0 for offline, 1 while
 connecting and 2 while playing. A guest has `state` equal to 2 and `server` false. A solo player also has
 `state` equal to 2, with `server` true. On a host, `open` tells you whether it accepts new players.
-The host can be open before the room label is ready. If guests need a code or address, wait for
-both `open` and a nonempty `Session.room` (C# `Session.Room`) before sharing it. Hide the invite
+The host can be open before the room label is ready. To share the code, await `Session.open_async` (C#
+`Session.OpenAsync`), or listen to `Session.room_changed` (C# `Session.RoomChanged`). Hide the invite
 when the host closes the room. The address can remain visible until the last guest leaves.
+
+The same dictionary has the ping to the host (`ping_ms`) and the traffic: see
+[Read the network counters](testing.md#read-the-network-counters).
 
 If a final action matters, wait for its verified result before leaving. A press shown locally
 can still be in flight when you disconnect. Allow for a timeout or a lost connection.

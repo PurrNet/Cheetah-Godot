@@ -98,6 +98,10 @@ function of your script by name, `items.filter(is_heavy)`, or one a local keeps 
 give every machine the same. `max`, `min`, `pop_front`, `pop_at` and `pick_random` of an empty array give the type's zero
 (`0`, `""`), never `null`.
 
+An array can be written right where it's read: `if hp in [1, 2]:`, `[10, 20, 30][level]`. As in Godot, an array tells an `int`
+from a `float`, so `speed in [1, 2]` of a `float` is refused (`PGD0014`): write `speed in [1.0, 2.0]`. `level in range(1, 5)`
+is asked without making an array.
+
 A method of an `Array` or a `Dictionary` that isn't in the table is refused (`PGD0022`), with where to move it: a view
 or `_process`, where all of Godot's work.
 

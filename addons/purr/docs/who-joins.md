@@ -160,7 +160,8 @@ made at run time isn't copied. A Godot with .NET can't be copied this way: write
 
 ## Show why a join failed
 
-When a machine leaves a match, is removed from one or can't join one, you can show why:
+When a machine leaves a match, is removed from one or can't join one, you can show why. This hears all of them, whenever they
+happen. For the join you are making, you can also await it: [Know how a join went](network.md#know-how-a-join-went).
 
 ```gdscript
 extends Control

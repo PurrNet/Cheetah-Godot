@@ -332,10 +332,10 @@ public struct PlayerState : IComponent
     public int Health;
 }
 
+[With(typeof(PlayerState))]                             // only a player's entity, whose state isn't read
 public struct PlayerRow : IRow
 {
     public Entity entity;                               // a row's entity field is named `entity`
-    public PlayerState Player;
     public Owner Owner;
 }
 

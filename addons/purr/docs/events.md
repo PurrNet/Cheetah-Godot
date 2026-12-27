@@ -158,6 +158,9 @@ leaving, bodies touching.
 `tick` and `early_spawned` are the match's alone: `Simulated.local` or `Simulated.verified` of them is refused
 (`PGD0097`), as is `Simulated.on` of `shown` or `hidden`.
 
+**A plain script**, such as a menu's, isn't simulated, so none of these reach it. `Session` tells it who joined and left:
+[Show who is in the match](network.md#show-who-is-in-the-match).
+
 ### A player who comes back
 
 A player who left, or whose connection was lost, joins again when they come back. `rejoined`, the second parameter of a `player_joined` handler, says so:

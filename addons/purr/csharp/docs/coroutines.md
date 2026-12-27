@@ -32,9 +32,8 @@ cancel. Pass the current number to the async helper as `int mine`. After each wa
 `if (job != mine) return;` before applying the result. The old wait still wakes, but it can't finish
 a replacement job. Return any reserved items when you cancel so another player can use them at once.
 
-After a wait, a `FindAll<T>()` loop in a helper still reads stored rows. If you just increased your own
-count, the loop can see its previous value even when you call the helper on another object. To total
-everyone's counts, include your own directly and skip your row, or do the sum next tick.
+After a wait, a `FindAll<T>()` loop sees what your code has just changed, in a helper too. If you just
+increased your own count, a loop that totals everyone's has the new one.
 `Wait.NextTick()` waits one tick. Godot's own waits are the match's too in simulated code:
 `await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout)` waits in the match's time, and
 `await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame)` waits for the next physics step, a tick away at full speed.

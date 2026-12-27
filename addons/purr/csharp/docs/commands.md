@@ -61,10 +61,9 @@ An unowned scene object can receive a command from any player when the command t
 In the example above, the claim command checks that the racer is free before giving ownership to the sender.
 After that, only its owner can rename it.
 
-A command works on a copy of its own object until it returns. If the command sets `ready = true`
-and then calls a helper with `this`, the helper sees the new value through that reference.
-A `FindAll<T>()` loop still sees the stored value for that player. To count ready players,
-count the caller directly and skip its slot in the loop, or count everyone in the next tick.
+What a command changes, the code after it sees. If the command sets `ready = true` and then calls a helper
+with `this`, the helper sees the new value. So does a `FindAll<T>()` loop over every player: to count who is
+ready, count everyone in the loop, the caller with them.
 
 Call the command from plain code as a method of the object. Leave out the sender. The call queues a request.
 Read the result when the match applies it. Even a successful send can reach a handler whose game rules refuse it.

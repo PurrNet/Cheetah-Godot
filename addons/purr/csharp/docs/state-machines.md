@@ -117,6 +117,9 @@ public partial class Wolf : SimulatedIdentity
 Changing state replaces the state object at once. A state that uses its own fields after `ChangeState` is refused, with
 what to write: `return` right after the change, or do that work before it.
 
+States that keep what they remember between visits can be made once, in a `List<WolfState>`, with a number that says
+which is on: `states[current].Tick(this);`. A state's method may change that number, and not the list.
+
 A state shows something by calling a `[ViewCall]` method of the object it is handed, as `Howl` is. The state
 classes can't have type parameters (`State<T>`).
 

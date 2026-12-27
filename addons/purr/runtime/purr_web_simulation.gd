@@ -5,7 +5,7 @@ class_name PurrWebSimulation
 extends Object
 
 # <embed_api abi>
-const EMBED_ABI := 64
+const EMBED_ABI := 65
 # </embed_api>
 const TEXT_MAX := 32
 
@@ -67,6 +67,15 @@ class _StatusAt: # purr_embed_status
 	const RECEIVED_RATE := 396
 	const AGAIN_RATE := 400
 	const AHEAD_TICKS := 404
+
+class _SessionEventAt: # purr_embed_session_event
+	const SIZE := 336
+	const KIND := 0
+	const NUMBER := 4
+	const REQUEST := 8
+	const OK := 12
+	const ROOM := 16
+	const TEXT := 80
 
 class _TravelAt: # purr_embed_travel
 	const SIZE := 336
@@ -153,15 +162,6 @@ window.__purrGodot = window.__purrGodot || {
 		if (this.started && window.Purr.dispose) window.Purr.dispose();
 		this.started = false;
 	},
-	// The next match that ended here: why, and then its words in UTF-8
-	gone: function () {
-		var gone = window.Purr.host.disconnectNext();
-		if (!gone) return null;
-		var out = new Uint8Array(gone.message.length + 1);
-		out[0] = gone.reason;
-		out.set(gone.message, 1);
-		return out;
-	},
 	// `width` bytes at `offset` of each row of the frame's section of `type`, one after another. `at`: a packet's sizes
 	// (PurrPacket): its header, an entity, a section's header, and the number of the kind of section
 	column: function (type, offset, width, at) {
@@ -205,6 +205,7 @@ var _want_dirty := false
 var _behind := false         # What the packet is to have changed since the frame's was written
 var _authenticates := false
 var _failed := false          # The program stopped for a fault, which `_error` says
+var _told := PackedByteArray()   # What became of the session that session_next() gives next (purr_embed_session_event)
 
 # What of the match is shown, which the page's program tells (purr/embed_shown.h): what it's asked to read, each
 # [what for, the component's or singleton's name, the type's fields, the names of those, where in what says how an entity
@@ -715,7 +716,7 @@ func view_step() -> Array:
 	out[5] = false
 	out[6] = int(st.get("player", 0))
 	out[7] = bool(st.get("quit", false))
-	out[23] = int(st.get("disconnects", 0))
+	out[23] = _session_told()
 	out[24] = int(st.get("state", 0)) != 0 and not st.get("server", false)
 	if _schema == null:
 		return out
@@ -895,22 +896,35 @@ func _shown_field(birth: int, lineage: int, type: int, field: String) -> Array:
 	return []
 
 
-func request(kind: int, text: String, number: int) -> bool:
+# The request's number, 0 for one that does nothing
+func request(kind: int, text: String, number: int) -> int:
 	if not _running or not _bridge_ready:
 		_error = "Purr: request() needs a running game. Call open() first."
-		return false
-	var ok: bool = _ask("request", "%d, %s, %d" % [kind, JSON.stringify(text) if text != "" else "0", number]) == 1
-	if not ok:
-		push_warning("Purr: " + _text_of("refused()"))
-	return ok
+		return 0
+	var asked: Variant = _ask("request", "%d, %s, %d" % [kind, JSON.stringify(text) if text != "" else "0", number])
+	if asked:
+		return int(asked)
+	_error = "Purr: " + _text_of("refused()")
+	push_warning(_error)
+	return 0
 
 
-## The next match this machine left, was sent out of or failed to join: [its reason, its message], empty for no more
-func next_disconnect() -> Array:
-	if not _running or not _bridge_ready:
+func _session_told() -> bool:
+	if _told.is_empty():
+		_told = _bytes_of("sessionNext()")
+	return not _told.is_empty()
+
+
+# As the extension's: what became of the session next, its number, its text, the request it answers, whether that went
+# well and its room; empty for no more
+func session_next() -> Array:
+	if not _session_told():
 		return []
-	var gone: Variant = JavaScriptBridge.eval("window.__purrGodot.gone()", true)
-	return [gone[0], gone.slice(1).get_string_from_utf8()] if gone is PackedByteArray else []
+	var told := _told
+	_told = PackedByteArray()
+	return [told.decode_u32(_SessionEventAt.KIND), told.decode_u32(_SessionEventAt.NUMBER),
+		told.slice(_SessionEventAt.TEXT, _SessionEventAt.SIZE).get_string_from_utf8(), told.decode_u32(_SessionEventAt.REQUEST),
+		told[_SessionEventAt.OK] != 0, told.slice(_SessionEventAt.ROOM, _SessionEventAt.TEXT).get_string_from_utf8()]
 
 
 func command(type_id: int, birth: int, lineage: int, value: PackedByteArray) -> bool:
@@ -1093,6 +1107,10 @@ static func _number(value: float) -> String:
 # <embed_api calls>
 func player_camera(x: float, y: float, z: float, pitch: float, yaw: float, roll: float, field_of_view: float, aspect: float, near_clip: float, far_clip: float, half_height: float, orthographic: bool) -> void:
 	_keep("player_camera", _number(x) + "," + _number(y) + "," + _number(z) + "," + _number(pitch) + "," + _number(yaw) + "," + _number(roll) + "," + _number(field_of_view) + "," + _number(aspect) + "," + _number(near_clip) + "," + _number(far_clip) + "," + _number(half_height) + "," + str(int(orthographic)))
+
+
+func player_at(place: int) -> int:
+	return int(_ask("player_at", str(place)))
 
 
 func travel_keep(seconds: float) -> void:

@@ -65,8 +65,23 @@ Keep `Instantiate<T>()`, the assignments and `AddSibling` or `AddChild` together
 spawn before calling `Instantiate<T>()`. If a value depends on a condition, compute it first.
 
 In Godot C#, you can save the reference after adding the node. GDScript doesn't support this step. For example, a crane with a `public Cargo Hooked;`
-field can write `AddSibling(crate); Hooked = crate;` and use `Hooked` on later ticks. Keep setup
-such as `crate.Position = hookPoint;` before `AddSibling(crate);`.
+field can write `AddSibling(crate); Hooked = crate;` and use `Hooked` on later ticks.
+
+What you set on the lines right after `AddSibling(crate);` is part of the spawn too, as in Godot:
+`AddSibling(crate); crate.GlobalPosition = hookPoint;`. The node is in the match from the end of the tick, so moving it
+or calling its methods later in the same method is refused (PCS0524). Do that in the node's own
+`[On<Events.EarlySpawned>]` method.
+
+Where it goes is the line that adds it, as in Godot:
+
+| Line | The new node's parent | Its `Position` is from |
+|---|---|---|
+| `AddChild(p)` | This node | This node |
+| `AddSibling(p)` | This node's parent | The parent |
+| `Course.AddChild(p)`, `Course` another simulated node | `Course` | `Course` |
+
+A node spawned under another moves with it. Under a physics body it doesn't: a body moves in the world, so the new node
+stays at the top of the scene, where its `Position` put it.
 
 ## Removing it when they leave
 
@@ -89,6 +104,9 @@ public partial class Player : SimulatedIdentity
 reference to it, as an entity you hold is. This machine's code (a HUD, a `[View]` method (or unmarked `_Process`)) doesn't destroy what the
 match has: it sends a [command](commands.md) that does. For an explosion or a sound as it goes, hear its destroyed
 event in a method marked `[On<T>, Local]` ([Events](events.md)).
+
+The build refuses it at its line: `QueueFree()` in a `[View]` (PCS0553), in `_Process` or in a button's method (PCS0532).
+A node your code made for itself, like a ghost that shows where a wall would go, is its own to free.
 
 What this machine's code destroys all the same is made again in the next frame, as the match still has it: the last one
 is gone with what your code had put on it.

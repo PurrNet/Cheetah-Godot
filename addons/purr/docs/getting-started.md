@@ -159,7 +159,8 @@ func _process(_delta: float) -> void:
 		_line.text = "Room: " + Session.room
 ```
 
-It isn't simulated code, so it isn't part of the match: it runs on this machine alone.
+It isn't simulated code, so it isn't part of the match: it runs on this machine alone. To know how a join went, you can also
+await it: [Know how a join went](network.md#know-how-a-join-went).
 
 1. Open **Debug > Customize Run Instances...**, tick **Enable Multiple Instances** and set it to 2.
 2. Press Play. Two windows open, each playing its own match.
