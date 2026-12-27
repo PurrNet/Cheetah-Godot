@@ -96,6 +96,9 @@ the match is already blended between its last two ticks, so you never write that
 A collection isn't blended because its items come and go: item 3 may be another thing than item 3 of the tick before.
 Something that moves and is kept in one is therefore drawn in steps, 30 times a second at 30 ticks.
 
+A [state that is a class](state-machines.md) is blended while it's of the same class. When it changes to another, a frame
+sees the new state's own values at once.
+
 **Make each thing that moves a simulated object of its own.** Thrown crates are the usual case. Instead of one list with
 every crate's position, spawn a crate for each:
 

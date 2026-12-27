@@ -50,8 +50,8 @@ public partial class Zombie : SimulatedIdentity
 
 ## A class for each state
 
-When states have fields of their own, make each a plain class. The base class and `ChangeState` are your code, so add
-what your game needs:
+When states have fields of their own, make each a plain class. The base class and the method that changes state are
+your code, so add what your game needs:
 
 ```csharp
 public abstract class WolfState
