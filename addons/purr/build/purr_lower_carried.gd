@@ -11,21 +11,40 @@ const KINDS := ["Static", "Kinematic", "Area"]
 
 
 ## The path of the node that carries a body as it moves: the nearest above it that the match has a place of, a simulated
-## script's or a physics body. "" for none, or where Godot's own chain of places is broken between them (Top Level, or a
-## plain Node). `simulated`: as PurrBuild has it
-static func above(root: Node, node: Node, simulated: Dictionary, body: Dictionary) -> String:
+## script's, one a field is set to or a physics body. "" for none, or where Godot's own chain of places is broken between
+## them (Top Level, or a plain Node). `simulated` and `pointed`: as PurrBuild has them
+static func above(root: Node, node: Node, simulated: Dictionary, body: Dictionary, pointed := {}) -> String:
 	if not body.get("type", "") in KINDS or node is RigidBody3D or node is RigidBody2D:   # (a frozen one is code's to let go)
 		return ""
+	return holder(root, node, simulated, pointed)
+
+
+## The same of any node. `scenery`: whether a static body that no field is set to, which nothing moves but what it's under
+## itself, is one
+static func holder(root: Node, node: Node, simulated: Dictionary, pointed: Dictionary, scenery := true) -> String:
 	var at := node
 	while at != root and not at.get("top_level"):
 		at = at.get_parent()
 		if not (at is Node3D or at is Node2D):
 			return ""
-		if at is PhysicsBody3D or at is PhysicsBody2D or _simulated(at, simulated, true):
+		var fixed := not scenery and (at is StaticBody3D or at is StaticBody2D) and not (at is AnimatableBody3D or at is AnimatableBody2D)
+		if (at is PhysicsBody3D or at is PhysicsBody2D) and not fixed or pointed.has(at) or _simulated(at, simulated, true):
 			return str(root.get_path_to(at))
-		if at is Node3D and at.get_children().any(func(c: Node) -> bool: return _simulated(c, simulated, "component")):
+		if at is Node3D and _has_component(at, simulated):
 			return str(root.get_path_to(at))
 	return ""
+
+
+const HAS_COMPONENT := &"purr_has_component"
+
+
+# Whether a SimulatedComponent is right under a node. Every body under it asks, so it's looked for once and kept on the
+# node, which the build made to read its scene and frees after: with a thousand walls under one node, looking through all
+# of them for each froze the editor for seconds as a simulated script was saved
+static func _has_component(node: Node, simulated: Dictionary) -> bool:
+	if not node.has_meta(HAS_COMPONENT):
+		node.set_meta(HAS_COMPONENT, node.get_children().any(func(c: Node) -> bool: return _simulated(c, simulated, "component")))
+	return node.get_meta(HAS_COMPONENT)
 
 
 static func _simulated(node: Node, simulated: Dictionary, kind: Variant) -> bool:
@@ -47,7 +66,9 @@ static func scaled_how(base: String) -> String:
 static func moves(code: String) -> Dictionary:
 	var out := {"names": {}, "others": false, "ends": false, "under": false, "scales": false}
 	var word := RegEx.create_from_string("[A-Za-z_][\\w.]*")
+	var spawns := RegEx.create_from_string("^\\s*Entity(?:<[^>]*>)? (\\w+) = Spawn\\(")
 	var of := ""   # the signature a line is under
+	var made := ""   # the variable of what the line before it made, in a C# game's
 	for line in code.split("\n"):
 		if line.contains("(") and not line[0] in [" ", "\t", "[", "/"]:
 			of = line
@@ -60,14 +81,17 @@ static func moves(code: String) -> Dictionary:
 			out.under = true
 		if line.contains(".SetParent("):
 			out.under = true
-			out.others = out.others or not line.contains("__ent.SetParent(")   # (one it just made)
+			out.others = out.others or not (line.contains("__ent.SetParent(") or made != "" and line.strip_edges().begins_with(made + ".SetParent("))   # (one it just made)
+		var spawned := spawns.search(line)
+		made = spawned.get_string(1) if spawned != null else ""
 	out.others = out.others or RegEx.create_from_string("world\\.Edit<(Transform|Box[23]D\\.Body)>|Godot\\.Set\\w*(Position|Rotation|Angle)Of").search(code) != null
 	out.scales = RegEx.create_from_string("\\.localScale(\\.\\w+)?\\s*[-+*/]?=[^=]").search(code) != null
 	return out
 
 
 ## Leaves `carried` on those of a scene's nodes alone that go with a node that moves, `grows` with it where code scales any,
-## and marks `moved` the static bodies code moves by a field. `moves`: as above. `root`: a made scene's, {} for one the match opens. `classes(n)`: the names of
+## marks `moved` the static bodies code moves by a field, `goes` the nodes that may move in the match or leave it,
+## and `rigid` the 2D bodies on an animator's bone that none moves on it. `moves`: as above. `root`: a made scene's, {} for one the match opens. `classes(n)`: the names of
 ## a node's components of the game's own; `fields(n)`: the paths of the nodes in its fields
 static func settle(nodes: Array, root: Dictionary, moves: Dictionary, classes: Callable, fields: Callable) -> void:
 	var by := {}
@@ -88,8 +112,32 @@ static func settle(nodes: Array, root: Dictionary, moves: Dictionary, classes: C
 	for n: Dictionary in still:
 		n.erase("carried")
 	for n: Dictionary in by.values():
+		if not _scenery(n) and _goes(by, n.path, root, moves, classes):
+			n["goes"] = true
+	for n: Dictionary in by.values():   # Nothing shows scenery, so what's under one is under what that is
+		while _scenery(by.get(n.get("parent", ""), {})):
+			n["parent"] = by[n.parent].get("above", "")
+	for n: Dictionary in by.values():
 		if moves.scales and n.get("carried", "") != "":
 			n["grows"] = true
+		if n.get("flat", false) and n.get("carried", "") != "" and classes.call(n).is_empty() and not (moves.others and held.has(n.path)):
+			n["rigid"] = _on_rig(by, n.carried)
+
+
+# Whether the node at a path is on a bone, or under one that is: what no code moves on it is drawn where Godot's own tree has
+# it, on the pose this machine shows
+static func _on_rig(by: Dictionary, path: String) -> bool:
+	while by.has(path):
+		if by[path].has("posed") or by[path].has("bone"):
+			return true
+		path = up(by[path])
+	return false
+
+
+# Whether a node is there in the match and nothing shows it (PurrLower._still)
+static func _scenery(n: Dictionary) -> bool:
+	return n.get("body", {}).get("type", "") == "Static" and n.get("class", "") == "" and n.get("components", []).is_empty() \
+		and not n.has("moved") and not n.has("spawner")
 
 
 # Whether the node at a path moves in the match, by itself or with one above it, or leaves it
@@ -97,7 +145,7 @@ static func _goes(by: Dictionary, path: String, root: Dictionary, moves: Diction
 	while by.has(path):
 		var n: Dictionary = by[path]
 		var type: String = n.get("body", {}).get("type", "")
-		if moves.ends or n.has("moved") or not type in ["", "Static"]:
+		if moves.ends or n.has("moved") or n.has("posed") or n.has("bone") or not type in ["", "Static"]:
 			return true
 		if type == "" and (moves.others or n.get("animator_desc", n.get("animator", {})).get("apply_root_motion", false)):
 			return true

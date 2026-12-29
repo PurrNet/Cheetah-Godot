@@ -274,6 +274,7 @@ func _open_match() -> void:
 	# Edits in every editor of a match: the editor's own Play of the project's build
 	if OS.has_feature("editor") and EngineDebugger.is_active() and folder == ProjectSettings.globalize_path(DEFAULT_FOLDER):
 		load("res://addons/purr/build/purr_edits_game.gd").new().follow(self)
+		load("res://addons/purr/build/purr_resume.gd").begin(self)
 	if OS.is_debug_build() and _monitors == null:
 		_monitors = PurrProfile._Monitors.new(self)
 		_monitors.add()
@@ -434,6 +435,7 @@ var _gd_view_slots := {}
 var _non_cs_slot := {}
 var _cs_has_leaving := false
 var _of_csharp := false   # The game's simulated code is C#
+var _turns := false        # ...and disables nodes of the match, or has some saved Disabled (PurrLowerOff)
 var _csharp_batch := false
 var _csharp_hears := false   # ...and takes a frame's events whole (_PurrHear)
 # What Simulated.find_all found, kept until a node enters, leaves or moves in the tree, or the match gives or takes one:
@@ -482,6 +484,7 @@ var _slot_is_2d := PackedByteArray()
 var _slot_home_parent: Array = []
 var _slot_sim_parent := PackedInt32Array()
 var _slot_strayed := PackedByteArray()
+var _slot_on_bone := PackedByteArray()   # 1 for a node its BoneAttachment3D places (_posed), or in 2D the bone it is or is under
 var _owner_of := {}      # slot: player id
 var _last_me := -1
 var _slot_under := PackedByteArray()   # a body's node is under another node of the match
@@ -556,7 +559,7 @@ var _hand_changed := {}
 var _scene_seen := 0     # the current scene's instance id, last frame
 var _built_for := ""   # the main scene the game was built for (godot.json's `scene`)
 
-const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body", "GodotWheel",
+const CORE_WANTED := ["GodotSource", "GodotScene", "GodotPart", "Transform", "Owner", "Box3D.Body", "Box2D.Body", "GodotWheel", "Animator.Kept",
 	"PlayerJoined", "PlayerLeft", "Spawned", "Destroyed", "Shown", "Hidden",
 	"Box3D.Touched", "Box3D.Parted", "Box3D.JointBroke", "Box2D.Touched", "Box2D.Parted"]
 
@@ -634,12 +637,114 @@ func _find_nodes(folder: String, changing_level := false) -> void:
 		else:
 			_system_views.append(plan)
 	_load_views(data.get("views", {}))
+	_here = data.get("here", {})
+	_here_of.clear()
+	for s in _slot_node.size():   # (those a newer build finds shown)
+		if _slot_node[s] != null and is_instance_valid(_slot_node[s]):
+			_hear_here(s)
 	_data.write = _write_field
 	_data.key = _convert_val
 	_data.read(data.get("data", {}))
+	for sig: String in _data.signals():   # the extension emits every signal but those named here itself, and its values are the match's
+		if not _system_signals.has(sig):
+			_system_signals[sig] = {}
 	_of_csharp = data.get("host", "") == "godot-csharp"
+	_turns = data.get("turns", false)
 	_load_screen(data.get("screen", {}))
 	_collect_watched_classes()
+
+
+## What `#@... @local` has this machine run, by a script's path (godot.json's `here`): {fn, on, of, verified} for a signal,
+## {fn, field, verified} for a field's change and {fn, command} for this machine's console
+var _here := {}
+var _here_of := {}       # a script: those of it and of the scripts it extends
+var _heard_here := false # whether any node had some, which a build that takes them out takes from it
+
+
+func _here_in(script: Script) -> Array:
+	if not _here_of.has(script):
+		var its := []
+		var at := script
+		while at != null:
+			for one: Dictionary in _here.get(at.resource_path, []):
+				if not one in its:   # (above a function of its parent's and above its own of that name)
+					its.append(one)
+			at = at.get_base_script()
+		_here_of[script] = its
+	return _here_of[script]
+
+
+# Has the functions of a slot's node and its components heard here, as `Simulated.local` and `verified` in `_ready` would
+func _hear_here(s: int) -> void:
+	if _here.is_empty() and not _heard_here:
+		return
+	for node in [_slot_node[s]] + (_slot_comp_nodes[s] if _slot_comp_nodes[s] != null else []):
+		if not is_instance_valid(node) or not node.get_script() is GDScript:
+			continue
+		for one: Array in node.get_meta(&"_purr_here", []):   # what it had before, or in an older build
+			_stop_here(one)
+		var made := []   # [a signal, what is connected to it, whether it's the whole match's], [a field, the function, whether
+		# the server confirms it first] or [null, a command]
+		for one: Dictionary in _here_in(node.get_script()):
+			var fn := Callable(node, one.fn)
+			if one.has("command"):
+				Simulated.command(fn).dev().local()
+				made.append([null, fn])
+			elif one.has("field"):
+				Simulated._register_changed(one.field, fn, one.verified)
+				made.append([one.field, fn, one.verified])
+			else:
+				var sig := _signal_here(_slot_node[s], node, one)
+				if sig.is_null():
+					push_error("Purr: %s has no signal `%s`, which runs `%s`. Build the game again." % [node.name, one.on, one.fn])
+				else:
+					made.append(Simulated._hear(sig, fn, one.verified) + [one.of != ""])
+		if not made.is_empty():
+			_heard_here = true
+			node.set_meta(&"_purr_here", made)
+		elif node.has_meta(&"_purr_here"):
+			node.remove_meta(&"_purr_here")
+
+
+# The signal an attribute names: the node's own (its body's, for a component without it), the whole match's or an events
+# autoload's
+func _signal_here(body: Node, node: Node, one: Dictionary) -> Signal:
+	match one.of:
+		"":
+			var on := node if node.has_signal(one.on) else body
+			return Signal(on, one.on) if on.has_signal(one.on) else Signal()
+		"Simulated":
+			return Simulated.player_joined if one.on == "player_joined" else Simulated.player_left
+		"Chunks":
+			return Chunks.loading if one.on == "loading" else Chunks.unloading
+	var events := get_node_or_null("/root/" + one.of)
+	return Signal(events, one.on) if events != null and events.has_signal(one.on) else Signal()
+
+
+func _stop_here(one: Array) -> void:
+	if one[0] is Signal:
+		if not one[0].is_null() and one[0].is_connected(one[1]):
+			one[0].disconnect(one[1])
+	elif one[0] is String:
+		var node: Object = one[1].get_object()
+		node.set_meta(&"_purr_changed", node.get_meta(&"_purr_changed", []).filter(func(h: Dictionary) -> bool:
+			return h.field != one[0] or h.fn != one[1] or h.verified != one[2]))
+	else:
+		Simulated._forget_command(one[1])
+
+
+# A node that left the match hears nothing more of the whole match, nor this machine's console. Its own signals it still
+# hears: `destroyed`, and what the server confirms of it later
+func _hush_here(node: Variant) -> void:
+	if not is_instance_valid(node) or not node.has_meta(&"_purr_here"):
+		return
+	var kept := []
+	for one: Array in node.get_meta(&"_purr_here"):
+		if one[0] == null or one[0] is Signal and one[2]:
+			_stop_here(one)
+		else:
+			kept.append(one)
+	node.set_meta(&"_purr_here", kept)
 
 
 # Surviving slots get no spawn row. Rebase their authored indices onto the new
@@ -853,6 +958,7 @@ func _sample_screen(viewport: Viewport, mouse: Vector2) -> void:
 
 func _collect_watched_classes() -> void:
 	_watched_set.clear()
+	_watched_set["Godot.ProcessMode"] = true   # each node's `process_mode`, in a game that disables any
 	for i in _nodes.size():
 		var node = _nodes[i]
 		var cls := _classes[i]
@@ -1218,6 +1324,7 @@ func _ensure_slot(s: int) -> void:
 	_slot_home_parent.resize(need)
 	_slot_sim_parent.resize(need)
 	_slot_strayed.resize(need)
+	_slot_on_bone.resize(need)
 	_slot_under.resize(need)
 	for i in range(old, need):
 		_slot_source_at[i] = -1
@@ -1265,17 +1372,26 @@ func _bind_slot_components(s: int, comp_entries: Array, birth: int, lineage: int
 	return need_sync
 
 
+# Whether a slot's node is where the bone it's on is, which the pose puts it at (_apply_animator_poses): not one the match has
+# put under another since
+func _goes_with_bone(s: int, node: Variant) -> bool:
+	if _slot_strayed[s] != 0 or not is_instance_valid(node):
+		return false
+	return _posed(node) if node is Node3D else node is Node2D and node.has_meta(&"purr_on_bone")
+
+
 # How the extension places the slot's node, told as it is bound and as it is moved in the tree: in the world, under the
 # node it is authored beneath, or as the match's child of another slot's node.
 func _bind_place(s: int) -> void:
+	var node = _slot_node[s]
+	_slot_on_bone[s] = 1 if _goes_with_bone(s, node) else 0
+	if is_instance_valid(node) and node is CollisionObject3D and _on_bone(node):   # where the match has it: its BoneAttachment3D goes there later in the frame
+		(node as Node3D).top_level = true
 	if not _shown_here:
 		return
-	var node = _slot_node[s]
-	if node == null or not is_instance_valid(node):
+	if node == null or not is_instance_valid(node) or _slot_on_bone[s] != 0:
 		simulation._bind_node(s, 0, 0, 0, 0, 0, Vector3.INF)
 		return
-	if node is CollisionObject3D and _on_bone(node):   # where the match has it: its BoneAttachment3D goes there later in the frame
-		(node as Node3D).top_level = true
 	var space := 3 if _slot_is_3d[s] != 0 else 2 if _slot_is_2d[s] != 0 else 0
 	var part := _slot_part_node[s]
 	var at := _slot_source_at[s]
@@ -1312,6 +1428,28 @@ static func _on_bone(node: Node) -> bool:
 	return false
 
 
+# Whether a node with no body is on a bone the match plays (PurrBuildAnimator.posed): its BoneAttachment3D, which goes with
+# the pose the match shows, has it in place already. Not one under another of the match's nodes there, which it's placed under
+static func _posed(node: Node3D) -> bool:
+	if node is CollisionObject3D or node.top_level:
+		return false
+	var up: Node = node
+	while up is Node3D and not up is BoneAttachment3D:
+		up = up.get_parent()
+		if up is Node3D and (up.has_meta(&"purr_placed") or up is CollisionObject3D or (up as Node3D).top_level or "entity" in up or up.has_method(&"_PurrSetEntity")):
+			return false
+	var attached := up as BoneAttachment3D
+	if attached == null or attached.get_override_pose():
+		return false
+	var at: Node = attached.get_node_or_null(attached.get_external_skeleton()) if attached.get_use_external_skeleton() else attached.get_parent()
+	while at is Node3D:
+		for child in at.get_children():
+			if child is PurrAnimator:
+				return true
+		at = at.get_parent()
+	return false
+
+
 # Whose GDScript the extension writes the slot's fields in: its node's, and each SimulatedComponent child's by class
 func _bind_script(s: int, node: Node) -> void:
 	if not _shown_here:
@@ -1322,8 +1460,8 @@ func _bind_script(s: int, node: Node) -> void:
 			var child: Node = _slot_components[s][c]
 			components.append(String(c))
 			components.append(0 if child.has_method(&"_PurrSetField") else child.get_instance_id())
-	# A collision shape's fields are its Shape's too, which _show_shape knows
-	var apart := node.has_method(&"_PurrSetField") or node is CollisionShape3D or node is CollisionShape2D
+	# A collision shape's fields are its Shape's too, which _show_shape knows; a plain node's come with the C# nodes' (_register_views)
+	var apart := node.has_method(&"_PurrSetField") or (_of_csharp and _turns and node.get_script() == null) or node is CollisionShape3D or node is CollisionShape2D
 	simulation._bind_script(s, 0 if apart else node.get_instance_id(), components)
 
 
@@ -1331,8 +1469,9 @@ func _bind_script(s: int, node: Node) -> void:
 # Keep the original per-node path for GDScript and for hosts without the C# helper.
 func _register_views(s: int, node: Node, birth: int, lineage: int) -> void:
 	var script := node.get_script() as Script
-	# A collision shape code can reach has no script, and its `disabled` comes with the C# nodes' fields
-	var has_cs := _is_cs_script(script) or (_of_csharp and (node is CollisionShape3D or node is CollisionShape2D or node is CollisionPolygon2D))
+	# A collision shape code can reach has no script, and its `disabled` comes with the C# nodes' fields. So does the
+	# `process_mode` of any node, where the match turns them
+	var has_cs := _is_cs_script(script) or (_of_csharp and script == null and (_turns or node is CollisionShape3D or node is CollisionShape2D or node is CollisionPolygon2D))
 	var has_gd := script != null and not has_cs
 	var has_views := node.has_method(&"_PurrDispatchViews")
 	var comps = _slot_comp_nodes[s]
@@ -1375,6 +1514,9 @@ func _unbind_slot(s: int) -> void:
 	_slot_node[s] = null
 	if was != null and is_instance_valid(was):
 		_slot_of.erase(was.get_instance_id())
+	if _heard_here:
+		for node in [was] + (_slot_comp_nodes[s] if _slot_comp_nodes[s] != null else []):
+			_hush_here(node)
 	_frame_views.erase(s)
 	_view_slots.erase(s)
 	_gd_view_slots.erase(s)
@@ -1385,6 +1527,7 @@ func _unbind_slot(s: int) -> void:
 	for sig in _system_signals:
 		_system_signals[sig].erase(s)
 	_slot_skeleton.erase(s)
+	_slot_rig.erase(s)
 	_slot_bone_map.erase(s)
 	_slot_bone_names.erase(s)
 	var gone_comps = _slot_comp_nodes[s]
@@ -1801,6 +1944,7 @@ func _apply_step(step: Array) -> void:
 						if cnode != null:
 							comp_entries.append({"node": cnode, "class": str(comp_d.get("class", ""))})
 			var need_sync := _bind_slot_components(s, comp_entries, birth, lineage, owner_player, me)
+			_hear_here(s)
 			_bind_place(s)
 			_bind_script(s, node)
 			_register_views(s, node, birth, lineage)
@@ -1830,6 +1974,13 @@ func _apply_step(step: Array) -> void:
 
 	if step.size() > 26 and step[25] != null:
 		_place_wheels(step[25], step[26])
+	# Before the places in the world of what's under a bone in 2D, whose nodes are moved with it at once
+	if step.size() > 21 and step[21] != null:
+		_apply_animator_poses(step[21])
+		any_moved = true
+	if step.size() > 28 and step[27] != null:
+		_place_kept(step[27], step[28])
+		any_moved = true
 	if _shown_here:
 		simulation._place(any_moved)
 	else:
@@ -1928,7 +2079,7 @@ func _apply_step(step: Array) -> void:
 				if sc is GDScript:
 					_write_script_static(sc, fname, val)
 				var sdict: Dictionary = csharp_singletons.get(tname, {})
-				sdict[String(fname)] = _convert_val(val)
+				sdict[String(fname)] = val   # as the match has it: C# knows whether its static is an Entity or its node
 				csharp_singletons[tname] = sdict
 		if not csharp_singletons.is_empty():
 			_sync_csharp_statics(csharp_singletons)
@@ -1944,9 +2095,6 @@ func _apply_step(step: Array) -> void:
 			for sig in _system_signals:
 				_system_signals[sig].erase(_leaving[slot])
 	# Dispatch C# [View] methods on active simulated C# nodes once per frame after state sync
-	if step.size() > 21 and step[21] != null:
-		_apply_animator_poses(step[21])
-
 	if _view_slots.is_empty():
 		return
 	if _gd_view_slots.is_empty():
@@ -1979,6 +2127,39 @@ func _place_wheels(slots: PackedInt32Array, vals: PackedFloat32Array) -> void:
 			(raw as VehicleWheel3D).transform = Transform3D(Basis(Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6]))
 				* (_slot_scale3[s] as Basis), Vector3(vals[j], vals[j + 1], vals[j + 2]))
 		j += 7
+
+
+# Each node code moved on the bone it's kept on (Animator.Kept): put there in the bone's frame, which the pose shown moves.
+# One it hasn't, or a rollback took back, is where the scene has it
+func _place_kept(slots: PackedInt32Array, vals: PackedFloat32Array) -> void:
+	var rigs := _slot_rig.values()
+	var j := -11
+	for s in slots:
+		j += 11
+		var node = _slot_node[s] if s < _slot_node.size() else null
+		if node == null or not is_instance_valid(node) or _slot_on_bone[s] == 0:
+			continue
+		if vals[j + 10] == 0.0:
+			if node.has_meta(&"purr_kept"):
+				node.transform = node.get_meta(&"purr_kept")
+			continue
+		if not node.has_meta(&"purr_kept"):
+			node.set_meta(&"purr_kept", node.transform)
+		var turn := Quaternion(vals[j + 3], vals[j + 4], vals[j + 5], vals[j + 6])
+		var up: Node = node.get_parent()
+		if node is Node3D:
+			var held := Transform3D.IDENTITY   # its parent, on the bone
+			while up is Node3D and not up is BoneAttachment3D:
+				held = (up as Node3D).transform * held
+				up = up.get_parent()
+			(node as Node3D).transform = held.affine_inverse() * Transform3D(Basis(turn) * Basis.from_scale(Vector3(vals[j + 7], vals[j + 8], vals[j + 9])),
+				Vector3(vals[j], vals[j + 1], vals[j + 2]))
+		elif node is Node2D:
+			var held := Transform2D.IDENTITY
+			while up is Node2D and not rigs.any(func(rig: Array) -> bool: return rig.has(up)):
+				held = (up as Node2D).transform * held
+				up = up.get_parent()
+			(node as Node2D).transform = held.affine_inverse() * Transform2D(2.0 * atan2(turn.z, turn.w), Vector2(vals[j + 7], vals[j + 8]), 0.0, Vector2(vals[j], vals[j + 1]))
 
 
 # The rows of a step placed in GDScript, where there is no extension to (the web's adapter)
@@ -2017,7 +2198,7 @@ func _place_rows(step: Array, any_moved: bool) -> void:
 		var j := 0
 		for idx in slots.size():
 			var s := slots[idx]
-			if s < _slot_node.size() and _slot_is_2d[s] != 0:
+			if s < _slot_node.size() and _slot_is_2d[s] != 0 and _slot_on_bone[s] == 0:
 				var raw = _slot_node[s]
 				if raw != null and is_instance_valid(raw):
 					var n2 := raw as Node2D
@@ -2048,13 +2229,15 @@ func _place_rows(step: Array, any_moved: bool) -> void:
 					var sim_parent := _slot_sim_parent[s]
 					var at := _slot_source_at[s]
 					var up := _parents[at] if at >= 0 and at < _parents.size() else -1
-					if _slot_strayed[s] == 0 and (_slot_part_node[s] >= 0 or up >= 0):
+					if _slot_on_bone[s] != 0:
+						pass   # (by its BoneAttachment3D: _posed)
+					elif _slot_strayed[s] == 0 and (_slot_part_node[s] >= 0 or up >= 0):
 						_place_under(s, local)
 					elif sim_parent >= 0:
 						_apply_dynamic_transform_3d(raw as Node3D, sim_parent, local)
 					else:
 						(raw as Node3D).set_global_transform(local)
-			elif s < _slot_node.size() and _slot_is_2d[s] != 0:
+			elif s < _slot_node.size() and _slot_is_2d[s] != 0 and _slot_on_bone[s] == 0:
 				var raw = _slot_node[s]
 				if raw != null and is_instance_valid(raw):
 					var n2 := raw as Node2D
@@ -2359,6 +2542,10 @@ func _scene_changed_by_hand() -> void:
 		push_warning("Purr: %s was changed to by this machine's code, and the match doesn't have it, so its simulated nodes (%s) do nothing. The match has the main scene (%s) and the scenes simulated code changes to. Make %s the main scene and show the menu over it, or change to it in simulated code (get_tree().change_scene_to_file)." % [
 			path, ", ".join(names), _built_for, path])
 		return
+	# A game that shows its match itself: one scene, with no node of the match's (looked for: _level_nodes), so this copy
+	# shows all there is
+	if not _level_nodes.is_empty() and _nodes.is_empty() and _scenes.is_empty() and _levels.is_empty():
+		return
 	_hand_changed[path] = true
 	push_warning("Purr: %s was changed to by this machine's code, and it is one of the match's scenes: this copy is this machine's and shows nothing of the match. To change the scene in the match, call get_tree().change_scene_to_file in simulated code, or send a command whose function does." % path)
 
@@ -2413,6 +2600,31 @@ func _find_slot_skeleton(node: Node) -> Skeleton3D:
 	return null
 
 
+var _slot_rig := {}   # slot -> the Array of nodes its controller's bones are, in 2D, by their paths (null for one that isn't there)
+
+
+# A 2D rig's bones are nodes under the animator's object. One the match put elsewhere since is where that has it
+func _pose_2d(s: int, object: Node2D, names: Array, floats: PackedFloat32Array) -> void:
+	var rig: Array = _slot_rig.get(s, [])
+	if not is_same(_slot_bone_names.get(s), names):
+		rig = names.map(func(path: Variant) -> Node: return object.get_node_or_null(NodePath(str(path))))
+		_slot_rig[s] = rig
+		_slot_bone_names[s] = names
+	for i in mini(rig.size(), floats.size() / 10):
+		if not is_instance_valid(rig[i]):   # freed, and made again since
+			rig[i] = object.get_node_or_null(NodePath(str(names[i])))
+		var node := rig[i] as Node2D
+		if node == null:
+			continue
+		var own: int = _slot_of.get(node.get_instance_id(), -1)
+		if own >= 0 and _slot_on_bone[own] == 0:
+			continue
+		var o := i * 10
+		node.position = Vector2(floats[o], floats[o + 1])
+		node.rotation = 2.0 * atan2(floats[o + 5], floats[o + 6])
+		node.scale = Vector2(floats[o + 7], floats[o + 8])
+
+
 func _apply_animator_poses(poses: Array) -> void:
 	var i := 0
 	var n := poses.size()
@@ -2425,6 +2637,9 @@ func _apply_animator_poses(poses: Array) -> void:
 			continue
 		var raw = _slot_node[s]
 		if raw == null or not is_instance_valid(raw) or not (raw is Node):
+			continue
+		if raw is Node2D:
+			_pose_2d(s, raw as Node2D, bnames, floats)
 			continue
 		var skel: Skeleton3D = null
 		if _slot_skeleton.has(s):
@@ -2504,8 +2719,13 @@ func _freeze(body: Node) -> void:
 
 
 # A body's scale as the scene has it (godot.json's `scale`), which the node is placed with: Godot's physics writes a
-# RigidBody3D's transform back with no scale now and then, so the node's own can't be read back (a 2D body's too)
+# RigidBody3D's transform back with no scale now and then, so the node's own can't be read back (a 2D body's too). And
+# whether a 2D node is on a bone (`on_bone`), which places it, and whether the match has one with no script (`placed`)
 static func _keep_scale(node: Node, entry: Dictionary) -> void:
+	if node != null and entry.get("on_bone", false):
+		node.set_meta(&"purr_on_bone", true)
+	if node != null and entry.get("placed", false):
+		node.set_meta(&"purr_placed", true)
 	var s: Array = entry.get("scale", [])
 	if node != null and s.size() == 3:
 		node.set_meta(&"purr_scale", Vector3(s[0], s[1], s[2]))
@@ -2601,7 +2821,8 @@ func _raise_step(events: Array) -> void:
 			continue
 		if ename.begins_with("Changed<") and _system_signals.has(ename):
 			var target = _slot_node[target_slot] if target_slot >= 0 and target_slot < _slot_node.size() else null
-			_hear_systems(ename, target, [_convert_val(fields.get("old")), _convert_val(fields.get("value"))], predicted, verified)
+			var held := _data.signalled(ename)
+			_hear_systems(ename, target, [_heard_value(held, 0, fields.get("old")), _heard_value(held, 1, fields.get("value"))], predicted, verified)
 		if WORLD_SIGNALS.has(ename):
 			if birth == 0 and lineage == 0:
 				var who := [int(fields.get("player", 0))]
@@ -2701,9 +2922,14 @@ func _raise_step(events: Array) -> void:
 			continue
 		if node.has_signal(sig):
 			_emit_heard(node, sig, args, predicted, verified)
-		elif _system_signals.has(sig):
-			# A child component can declare the signal. The event targets its parent entity.
+			continue
+		# A component declares it, and the event is of the entity they're of
+		if _system_signals.has(sig):
 			_hear_systems(sig, node, args, predicted, verified)
+		if comps != null:
+			for comp in comps:
+				if comp != null and is_instance_valid(comp) and comp.has_signal(sig):
+					_emit_on(comp, sig, args, predicted, verified)
 
 
 func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, predicted: bool, verified: bool, owner_class: String = "") -> void:
@@ -2725,12 +2951,15 @@ func _dispatch_gd_changed(node: Node, field_name: String, fields: Dictionary, pr
 		if not fn.is_valid():
 			continue
 		var argc := fn.get_argument_count()
+		var script: Script = _class_scripts.get(owner_class, node.get_script())
+		var type: String = _data.held_by(script).get(field_name, "")   # a player's, with the script's own number for nobody
+		var given := func(v) -> Variant: return _data.made(type, v) if type != "" else _convert_val(v)
 		if argc == 0:
 			fn.call()
 		elif argc == 1:
-			fn.call(_convert_val(fields.get("value")))
+			fn.call(given.call(fields.get("value")))
 		else:
-			fn.call(_convert_val(fields.get("old")), _convert_val(fields.get("value")))
+			fn.call(given.call(fields.get("old")), given.call(fields.get("value")))
 
 
 ## The game's C# that is no node's: its handlers of events no entity is named in, its static [ViewCall]s and the
@@ -2750,7 +2979,8 @@ func _csharp() -> Object:
 		_csharp_globals_found = true
 		if ClassDB.class_exists(&"CSharpScript") and ResourceLoader.exists(CSHARP_GLOBALS):
 			var script := load(CSHARP_GLOBALS) as Script
-			if script != null and script.can_instantiate():
+			# A project with no C# of its own: can_instantiate says an error where its assembly has no such class
+			if script != null and script.get_instance_base_type() != &"" and script.can_instantiate():
 				_csharp_globals = script.new()
 				_csharp_batch = _csharp_globals != null and _csharp_globals.has_method(&"_PurrApplyFields")
 				_csharp_hears = _csharp_batch and _csharp_globals.has_method(&"_PurrHear")
@@ -2809,13 +3039,20 @@ func _convert_val(v):
 	return v
 
 
+# A value of a signal's or a change's, `at` its place there, for this machine's code: `held` is what `_data` makes of them
+func _heard_value(held: Dictionary, at: int, v: Variant) -> Variant:
+	var type: String = held.get(str(at), "")
+	return _data.made(type, v) if type != "" else _convert_val(v)
+
+
 # An event's values as the parameters of `on`'s signal. A handler's `Array[int]` takes no plain Array, and an event's list
 # comes with no type, so it is given the one the signal declares.
 func _signal_args(on: Object, sig: String, fields: Dictionary) -> Array:
 	var args := []
 	var types = null
+	var held := _data.signalled(sig)
 	for v in fields.values():
-		var value = _convert_val(v)
+		var value = _heard_value(held, args.size(), v)
 		if value is Array or value is Dictionary:
 			if types == null:
 				types = _signal_types(on, sig)
@@ -2899,6 +3136,10 @@ func _call_systems(handlers: Array, args: Array, predicted: bool, verified: bool
 func _emit_heard(on: Object, sig: String, args: Array, predicted: bool, verified: bool) -> void:
 	if _system_signals.has(sig):
 		_hear_systems(sig, on if on is Node and not on is SimulatedEvents else null, args, predicted, verified)
+	_emit_on(on, sig, args, predicted, verified)
+
+
+func _emit_on(on: Object, sig: String, args: Array, predicted: bool, verified: bool) -> void:
 	if predicted:
 		on.callv("emit_signal", [sig] + args)
 	if verified:
@@ -3056,14 +3297,15 @@ func command_raw(cmd_name: String, birth: int, lineage: int, values: Array = [])
 # over a build swapped in too
 var _given_inputs := {}  # The fields of each input set, by its name
 var _input_names := {}   # An input's script: [its name in the game, its fields', those that are a TrackedTransform]
-var _inputs_wait := {}   # Those the game hasn't had: it's still starting
+var _inputs_wait := {}   # Those the game hasn't had, as it's still starting: the object set last, null for C#'s
 var _input_said := {}    # What was refused, each said once a build
 
 
 ## Sets what this player's input is from now on: an object of the script that extends `SimulatedInput`. Call it in a
 ## plain script's `_process`, as often as it changes. The last one set is every tick's, and a bool that was true for one
-## frame is in the next tick. Its fields are copied, so you can keep one object and set it again. A game with several
-## sets each on its own, and the others stay as they are.
+## frame is in the next tick. Its fields are copied, so you can keep one object and set it again. A field with
+## `#@accumulate` is added to what was set of it since the last tick, and is 0 (or false) in your object after
+## this. A game with several sets each on its own, and the others stay as they are.
 ##   Purr.set_input(aim)
 ## False, said once, where it isn't an input of the game's.
 func set_input(input: SimulatedInput) -> bool:
@@ -3097,7 +3339,26 @@ func set_input(input: SimulatedInput) -> bool:
 		elif v == null:
 			v = {"birth": 0, "lineage": 0}
 		fields[name] = v
-	return input_raw(_input_names[script][0], fields)
+	var input_name: String = _input_names[script][0]
+	if not input_raw(input_name, fields):
+		return false
+	if _inputs_wait.has(input_name):
+		_inputs_wait[input_name] = input   # Nothing says yet which of its fields add up
+	else:
+		_no_movement(input_name, input)
+	return true
+
+
+const _STILL := {TYPE_BOOL: false, TYPE_INT: 0, TYPE_FLOAT: 0.0, TYPE_VECTOR2: Vector2.ZERO, TYPE_VECTOR2I: Vector2i.ZERO, TYPE_VECTOR3: Vector3.ZERO,
+	TYPE_VECTOR3I: Vector3i.ZERO, TYPE_VECTOR4: Vector4.ZERO, TYPE_VECTOR4I: Vector4i.ZERO}
+
+
+# How far something moved (`#@accumulate`) is in what was just set, so it's 0 in what's set or kept after it
+func _no_movement(input_name: String, of: Variant) -> void:
+	for name in schema.accumulates(input_name) if schema else PackedStringArray():
+		var type := typeof(of.get(name))
+		if _STILL.has(type):
+			of.set(name, _STILL[type])
 
 
 func _refuse_input(why: String) -> bool:
@@ -3115,16 +3376,21 @@ func input_raw(input_name: String, fields: Dictionary) -> bool:
 
 
 func _give_input(input_name: String) -> bool:
-	if simulation == null or not simulation.is_running():
-		_inputs_wait[input_name] = true
+	var waited: Variant = _inputs_wait.get(input_name)
+	if simulation == null or schema == null or not simulation.is_running():
+		_inputs_wait[input_name] = waited
 		return true
-	_inputs_wait.erase(input_name)
+	if _inputs_wait.has(input_name):   # What moved while the game was starting is in none of its ticks
+		_no_movement(input_name, _given_inputs[input_name])
+		if waited != null:
+			_no_movement(input_name, waited)
 	var became: int = simulation.set_input(input_name, _given_inputs[input_name])
 	if became == 1:
-		_inputs_wait[input_name] = true
-	if became != 2:
+		_inputs_wait[input_name] = waited
 		return true
-	return _refuse_input(simulation.last_error())
+	_inputs_wait.erase(input_name)
+	_no_movement(input_name, _given_inputs[input_name])
+	return true if became == 0 else _refuse_input(simulation.last_error())
 
 
 ## Sends a simulated command to a node, with `values` as its parameters in order. Prefer `Simulated.send_command`.
@@ -3149,7 +3415,7 @@ func command(node: Node, method: StringName, values: Array = []) -> bool:
 			cmd_name = candidate
 		script = script.get_base_script()
 	if cmd_name == "":
-		push_error("Purr: %s has no command `%s`. Declare it in `_ready` with `Simulated.command(%s).with_sender()` or `.with_ownership()`, then build again." % [cls, method, method])
+		push_error("Purr: %s has no command `%s`. Write `#@command @with_ownership` (its owner sends it) or `#@command @sender` (anyone does) on the line above it, then build again." % [cls, method])
 		return false
 	var encoded_values := []
 	encoded_values.resize(values.size())
@@ -3159,6 +3425,7 @@ func command(node: Node, method: StringName, values: Array = []) -> bool:
 		if enc is Dictionary and enc.has("_purr_err"):
 			return false
 		encoded_values[i] = enc
+	encoded_values = schema.with_nobody(schema.type_at(schema.type_named(cmd_name)), encoded_values)
 	if not simulation.send_command(cmd_name, node.entity.birth, node.entity.lineage, encoded_values):
 		push_error(simulation.last_error())
 		return false

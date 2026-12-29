@@ -1,6 +1,6 @@
 ## Builds the project's game: its simulated scripts and main scene lowered to Purr (PurrLower), then purr, which checks
-## it (`purr schedule`, a fraction of a second: as a script is saved) or builds it for the runner (`purr unity`: before
-## Play). Every problem comes back as a diagnostic at a script's own line, what's wrong and what to write instead.
+## it (`purr schedule`, a fraction of a second: as a script or a scene is saved) or builds it for the runner (`purr
+## unity`: before Play). Every problem comes back as a diagnostic at a script's own line, what's wrong and what to write instead.
 @tool
 class_name PurrBuild
 extends RefCounted
@@ -13,6 +13,8 @@ const GAME := "game.purr"
 const Shared = preload("res://addons/purr/build/purr_shared.gd")
 const Said = preload("res://addons/purr/build/purr_said.gd")
 const Wired = preload("res://addons/purr/build/purr_wired.gd")
+const ScriptCheck = preload("res://addons/purr/build/purr_script_check.gd")
+const EditorThread = preload("res://addons/purr/build/purr_editor_thread.gd")
 var shared := Shared.new()
 var cs_build: PurrBuildCSharp
 ## Project Settings > Cheetah > Host Migration: a player takes the match over when its host leaves
@@ -30,6 +32,8 @@ const PREDICTION := "cheetah/prediction"
 ## The autoload that runs the game (PurrRunner), and its script
 const AUTOLOAD := "Purr"
 const RUNNER := "res://addons/purr/runtime/purr_runner.gd"
+## Godot's warning of a signal its own script never names (allow_signals)
+const UNUSED_SIGNAL := "debug/gdscript/warnings/unused_signal"
 
 ## {file, line, col, severity ("error", "warning"), code, message, notes: [String]}; file a res:// path where it's
 ## the project's, a path on disk where it's purr's own
@@ -132,8 +136,19 @@ static func add_autoload() -> void:
 	if ProjectSettings.has_setting("autoload/" + AUTOLOAD):
 		return
 	ProjectSettings.set_setting("autoload/" + AUTOLOAD, "*" + RUNNER)
+	allow_signals()
 	if ProjectSettings.save() != OK:
 		push_error("Purr: can't save project.godot, so the game has no Purr autoload to run it. Add `%s=\"*%s\"` under [autoload] in project.godot." % [AUTOLOAD, RUNNER])
+
+
+## Turns off Godot's warning of a signal its own script never names, whether it was on: a node's signals are emitted by the
+## nodes that hit it, and `#@on(damaged)` is a comment to Godot, so it warns of good ones. Once, as the addon sets a project
+## up or updates its scripts: a project that turns it on again keeps it. The caller saves the settings.
+static func allow_signals() -> bool:
+	if int(ProjectSettings.get_setting(UNUSED_SIGNAL, 0)) == 0:
+		return false
+	ProjectSettings.set_setting(UNUSED_SIGNAL, 0)
+	return true
 
 
 func _has_gd(dir: String) -> bool:
@@ -185,7 +200,7 @@ func publish_libraries(checked: bool) -> bool:
 	return false
 
 
-## `full`: build the game for the runner (before Play); otherwise only check it (as a script is saved). `release`: an
+## `full`: build the game for the runner (before Play); otherwise only check it (as a script or a scene is saved). `release`: an
 ## export's build, optimized and without DEBUG, into its own folder (RELEASE_OUT), so the editor's Play keeps its own.
 ## `server`: a dedicated server of the match instead, built by purr alone (no Godot), as the program at that path (its
 ## folder holds its .simulation), for `system` ("linux" from any) or this one; Godot games join it with Purr.request(CONNECT, "<address>/0", port)
@@ -243,7 +258,26 @@ func begin(full: bool) -> bool:
 		_general("Purr: can't find the purr command%s, which builds the game. Set Editor Settings > Cheetah > Purr Path to purr%s." % [
 			(" at " + purr_path) if purr_path != "" else "", ".exe" if OS.get_name() == "Windows" else ""])
 		return false
+	_read_again()
 	return true
+
+
+static var _as_read := {}   # The scenes and resources Godot has in memory: what each file had as this last looked
+
+
+# Godot goes on with the scene it has in memory where git or a text editor changed the file, and the game would be built of
+# that one while Play loads the new: each that changed is read again first, in place, so what names it has the new one too
+static func _read_again() -> void:
+	var paths := []
+	_scene_files("res://", paths, ["tscn", "scn", "tres", "res"])
+	for path: String in paths:
+		if not ResourceLoader.has_cached(path):
+			_as_read.erase(path)
+			continue
+		var has := FileAccess.get_md5(path)
+		if _as_read.get(path, "") != has:
+			_as_read[path] = has
+			ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
 
 
 func compile_csharp(exe: String, release := false) -> bool:
@@ -406,9 +440,16 @@ func server_args(server: String, release := false, system := "") -> PackedString
 	return args
 
 
-## Runs purr and waits: {code, messages, output} (purr_said.gd). No scene or editor call: safe on a worker thread.
+## Runs purr and waits: {code, messages, output} (purr_said.gd), and where it worked the `schedule` it wrote
+## (PurrSchedule.read), read here as a big game's takes a moment. No scene or editor call: safe on a worker thread.
 static func invoke_purr(exe: String, args: PackedStringArray) -> Dictionary:
-	return Said.run(exe, args)
+	var res := Said.run(exe, args)
+	if res.code == 0:   # none beside a release or a server
+		var out := args.find("-o")
+		var schedule := PurrSchedule.read(args[out + 1].path_join("schedule.json") if out != -1 else PurrSchedule.FILE)
+		schedule.erase("lines")   # nearly all of it, and the Schedule window's alone
+		res.schedule = schedule
+	return res
 
 
 ## What the game just built was made of, as `purr register` takes it for the file its Consensus matches are watched with:
@@ -428,7 +469,7 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	for said in res.get("messages", []):
 		diagnostics.append(Said.problem(said, lower != null))
 	if code == -1:
-		_general("Purr: couldn't start %s. Check that it's a purr for this system and that you may run it." % purr_path)
+		_general("Purr: couldn't start %s%s. Check that it's a purr for this system and that you may run it." % [purr_path, Said.because(res.get("why", ""))])
 		return false
 	if code != 0 and _errors() == 0:
 		# `purr unity` is the command that builds a host's game, Godot's too: the developer is told of the build
@@ -438,11 +479,10 @@ func finish(res: Dictionary, lower: PurrLower, args: PackedStringArray) -> bool:
 	if why != "":
 		_general(why)
 	ok = code == 0 and why == ""
-	if code == 0:   # by the schedule this wrote: none beside a release or a server
-		var schedule: String = PurrSchedule.FILE if args[0] == "schedule" else args[args.find("-o") + 1].path_join("schedule.json")
-		hints.append_array(PurrSchedule.hints(schedule))
+	if code == 0:
+		hints.append_array(PurrSchedule.hints(res.schedule))
 		if cs_build != null:
-			PurrSchedule.write_ide(schedule)
+			PurrSchedule.write_ide(res.schedule)
 	if ok and not _debug_inputs.is_empty():
 		ok = _write(INPUTS, JSON.stringify(_debug_inputs))
 	return ok
@@ -487,22 +527,26 @@ func publish_server(server: String, release := false, system := "") -> bool:
 ## what's wrong
 func lower_project() -> PurrLower:
 	var errors_before := _errors()
+	_navigation = PurrBuildNavigation.new()
 	var scripts := []
 	var lower := PurrLower.new()
 	var all := []
 	_find_scripts("res://", scripts, lower.plain_scripts, all)
+	var read := {}
+	for s in scripts + lower.plain_scripts:
+		read[s.path] = true
+	lower.other_scripts = all.filter(func(s: Dictionary) -> bool: return not read.has(s.path))
+	var ours := {}
+	for script in scripts:
+		ours[script.path] = true
+	lower.outside = PurrLower.outside_classes(all.filter(func(s: Dictionary) -> bool: return not ours.has(s.path)))
 	for script in all:
 		texts[script.path] = script.text
 	var scene := _main_scene(scripts)
+	lower.navigation = _navigation
 	lower.shared_types = shared.types
 	lower.shared_helpers = shared.helpers
-	var actions := {}
-	for p in ProjectSettings.get_property_list():
-		var name: String = p.name
-		if name.begins_with("input/"):
-			var v = ProjectSettings.get_setting(name)
-			if typeof(v) == TYPE_DICTIONARY and v.has("events"):
-				actions[name.substr(6)] = v   # {deadzone, events}
+	var actions := _input_actions()
 	var title: String = ProjectSettings.get_setting("application/config/name", "Game")
 	var simulated := _simulated_paths(scripts)
 	lower.scene_reader = func(path: String) -> Dictionary: return _scene_root(path, simulated)
@@ -512,20 +556,18 @@ func lower_project() -> PurrLower:
 	var simulated_in := func(_root: Node) -> Dictionary: return simulated
 	lower.levels_finder = func() -> Array: return _level_scenes(simulated_in)
 	lower.pedals_finder = _scenes_have_pedals
-	lower.gravity = gravity_3d()
-	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
-		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
-	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
-	lower.propagate_ownership = ProjectSettings.get_setting(PurrBuild.PROPAGATE_OWNERSHIP, true)
-	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)), 1)
-	lower.timeout = int(ProjectSettings.get_setting(PurrBuild.TIMEOUT, PurrLower.DEFAULT_TIMEOUT))
-	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
-	lower.prediction = int(ProjectSettings.get_setting(PurrBuild.PREDICTION, 0))
+	_project_settings(lower)
 	lower.events_scripts = _events_scripts(all)
 	if not _debug_inputs.is_empty():
 		for script in scripts + lower.events_scripts:
 			_debug_inputs[script.path] = script.text.sha256_text()
+	var refused := ScriptCheck.problems(scripts + lower.events_scripts, all)
 	lower.lower(scripts, scene, actions, title)
+	if not refused.is_empty():   # What Godot refuses is said in its words, and the project's other problems beside it
+		var others := lower.errors.filter(func(e: Dictionary) -> bool:
+			return e.code != "PGD0138" and not refused.any(func(r: Dictionary) -> bool: return r.file == e.file and r.line == e.line))
+		lower.errors.clear()
+		lower.errors.append_array(refused + others)
 	var has_other_errors := false
 	for e in lower.errors:
 		if e.code != "PGD0063":
@@ -549,6 +591,7 @@ func lower_project() -> PurrLower:
 		_scene_files("res://", its_scenes)
 		diagnostics.append_array(Wired.problems(its_scenes, lower.sides.wireable(lower), "PGD0099",
 			func(file: String, name: String, sig: String, own: bool) -> String: return lower.sides.wired(lower, file, name, sig, own)))
+	diagnostics.append_array(_navigation.problems(false))
 	if not lower.errors.is_empty() or _errors() > errors_before:   # or a scene's node in the wrong place
 		return null
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(SOURCE))
@@ -562,6 +605,8 @@ func lower_project() -> PurrLower:
 	if not _write(SOURCE.path_join(GAME), lower.text):
 		return null
 	unwritten = PurrBuildAnimator.write(lower.baked_animators.values(), SOURCE, "godot", lower.animator_players, lower.animator_uses, lower.clip_events())
+	if unwritten == "":
+		unwritten = _navigation.write(SOURCE, "godot", lower.navigation_asks, lower.classes_met)
 	if unwritten != "":
 		_general(unwritten)
 		return null
@@ -574,8 +619,72 @@ func lower_project() -> PurrLower:
 	if FileAccess.file_exists(packages):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(packages))
 	_write(OUT.path_join("godot.json"), JSON.stringify({"scene": PurrLower.main_scene_path(),
-		"nodes": lower.nodes, "scenes": lower.scenes, "levels": _levels_shown(lower.levels), "components": lower.components, "views": lower.views, "system_views": lower.system_views,
-		"data": lower.data.shown(), "screen": lower.screen_sampler()}, "  "))
+		"nodes": lower.nodes, "scenes": lower.scenes, "levels": _levels_shown(lower.levels), "components": lower.components, "views": lower.views, "system_views": lower.system_views, "here": lower.here,
+		"data": lower.data.shown(lower.nobody), "screen": lower.screen_sampler()}, "  "))
+	return lower
+
+
+## Writes every simulated script's old calls (`Simulated.on(tick, _move)` in `_ready`) as the attributes they are now
+## (`#@simulate` above `func _move`): the text of each it changed, by its path. `open`: the text of those that another
+## program holds, by their paths, which are read from it and left for it to write
+func update_scripts(open := {}) -> Dictionary:
+	var scripts := []
+	_find_scripts("res://", scripts)
+	for script: Dictionary in scripts:
+		script.text = open.get(script.path, script.text)
+	var changed := PurrLower.updated(scripts)
+	for path: String in changed.keys():
+		if not open.has(path) and not _write(path, changed[path]):
+			changed.erase(path)
+	if not changed.is_empty() and allow_signals() and ProjectSettings.save() != OK:
+		_general("Purr: can't save project.godot, so Godot warns of each signal that only other scripts emit. Set %s to Ignore in Project Settings." % UNUSED_SIGNAL)
+	return changed
+
+
+static func _input_actions() -> Dictionary:
+	var actions := {}
+	for p in ProjectSettings.get_property_list():
+		var name: String = p.name
+		if name.begins_with("input/"):
+			var v = ProjectSettings.get_setting(name)
+			if typeof(v) == TYPE_DICTIONARY and v.has("events"):
+				actions[name.substr(6)] = v   # {deadzone, events}
+	return actions
+
+
+static func _project_settings(lower: PurrLower) -> void:
+	lower.gravity = gravity_3d()
+	lower.gravity_2d = (ProjectSettings.get_setting("physics/2d/default_gravity_vector", Vector2.DOWN) as Vector2) * \
+		float(ProjectSettings.get_setting("physics/2d/default_gravity", 980.0))
+	lower.host_migration = ProjectSettings.get_setting(PurrBuild.HOST_MIGRATION, false)
+	lower.propagate_ownership = ProjectSettings.get_setting(PurrBuild.PROPAGATE_OWNERSHIP, true)
+	lower.max_players = maxi(int(ProjectSettings.get_setting(PurrBuild.MAX_PLAYERS, PurrLower.DEFAULT_MAX_PLAYERS)), 1)
+	lower.timeout = int(ProjectSettings.get_setting(PurrBuild.TIMEOUT, PurrLower.DEFAULT_TIMEOUT))
+	lower.max_rewind = float(ProjectSettings.get_setting(PurrBuild.MAX_REWIND, 0.0))
+	lower.prediction = int(ProjectSettings.get_setting(PurrBuild.PREDICTION, 0))
+
+
+## The project's scripts lowered as `texts` (path: text) has them, for Make Simulated (purr_port.gd): what is wrong with
+## them is in its `errors`. Nothing is written, and no scene is made: a scene code spawns has the class of its root's script.
+func lower_texts(given: Dictionary) -> PurrLower:
+	var lower := PurrLower.new()
+	var all := []
+	for path: String in given:
+		all.append({"path": path, "text": given[path], "header": PurrGDParser.read_header(given[path])})
+	var scripts := []
+	_sort_scripts(all, scripts, lower.plain_scripts)
+	var classes := {}
+	for s in scripts:
+		classes[s.path] = s.header.name if s.header.name != "" else PurrGDParser._pascal(s.path.get_file().get_basename())
+	lower.outside = PurrLower.outside_classes(all.filter(func(s: Dictionary) -> bool: return not classes.has(s.path)))
+	lower.scene_reader = func(path: String) -> Dictionary:
+		var packed := load(path) as PackedScene if ResourceLoader.exists(path) else null
+		var root: String = Wired.script_of(packed.get_state(), ^".") if packed != null else ""
+		return {"class": classes[root], "scale": Vector3.ONE} if classes.has(root) else {}
+	lower.level_reader = func(path: String): return [] if ResourceLoader.exists(path) else null
+	_project_settings(lower)
+	lower.events_scripts = _events_scripts(all)
+	lower.lower(scripts, [], _input_actions(), "Game")
 	return lower
 
 
@@ -598,13 +707,16 @@ static func write_meshes(files: Dictionary, source: String) -> String:
 	var folder := source.path_join("meshes")
 	if not files.is_empty():
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(folder))
+	var there := {}
+	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(folder)):
+		for file in DirAccess.get_files_at(folder):
+			there[file] = true
 	for file: String in files:
 		var path := folder.path_join(file)
 		var bytes: PackedByteArray = files[file]
-		var had := FileAccess.open(path, FileAccess.READ)
-		if had != null and had.get_length() == bytes.size():
+		# (its size asked for, not the file opened, which for a level's hundreds of meshes took a second or more on Windows)
+		if there.has(file) and FileAccess.get_size(path) == bytes.size():
 			continue
-		had = null   # Closed, or Windows won't have it written
 		var f := FileAccess.open(path, FileAccess.WRITE)
 		if f == null:
 			return "Purr: can't write %s: %s. Close what has it open, and build again." % [path, error_string(FileAccess.get_open_error())]
@@ -614,10 +726,9 @@ static func write_meshes(files: Dictionary, source: String) -> String:
 		if err != OK:
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 			return "Purr: can't write all of %s: %s. Check the disk has room, and build again." % [path, error_string(err)]
-	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(folder)):
-		for file in DirAccess.get_files_at(folder):
-			if file.get_extension() in ["mesh", "terrain"] and not files.has(file):
-				DirAccess.remove_absolute(ProjectSettings.globalize_path(folder.path_join(file)))
+	for file: String in there:
+		if file.get_extension() in ["mesh", "terrain"] and not files.has(file):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(folder.path_join(file)))
 	return ""
 
 
@@ -633,48 +744,45 @@ func _errors() -> int:
 	return n
 
 
-const SIMULATED_SCRIPT := "(?m)^extends\\s+(SimulatedIdentity|SimulatedIdentity2D|SimulatedComponent|SimulatedSystem|SimulatedInput|SimulatedRigidBody3D|SimulatedVehicleBody3D|SimulatedAnimatableBody3D|SimulatedCharacterBody3D|SimulatedArea3D|SimulatedRigidBody2D|SimulatedAnimatableBody2D|SimulatedCharacterBody2D|SimulatedArea2D)\\b"
+## Whether a class is one of the bases a simulated script extends (SimulatedEvents isn't: see _events_scripts)
+static func is_simulated_base(name: String) -> bool:
+	return name in PurrLower.BASES or name in ["SimulatedSystem", "SimulatedInput"]
 
 
-const EXTENDS := "(?m)^extends\\s+(\\w+|\"[^\"]+\")"
-const CLASS_NAME := "(?m)^class_name\\s+(\\w+)"
+# The file of the script that one extends, "" where it's none of `names` (class name: path). `header`: PurrGDParser.read_header
+static func _parent_path(header: Dictionary, names: Dictionary) -> String:
+	return header.extends_path if header.extends_path != "" else names.get(header.extends, "")
 
 
 # The project's simulated scripts: every .gd outside addons/ and .godot/ that extends a Simulated base, or a script
 # that does (`extends Enemy`, `extends "res://enemy.gd"`), however far down. `plain` takes, of the remaining
 # scripts, those that may start a worker, read the physics or call a simulated node's functions (PurrLower.plain_scripts).
-# `all` is given every script, as read.
+# `all` is given every script, as read, with its PurrGDParser.read_header.
 func _find_scripts(dir: String, out: Array, plain = null, all := []) -> void:
 	_gd_files(dir, all)
-	var base := RegEx.create_from_string(SIMULATED_SCRIPT)
-	var called := RegEx.create_from_string(CLASS_NAME)
-	var extended := RegEx.create_from_string(EXTENDS)
+	_sort_scripts(all, out, plain)
+
+
+static func _sort_scripts(all: Array, out: Array, plain: Variant) -> void:
 	var simulated := {}   # path: true
 	var names := {}       # class name: path
 	for s in all:
-		if base.search(s.text):
+		if is_simulated_base(s.header.extends):
 			simulated[s.path] = true
-		var m := called.search(s.text)
-		names[m.get_string(1) if m else ""] = s.path
+		if s.header.name != "":
+			names[s.header.name] = s.path
 	var found := true
 	while found:
 		found = false
 		for s in all:
-			if simulated.has(s.path):
-				continue
-			var m := extended.search(s.text)
-			if m == null:
-				continue
-			var parent := m.get_string(1)
-			var path: String = parent.trim_prefix("\"").trim_suffix("\"") if parent.begins_with("\"") else names.get(parent, "")
-			if simulated.has(path):
+			if not simulated.has(s.path) and simulated.has(_parent_path(s.header, names)):
 				simulated[s.path] = true
 				found = true
-	var simulated_names := names.keys().filter(func(name: String) -> bool: return name != "" and simulated.has(names[name]))
+	var simulated_names := names.keys().filter(func(name: String) -> bool: return simulated.has(names[name]))
 	for s in all:
 		if simulated.has(s.path):
 			out.append(s)
-		elif plain != null and (s.text.contains("worker") or s.text.contains("native") or PurrLower.has_physics_read(s.text)
+		elif plain != null and (s.text.contains("worker") or s.text.contains("native") or PurrGDAttributes.may_have(s.text) or PurrLower.has_physics_read(s.text)
 				or simulated_names.any(func(name: String) -> bool: return s.text.contains(name))):
 			plain.append(s)
 
@@ -687,11 +795,9 @@ func _events_scripts(all: Array) -> Array:
 		var name: String = p.name
 		if name.begins_with("autoload/"):
 			autoloads[str(ProjectSettings.get_setting(name)).trim_prefix("*")] = name.substr(9)
-	var extended := RegEx.create_from_string(EXTENDS)
 	var out := []
 	for s in all:
-		var m := extended.search(s.text)
-		if m and m.get_string(1) == "SimulatedEvents":
+		if s.header.extends == "SimulatedEvents":
 			out.append({"path": s.path, "text": s.text, "autoload": autoloads.get(s.path, "")})
 	return out
 
@@ -707,7 +813,8 @@ func _gd_files(dir: String, out: Array) -> void:
 	for file in d.get_files():
 		if file.get_extension() == "gd":
 			var path := dir.path_join(file)
-			out.append({"path": path, "text": FileAccess.get_file_as_string(path)})
+			var text := FileAccess.get_file_as_string(path)
+			out.append({"path": path, "text": text, "header": PurrGDParser.read_header(text)})
 
 
 ## Whether a script is simulated: it extends a Simulated base, itself or through the scripts it extends
@@ -744,21 +851,16 @@ static func is_system_script(script: Script) -> bool:
 static func _simulated_paths(scripts: Array) -> Dictionary:
 	var simulated := {}
 	var names := {}
-	var comp_re := RegEx.create_from_string("(?m)^extends\\s+SimulatedComponent\\b")
-	var sys_re := RegEx.create_from_string("(?m)^extends\\s+SimulatedSystem\\b")
-	var ext_re := RegEx.create_from_string(EXTENDS)
-	var cls_re := RegEx.create_from_string(CLASS_NAME)
+	var headers := {}   # path: PurrGDParser.read_header
 	for s in scripts:
-		var text: String = s.get("text", "")
-		if comp_re.search(text):
-			simulated[s.path] = "component"
-		elif sys_re.search(text):
-			simulated[s.path] = "system"
-		else:
-			simulated[s.path] = true
-		var m := cls_re.search(text)
-		if m:
-			names[m.get_string(1)] = s.path
+		var header := PurrGDParser.read_header(s.get("text", ""))
+		headers[s.path] = header
+		match header.extends:
+			"SimulatedComponent": simulated[s.path] = "component"
+			"SimulatedSystem": simulated[s.path] = "system"
+			_: simulated[s.path] = true
+		if header.name != "":
+			names[header.name] = s.path
 	# Propagate `component` kind through subclass chains (`extends Health` where `Health extends SimulatedComponent`)
 	var changed := true
 	while changed:
@@ -766,11 +868,7 @@ static func _simulated_paths(scripts: Array) -> Dictionary:
 		for s in scripts:
 			if typeof(simulated.get(s.path)) != TYPE_BOOL:
 				continue
-			var m := ext_re.search(s.get("text", ""))
-			if m == null:
-				continue
-			var parent := m.get_string(1)
-			var ppath: String = parent.trim_prefix("\"").trim_suffix("\"") if parent.begins_with("\"") else names.get(parent, "")
+			var ppath := _parent_path(headers[s.path], names)
 			if typeof(simulated.get(ppath)) == TYPE_STRING and simulated.get(ppath) == "component":
 				simulated[s.path] = "component"
 				changed = true
@@ -792,12 +890,14 @@ func _scene_nodes(path: String, simulated: Dictionary):
 	var packed := load(path) as PackedScene
 	if packed == null:
 		return null
-	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
-	var out := []
-	_walk(root, root, simulated, out)
-	_record_unresolved_links(packed, out)
-	free_instance(root)
-	return out
+	return EditorThread.run(func() -> Array:
+		var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+		var out := []
+		_walk(root, root, simulated, out)
+		_record_unresolved_links(packed, out)
+		_navigation.read(root, path, _world_of)
+		free_instance(root)
+		return out)
 
 
 ## Frees a scene the build instantiated to read, with the nodes its scripts made as their fields' first values
@@ -862,17 +962,18 @@ func _level_scenes(simulated_in: Callable) -> Array:
 		var packed := load(path) as PackedScene
 		if packed == null:
 			continue
-		var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
-		var simulated: Dictionary = simulated_in.call(root)
-		var script := root.get_script() as Script
-		var plain := script == null or not simulated.has(script.resource_path)
-		var some := []
-		if plain:
-			var said := diagnostics.size()
-			_walk(root, root, simulated, some)
-			diagnostics.resize(said)   # a stray component is said when the level is read for the build, not here too
-		free_instance(root)
-		if plain and some.any(func(n: Dictionary) -> bool: return n.get("class", "") != "" or n.has("spawner") or not n.get("components", []).is_empty()):
+		var some: Array = EditorThread.run(func() -> Array:
+			var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
+			var simulated: Dictionary = simulated_in.call(root)
+			var script := root.get_script() as Script
+			var its := []
+			if script == null or not simulated.has(script.resource_path):
+				var said := diagnostics.size()
+				_walk(root, root, simulated, its)
+				diagnostics.resize(said)   # a stray component is said when the level is read for the build, not here too
+			free_instance(root)
+			return its)
+		if some.any(func(n: Dictionary) -> bool: return n.get("class", "") != "" or n.has("spawner") or not n.get("components", []).is_empty()):
 			out.append(path)
 	return out
 
@@ -885,16 +986,16 @@ static func _scenes_have_pedals() -> bool:
 	return paths.any(func(path: String) -> bool: return FileAccess.get_file_as_string(path).contains(its))
 
 
-static func _scene_files(dir: String, out: Array) -> void:
+static func _scene_files(dir: String, out: Array, kinds := ["tscn"]) -> void:
 	var d := DirAccess.open(dir)
 	if d == null:
 		return
 	for sub in d.get_directories():
 		if sub.begins_with(".") or (dir == "res://" and sub == "addons") or d.is_link(sub):
 			continue
-		_scene_files(dir.path_join(sub), out)
+		_scene_files(dir.path_join(sub), out, kinds)
 	for file in d.get_files():
-		if file.get_extension() == "tscn":
+		if file.get_extension() in kinds:
 			out.append(dir.path_join(file))
 
 
@@ -904,16 +1005,124 @@ static func _levels_shown(levels: Array) -> Array:
 	return levels.map(func(l: Dictionary) -> Dictionary: return {"path": l.path, "nodes": l.nodes, "components": l.components})
 
 
-func _walk(root: Node, node: Node, simulated: Dictionary, out: Array, above := {}) -> void:
+## `pointed`: the nodes simulated fields are set to (_pointed_at), found here for a walk that starts with none
+func _walk(root: Node, node: Node, simulated: Dictionary, out: Array, above := {}, pointed: Variant = null) -> void:
+	if pointed == null:
+		pointed = _pointed_at(root, simulated)
 	if _is_component_node(node, simulated) and (above.is_empty() or above.has("joint")):
 		_stray_component(root, node)
-	var d := describe(root, node, simulated)
+	var d := describe(root, node, simulated, pointed)
 	if not d.is_empty():
+		if d.get("pointed", false):
+			var moved := _animated(root, node, d, pointed[node] if pointed[node] != "" else "A field of simulated code")
+			if not moved.is_empty() and d.get("ray", {}).has("asked"):   # Said if code does name it (PurrLowerRay.settle)
+				d.ray["moved"] = moved
+			elif not moved.is_empty() and not diagnostics.has(moved):
+				diagnostics.append(moved)
 		out.append(d)
 		out.append_array(d.get("more", []))   # a TileMapLayer's other physics layers, each a body of its own
 		d.erase("more")
 	for child in node.get_children():
-		_walk(root, child, simulated, out, d)
+		_walk(root, child, simulated, out, d, pointed)
+
+
+var _navigation := PurrBuildNavigation.new()   # the NavigationRegion3Ds of the scenes read here
+
+
+## The names of a node's fields that hold nodes of the match, where they aren't a GDScript's: a C# game's build sets it
+var fields_held := Callable()
+
+
+# The nodes that simulated fields of a scene are set to (`@export var muzzle: Marker3D`), with the field that is: the match
+# has each, one with no script too, as its place is what the field is for. {node: "`muzzle` of Gun"}. Not a joint, a wheel
+# or a collision shape, which the match has as parts of a body, nor a node that has no place, which the lowering says
+# (PGD0106). A RayCast that no such field is set to, but whose name a simulated script has, is there with "": the
+# lowering, which reads the script, leaves out those it doesn't name (PurrLowerRay.settle)
+func _pointed_at(root: Node, simulated: Dictionary) -> Dictionary:
+	var pointed := {}
+	var scripts := []
+	var left: Array[Node] = [root]
+	while not left.is_empty():
+		var node: Node = left.pop_back()
+		left.append_array(node.get_children())
+		var script := node.get_script() as Script
+		if script == null or not simulated.has(script.resource_path):
+			continue
+		if not scripts.has(script):
+			scripts.append(script)
+		for name: String in (fields_held.call(node) if fields_held.is_valid() else _gd_fields_held(script)):
+			var held: Variant = node.get(name)
+			for one: Variant in (held if held is Array else [held]):
+				if not (one is Node and is_instance_valid(one)) or (one != root and not root.is_ancestor_of(one)):
+					continue
+				var to: Node = one.get_parent() if one != root and _is_component_node(one, simulated) else one
+				if (to is Node3D or to is Node2D) and not no_script(to) and not pointed.has(to) \
+						and not (to is CollisionShape3D or to is CollisionShape2D or to is CollisionPolygon2D or to is CollisionPolygon3D):
+					pointed[to] = "`%s` of %s" % [name, root.get_path_to(node)]
+	for kind: String in PurrGDParser.RAY_NODES:
+		for ray: Node in root.find_children("*", kind, true, false):
+			if not pointed.has(ray) and scripts.any(func(s: Script) -> bool: return PurrLowerRay.may_name(s, ray)):
+				pointed[ray] = ""
+	return pointed
+
+
+static func _gd_fields_held(script: Script) -> Array:
+	return script.get_script_property_list().filter(func(p: Dictionary) -> bool:
+		return p.usage & PROPERTY_USAGE_SCRIPT_VARIABLE and not str(p.name).begins_with("_")).map(func(p: Dictionary) -> String: return p.name)
+
+
+const MOVED_BY_TRACK := ["position", "rotation", "rotation_degrees", "quaternion", "basis", "transform", "scale", "skew",
+	"global_position", "global_rotation", "global_rotation_degrees", "global_transform", "global_basis"]
+
+
+# What's said of a node with no script, which a field is set to, that is where only this machine has it: on a bone of a
+# skeleton the match doesn't play, or moved by an AnimationPlayer, itself or by a node between it and what its place is from
+# in the match, `d` its description: the bone it's on (PurrBuildAnimator.posed) or what it's under. It would stay where the
+# scene file has it. {} for any other
+func _animated(root: Node, node: Node, d: Dictionary, field: String) -> Dictionary:
+	var on_bone := d.has("posed")
+	if on_bone and node is Node2D:   # (what the animations move there is a bone too)
+		return {}
+	var said := ""
+	var above: Node = root.get_node(NodePath(d.parent)) if d.parent != "" else null
+	var at := node
+	while at != null and at != above and said == "":
+		var path := str(root.get_path_to(node))
+		if at is BoneAttachment3D:
+			if not on_bone and not at.get_override_pose():
+				said = "%s is set to %s, which is on the bone \"%s\", and the match doesn't play that skeleton's animations. Give the simulated node over the skeleton a PurrAnimator, with its AnimationTree, or set the field to a node that's on no bone." % [
+					field, path, at.bone_name]
+			break
+		else:
+			var player := _moved_by_animation(root, at)
+			if player != "":
+				said = "%s is set to %s, which the animations of %s move%s. The match doesn't play them, so it would have the node where the scene file does. Set the field to a node they don't move." % [
+					field, path, player, "" if at == node else " with %s" % root.get_path_to(at)]
+		at = at.get_parent() if at != root else null
+	if said == "":
+		return {}
+	return {"file": root.scene_file_path if root.scene_file_path != "" else PurrLower.main_scene_path(), "line": 0, "col": 0, "severity": "error",
+		"code": "PGD0106", "message": said + " To have it on this machine alone, take it out of the match's fields%s." % (
+			"" if fields_held.is_valid() else ": start the field's name with `_`"), "notes": []}
+
+
+# The AnimationPlayer of a scene that has a track which moves `node`, by its path; "" for none
+static func _moved_by_animation(root: Node, node: Node) -> String:
+	for player: AnimationPlayer in ([root] if root is AnimationPlayer else []) + root.find_children("*", "AnimationPlayer", true, false):
+		var from := player.get_node_or_null(player.root_node)
+		if from == null:
+			continue
+		for name in player.get_animation_list():
+			var animation := player.get_animation(name)
+			for t in animation.get_track_count():
+				var path := animation.track_get_path(t)
+				var kind := animation.track_get_type(t)
+				var moves := kind in [Animation.TYPE_POSITION_3D, Animation.TYPE_ROTATION_3D, Animation.TYPE_SCALE_3D] and path.get_subname_count() == 0
+				if kind in [Animation.TYPE_VALUE, Animation.TYPE_BEZIER] and path.get_subname_count() > 0:
+					moves = str(path.get_subname(0)) in MOVED_BY_TRACK
+				if moves and from.get_node_or_null(NodePath(path.get_concatenated_names())) == node:
+					return str(root.get_path_to(player))
+	return ""
 
 
 # Whether a node's script is a SimulatedComponent's
@@ -939,6 +1148,10 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 	var packed := load(path) as PackedScene if ResourceLoader.exists(path) else null
 	if packed == null:
 		return {}
+	return EditorThread.run(_described_root.bind(packed, path, simulated))
+
+
+func _described_root(packed: PackedScene, path: String, simulated: Dictionary) -> Dictionary:
 	var root := packed.instantiate(PackedScene.GEN_EDIT_STATE_DISABLED)
 	if _is_component_node(root, simulated):
 		_stray_component(root, root)
@@ -947,12 +1160,14 @@ func _scene_root(path: String, simulated: Dictionary) -> Dictionary:
 		# Its nodes under the root the match has (bodies, simulated nodes, joints), each placed in the root's own frame,
 		# as code puts the root where it wants it
 		var nested := []
+		var pointed := _pointed_at(root, simulated)
 		for child in root.get_children():
-			_walk(root, child, simulated, nested, d)
+			_walk(root, child, simulated, nested, d, pointed)
 		from_root(root, nested)
 		d["nested"] = nested
 		_record_unresolved_links(packed, [d] + nested)
 		misplaced_spawners([d] + nested, path, diagnostics)
+		_navigation.read(root, path, _world_of)
 	free_instance(root)
 	return d
 
@@ -1022,9 +1237,17 @@ static func unresolved_links(packed: PackedScene, slots: Dictionary) -> Array:
 
 ## What the match has of a node: {path, class ("" for scenery), fields, position, rotation, scale (in the world), body
 ## ({} for none: {type, mass, ..., locks, shapes})}; {} for a node the match hasn't. `lost`: what's wrong with a
-## simulated script on a node that can't have one (lost_script)
-static func describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
-	var d := _describe(root, node, simulated)
+## simulated script on a node that can't have one (lost_script). `pointed`: the nodes the match has as a field is set to
+## them (_pointed_at); one that it has for nothing else, and that has no body, says so in `pointed`
+static func describe(root: Node, node: Node, simulated: Dictionary, pointed := {}) -> Dictionary:
+	var d := _describe(root, node, simulated, pointed)
+	if not d.is_empty() and (node is RayCast3D or node is RayCast2D) and pointed.has(node):
+		d["ray"] = PurrLowerRay.describe(root, node)
+		if pointed[node] == "":
+			d.ray["asked"] = true
+	for one: Dictionary in [d] + d.get("more", []):   # (a TileMapLayer's other layers)
+		if not one.is_empty() and not no_script(node):
+			one["off"] = PurrLowerOff.describe(root, node)
 	var script := node.get_script() as Script
 	if script == null or not no_script(node):
 		return d
@@ -1051,14 +1274,14 @@ static func lost_script(node: Node, path: String, cls: String) -> String:
 			if wheel else "Put the code in the script of a body it joins."]
 
 
-static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictionary:
+static func _describe(root: Node, node: Node, simulated: Dictionary, pointed: Dictionary) -> Dictionary:
 	var own_script := node.get_script() as Script
 	if own_script:
 		var kind = simulated.get(own_script.resource_path)
 		if (typeof(kind) == TYPE_STRING and (kind == "component" or kind == "system")) or is_component_script(own_script) or is_system_script(own_script):
 			return {}
 	if node is Node2D:
-		var d2 := PurrBuild2D.describe(root, node as Node2D, simulated)
+		var d2 := PurrBuild2D.describe(root, node as Node2D, simulated, pointed)
 		if not d2.is_empty() and not d2.has("joint"):
 			var comps2 := _child_components(root, node, simulated)
 			if not comps2.is_empty():
@@ -1066,6 +1289,7 @@ static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictiona
 			var anim2 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
 			if not anim2.is_empty():
 				d2["animator"] = anim2
+			_on_rig_2d(root, node as Node2D, d2)
 		return d2
 	if not (node is Node3D):
 		return {}
@@ -1086,29 +1310,70 @@ static func _describe(root: Node, node: Node, simulated: Dictionary) -> Dictiona
 	var body := _body(node)
 	var comps := _child_components(root, node, simulated)
 	var spawner := PurrLowerSpawner.is_spawner(node)
-	if cls == "" and comps.is_empty() and body.get("type", "") in ["", "Area"] and not spawner:
+	var bare: bool = cls == "" and comps.is_empty() and body.get("type", "") in ["", "Area"] and not spawner
+	if bare and not pointed.has(node):
 		return {}
-	var bone := PurrBuildAnimator.on_bone(root, node)
+	var carrier := PurrLowerCarried.above(root, node, simulated, body, pointed)
+	var bone := PurrBuildAnimator.on_bone(root, node, root.get_node_or_null(carrier) if carrier != "" else null)
 	if not bone.is_empty() and body.type == "Static":   # It moves, so what it touches is to feel it
 		body.type = "Kinematic"
 	var t := _world_of(root, node as Node3D)
 	# A simulated node under another, itself not a body: its entity is the other's child, and moves with it (under a
 	# body too, whose Transform follows the body: PurrLower._scene)
-	var parent := simulated_above(root, node, simulated) if (cls != "" or spawner) and body.is_empty() else ""
+	var parent := above_in_match(root, node, simulated, pointed) if (cls != "" or spawner or pointed.has(node)) and body.is_empty() else ""
+	# ...or it's on a bone the match plays, by a BoneAttachment3D: its entity is where the tick's pose has it
+	var posed := PurrBuildAnimator.posed(root, node, parent) if body.is_empty() else {}
+	if not posed.is_empty():
+		parent = posed.above
 	var d := {"path": str(root.get_path_to(node)), "class": cls, "fields": fields, "parent": parent, "position": t.origin,
 		"rotation": t.basis.get_rotation_quaternion(), "scale": t.basis.get_scale(), "body": body, "links": links(root, fields)}
+	if bare and body.is_empty():
+		d["pointed"] = true
+	if not body.is_empty():
+		d["above"] = above_in_match(root, node, simulated, pointed)
 	if not comps.is_empty():
 		d["components"] = comps
 	if spawner:
 		d["spawner"] = PurrLowerSpawner.describe(node, t, func(n: Node3D) -> Transform3D: return _world_of(root, n))
 	if not bone.is_empty():
 		d["bone"] = bone
+	elif not posed.is_empty():
+		d["posed"] = posed
 	else:
-		d["carried"] = PurrLowerCarried.above(root, node, simulated, body)
+		d["carried"] = carrier
 	var anim3 := PurrBuildAnimator.describe(node, str(root.get_path_to(node)))
 	if not anim3.is_empty():
 		d["animator"] = anim3
 	return d
+
+
+## The path of what a node with no body is under in the match, whose place its own is from: the nearest node above it that
+## can move there, a body or a node a field is set to among them; "" for none. Where Godot's own chain of places is broken
+## between them, the nearest simulated node. Scenery that nothing moves is left out as the scene is settled
+## (PurrLowerCarried.settle), by its `above`
+static func above_in_match(root: Node, node: Node, simulated: Dictionary, pointed: Dictionary) -> String:
+	var up := PurrLowerCarried.holder(root, node, simulated, pointed, false)
+	var script := node.get_script() as Script
+	return up if up != "" or pointed.has(node) and (script == null or not simulated.has(script.resource_path)) else simulated_above(root, node, simulated)
+
+
+# A 2D node on a bone the match plays: a body goes with it, and moves; a simulated node's entity is where the tick's pose has it
+static func _on_rig_2d(root: Node, node: Node2D, d: Dictionary) -> void:
+	if d.body.is_empty():
+		var posed := PurrBuildAnimator.posed(root, node, d.parent)
+		if not posed.is_empty():
+			d.parent = posed.above
+			d["posed"] = posed
+			d.erase("carried")
+		return
+	var bone := PurrBuildAnimator.on_bone(root, node, root.get_node_or_null(d.carried) if d.get("carried", "") != "" else null)
+	if bone.is_empty():
+		return
+	for its: Dictionary in [d] + d.get("more", []):   # (a TileMapLayer's other layers)
+		its["bone"] = bone
+		its.erase("carried")
+		if its.body.type == "Static":   # It moves, so what it touches is to feel it
+			its.body.type = "Kinematic"
 
 
 ## The path of the nearest simulated node above `node`, "" for none
