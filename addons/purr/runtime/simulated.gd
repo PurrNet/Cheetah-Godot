@@ -17,6 +17,7 @@
 ##   var task := Simulated.start_worker(build, seed)      # ...by a handle: task.priority, task.cancel(), task.done
 ##   Simulated.worker_priority(build, Simulated.URGENT)   # the priority of every start of a worker
 ##   for enemy: Enemy in Simulated.find_all(Enemy):       # every node of a simulated class
+##   for scene: PackedScene in Simulated.scenes(Item):    # every scene of the project with one at its root
 class_name Simulated
 extends Object
 
@@ -43,14 +44,17 @@ class _Command:
 	var development := false
 	var networked := false
 
+	## Anyone sends the command, and its first parameter is who did. `#@command @sender` in a simulated script.
 	func with_sender() -> _Command:
 		networked = true
 		return self
 
+	## Keeps the command to development builds: a release export has none of it.
 	func dev() -> _Command:
 		development = true
 		return self
 
+	## Only the node's owner sends the command. `#@command @with_ownership` in a simulated script.
 	func with_ownership() -> _Command:
 		networked = true
 		return self
@@ -61,6 +65,7 @@ class _Command:
 		networked = true
 		return self
 
+	## Lets this machine's console call the method, on this machine alone. Call it last, after `dev()`.
 	func local() -> void:
 		if Engine.is_editor_hint() or not OS.is_debug_build():
 			return
@@ -97,6 +102,7 @@ static var tick: Signal:
 static var player_joined: Signal:
 	get:
 		return Signal(_World.hub(), &"player_joined")
+## Emitted when a player leaves. Handle it like `player_joined`.
 static var player_left: Signal:
 	get:
 		return Signal(_World.hub(), &"player_left")
@@ -253,8 +259,10 @@ static func command(fn: Callable) -> _Command:
 ## Sends a command to a node, with its values in order:
 ##   Simulated.send_command(arena.rename, [3])
 ##   Simulated.send_command(arena.restart)
+## A command of a .purr file that no node is sent is of its namespace: `Simulated.send_command(Duel.restart, [3])`.
 static func send_command(fn: Callable, values: Array = []) -> bool:
-	if not fn.is_valid() or not (fn.get_object() is Node):
+	var space := fn.get_object() as GDScript
+	if not fn.is_valid() or not (fn.get_object() is Node or space != null):
 		push_error("Purr: Simulated.send_command needs a node's command method: `Simulated.send_command(arena.rename, [3])`.")
 		return false
 	var tree := Engine.get_main_loop() as SceneTree
@@ -262,6 +270,8 @@ static func send_command(fn: Callable, values: Array = []) -> bool:
 	if runner == null:
 		push_error("Purr: Simulated.send_command can't send, as " + _Only.no_runner())
 		return false
+	if space != null:
+		return runner.shared_command(space, fn.get_method(), values)
 	return runner.command(fn.get_object() as Node, fn.get_method(), values)
 
 
@@ -296,7 +306,9 @@ static func start_worker(fn: Callable, ...values: Array) -> SimulatedTask:
 ## A worker's priority, for `Simulated.worker_priority` and a task's `priority`: urgent work starts before normal work,
 ## and background work last.
 const NORMAL := 0
+## A worker that starts before the ones with normal priority.
 const URGENT := 1
+## A worker that starts once nothing more urgent waits.
 const BACKGROUND := 2
 
 
@@ -404,7 +416,7 @@ static func _data() -> PurrData:
 	var state := _state()
 	if not state.has("data"):
 		var made := PurrData.new()
-		var path := PurrRunner.default_game_folder().path_join("godot.json")
+		var path := PurrRunner.map_file(PurrRunner.default_game_folder())
 		var built: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
 		if built is Dictionary:
 			made.read(built.get("data", {}))
@@ -430,9 +442,7 @@ static func _worker_plan(script: Script, method: StringName) -> Array:
 	var returns := {}
 	var at := script
 	while at != null:
-		var cname := at.get_global_name()
-		if cname == &"":
-			cname = at.resource_path.get_file().get_basename().to_pascal_case()
+		var cname := PurrSchema.class_of(at)
 		names.append("%s_%s" % [cname, method])
 		if returns.is_empty():
 			for m in at.get_script_method_list():
@@ -564,6 +574,15 @@ static func find_all(type: Script) -> Array:
 			if top != tree.current_scene and (top.get(&"alive") != null or top.has_method(&"_PurrSetEntity")):
 				_find(top, type, alive, out)
 	return out
+
+
+## Every scene of the project whose root is of a simulated class, or of one that extends it, by their paths' order. The build
+## finds them where simulated code calls this, or loads a scene by a path worked out as the game runs.
+static func scenes(type: Script) -> Array[PackedScene]:
+	var runner := _runner()
+	if runner == null or type == null:
+		return []
+	return runner._scenes_of(PurrSchema.class_of(type))
 
 
 static func _find(node: Node, type: Script, alive: StringName, out: Array) -> void:

@@ -28,7 +28,9 @@ back and replayed with the match, it follows the match's time scale, and the bon
    **Triggers** lists the parameters that reset once a transition uses them (those your code sets with a trigger call
    are added for you).
 
-Godot's own playback is turned off for these nodes, and the bones follow the match.
+Godot's own playback is turned off for these nodes, and the bones follow the match. A blend space's animations go in step, as
+with Godot's **Sync Mode: Cyclic Mutable**. Where their lengths differ, set it to that, so the
+editor's preview plays them the same way: the build warns until you do.
 
 **To move the node by its animation**, choose the root bone's track in the `AnimationTree`'s **Root Motion > Track**, and
 turn on the `PurrAnimator`'s **Apply Root Motion**. A plain node and a body move as the bone does, and a
@@ -37,10 +39,13 @@ turn on the `PurrAnimator`'s **Apply Root Motion**. A plain node and a body move
 **To put a hitbox on a bone**, add a `BoneAttachment3D` to the `Skeleton3D`, choose its bone, and put an
 `AnimatableBody3D` with its shape under it. A ray in simulated code meets it where the match has the bone.
 
+**To turn a hitbox on for part of a swing**, set its shape's `disabled` from a [Call Method key](#clip-events). A track that
+sets `disabled` or an area's `monitoring` does nothing in the match, and the build warns you of it.
+
 **In 2D**, the steps are the same, and the bones are the nodes your animations move: the `Bone2D`s of a `Skeleton2D`, or
 plain `Node2D`s and `Sprite2D`s for a cutout character. Keep them under the simulated node. Tracks of `position`,
-`rotation` and `scale` play. Others, such as a sprite's frame, don't. A hitbox is an `AnimatableBody2D` with its shape,
-put under the limb. **Apply Root Motion** is for 3D, as Godot's own is.
+`rotation` and `scale` play. Others, such as a sprite's frame, don't, and the build warns you of them. A hitbox is an
+`AnimatableBody2D` with its shape, put under the limb. **Apply Root Motion** is for 3D, as Godot's own is.
 
 ## Driving it from simulated code
 

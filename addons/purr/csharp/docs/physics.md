@@ -9,7 +9,8 @@ what touched what. 2D games have [2D physics](physics2d.md).
 
 You make the bodies with Godot's nodes: extend a simulated body ([which one](scripts.md)), add `CollisionShape3D`
 children, and set the Inspector as usual. Plain `StaticBody3D` nodes of your main scene are in the match by
-themselves, and so are `RigidBody3D` and `AnimatableBody3D` nodes with no script. A wall, a platform or an area goes
+themselves, and so are `RigidBody3D`, `AnimatableBody3D` and `CharacterBody3D` nodes with no script. One with a plain
+script is too, and that script can't move it, which the build warns of. A wall, a platform or an area goes
 where [the node it's under](#a-body-under-a-node-that-moves) goes. Godot's own physics never moves a
 simulated body. The runner freezes rigid bodies and updates the nodes' transforms from the match.
 
@@ -54,7 +55,8 @@ A body's speed and place are the match's like any field: a snapshot, a rollback 
 Move a body by its own members (its place, its speed, a push), not by the object's transform, which the physics writes
 from the body after each step.
 
-In simulated C# code, `Position` and `GlobalPosition` on a physics body both read and write world coordinates.
+In simulated C# code, `Position` and `GlobalPosition` on a physics body, and on a `TileMapLayer` whose tiles collide, both
+read and write world coordinates.
 For a child body at local X = 2 under a parent translated by 10 along X, both read 12. Use `GlobalPosition`
 to make that explicit. On a node without a body, `Position` is parent-relative. Ordinary Godot view code
 also uses parent-relative `Position` on a body.
@@ -73,11 +75,14 @@ Or move a simulated node the deck is under, and [the deck goes with it](#a-body-
 | The body's **Mass**, **Center of Mass** (Custom), **Linear** and **Angular Velocity**, **Gravity Scale**, locked axes | The same |
 | **Linear** and **Angular Damp**, Combine or Replace | The project's default (0.1) plus the body's, or the body's |
 | **Continuous CD**, **Can Sleep** off, **Sleeping** | Swept against every body, never sleeps, starts asleep |
+| A `StaticBody3D`'s or `AnimatableBody3D`'s **Constant Linear** and **Constant Angular Velocity** | The same: a conveyor belt or a turntable, which stays where it is and carries bodies and characters ([Conveyor belts](#conveyor-belts)) |
 | A frozen `RigidBody3D` | A static or kinematic body by its **Freeze Mode** |
 | The project's **Default Gravity** and **Default Gravity Vector** | The match's gravity |
+| With Jolt Physics, the project's **Max Angular Velocity** (**Jolt Physics 3D > Limits**) | How fast a body spins, up to a quarter of a turn a tick |
+| The project's **Sleep Threshold Linear**, or with Jolt Physics its **Allow Sleep**, **Sleep Velocity Threshold**, **Bounce Velocity Threshold** and **World Node** | The same |
 | `CollisionShape3D` children: `BoxShape3D`, `SphereShape3D`, `CapsuleShape3D` | A box, a sphere, a capsule |
 | `ConvexPolygonShape3D`; `CylinderShape3D` | A convex hull; a cylinder as a hull of its two rims, 16 points each |
-| `ConcavePolygonShape3D`, `HeightMapShape3D` on a `StaticBody3D` | A triangle mesh; a height field |
+| `ConcavePolygonShape3D`, `HeightMapShape3D` on a `StaticBody3D` | A triangle mesh; a height field. Solid from the front only: what comes from behind goes through |
 | `CollisionPolygon3D` | A convex hull for each convex piece of it |
 | A CSG shape with **Use Collision** on, a `GridMap` | A static body: the shape's triangles; the shapes of the grid's tiles, boxes side by side joined into one |
 | A second shape of a kind | One more part of the body |
@@ -97,9 +102,12 @@ or a height map in a scene code instantiates (PGD0088: use a convex shape on wha
 code (PGD0015; PGC0003 in C#: scale a node it's under). A game has 2D physics or 3D, not both (PGD0091 in GDScript,
 PGC0002 in C#).
 
-**Left out, each with a warning** (PGD0092): a `StaticBody3D`'s **Constant Linear** or **Angular Velocity** (a conveyor belt)
-and an `Area3D`'s **Gravity** or **Damp Space Override**: keep what enters and leaves a `SimulatedArea3D` in a list, and push
-each from its tick. A body an `AnimationPlayer` moves stays where the scene has it: move it from its own script's tick.
+**Left out, each with a warning** (PGD0092): an `Area3D`'s **Gravity** or **Damp Space Override**: keep what enters and leaves
+a `SimulatedArea3D` in a list, and push each from its tick. A rigid body's **Custom Integrator**: gravity and damping still move it, so where its script does
+those, set its Gravity Scale to 0 and both its Damp Modes to Replace. Any other setting you changed that does nothing in the match,
+such as **Collision Priority**, or a mesh's **Backface Collision** (make a thin wall a box). A body an `AnimationPlayer` moves stays where the scene
+has it: move it from its own script's tick. A plain script, its own or that of a node it's under, doesn't move it either:
+make that script simulated.
 
 ### A body under a node that moves
 
@@ -113,6 +121,10 @@ These stay out of it:
 
 - **A `RigidBody3D` or a `CharacterBody3D` goes its own way**, wherever it is in the scene.
 - **Top Level** on the body, or a plain `Node` between the two, keeps it where the scene has it, as in Godot.
+
+That's for the main scene's and a level's bodies. A simulated node that isn't a body still goes along with the simulated one
+above it, and in a scene your code makes a body with Top Level on starts from where that scene's root is put. The build
+warns of both (PGD0092), and says what to do instead.
 
 A platform's own script moves it as what it's under takes it along. It moves it in the world: `position` of a physics
 body is its `global_position`.
@@ -155,7 +167,7 @@ Nodes From Collision** off lets the two touch each other:
 | `HingeJoint3D` | A hinge about the joint's z, as Godot's, with **Use Limit** (Lower and Upper) and its **Motor** |
 | `SliderJoint3D` | A slider along the joint's x, within its linear limits; its angular limits (0 and 0) hold its turn |
 | `ConeTwistJoint3D` | A ball joint swinging as far as its **Swing Span**, 90 degrees at most (180 is free), and twisting within its **Twist Span** where that's under 180 degrees |
-| `Generic6DOFJoint3D` | Lock every axis for a weld, free one angular axis for a hinge or one linear axis for a slider, or free all three angular axes without limits, springs or motors for a ball joint. An axis is locked when its limit is on and Lower is at least Upper. A hinge or slider uses the free axis's limit, spring (Stiffness, Damping, Equilibrium Point) and motor |
+| `Generic6DOFJoint3D` | Lock every axis for a weld, free one angular axis for a hinge or one linear axis for a slider, or free all three angular axes without limits, springs or motors for a ball joint. An axis is locked when its limit is on and Lower is at least Upper. A hinge or slider uses the free axis's limit, spring (Stiffness, Damping, Equilibrium Point), motor and, with Jolt, its **Drive**'s limit (Godot 4.8) |
 
 ### A swinging crane
 
@@ -181,7 +193,12 @@ A negative speed reverses the turn. The hinge limits still apply.
 
 The build reads joints and their settings from the scene. To spawn a crane during play, instantiate
 a packed scene containing its bodies and joints. Free the scene root to remove the assembly.
-Simulated code can't add or remove a single joint between existing bodies, retarget it or change its motor.
+
+A joint goes with the simulated node it's under. To cut a rope, put its joint under a node of its own, such as a `Node3D`
+with a simulated script, and free that node: what hung from it falls. One under a body it joins goes with that body alone,
+and a `RigidBody3D` isn't freed with what it's under, except with the root of a scene your code made: free the body itself.
+In a C# match with [`shards`](settings.md), a joint goes with no node. Other than that, simulated code can't add or remove a
+single joint between existing bodies, retarget it or change its motor.
 
 For a joint that breaks, or that welds two bodies, add a `PurrJoint3D` child to the joint and set its **Break Force**
 (newtons), **Break Torque** (newton meters) or **Fixed** (the joint made fully rigid). The bodies in **Node A** and
@@ -221,8 +238,7 @@ A ray is Godot's: `PhysicsRayQueryParameters3D.create(from, to[, mask])` cast by
 `direct_space_state.intersect_ray`, in the function that casts it. Its hit reads `position`, `normal` and `collider` (as
 a key, `hit["position"]`, or an attribute), and is empty where it met nothing. Set on the query `exclude = [self]` to
 pass this body, `collide_with_areas = true` to meet areas, and `hit_from_inside = true` to meet what it starts in,
-there, with a normal of zero. A concave shape's and a height map's faces are met from both sides, as Godot's
-`hit_back_faces` default has it.
+there, with a normal of zero. Rays meet the front of a concave shape's and a height map's faces, never the back.
 
 In simulated C#, check `hit.Count > 0` before reading the result of `space.IntersectRay(query)`.
 Use `hit["position"].AsVector3()` for the point, `hit["normal"].AsVector3()` for the normal and
@@ -310,7 +326,7 @@ public partial class Sensor : SimulatedRigidBody3D
 
 **Refused, each with what to write:** a ray or shape query cast on anything but the world's space state, or with its
 query made elsewhere (PGD0077, PGD0089: make the query in the function that casts it); a mask that isn't a number
-written there, an `exclude` of another node, `collide_with_bodies = false`, `hit_back_faces = false`, another query
+written there, an `exclude` of another node, `collide_with_bodies = false`, another query
 property (PGD0078); a hit's key other than `position`, `normal`, `collider`, or a hit written (PGD0079); a shape query
 whose shape isn't a box, sphere or capsule made in the function, `cast_motion` with no `motion`, another transform, or
 a result used for anything but `size()`, `is_empty()`, `if` and `for` (PGD0089). In C#, a query of another form is
@@ -377,13 +393,12 @@ nobody: give the falling body the floor's layer. A body's own code reads and set
 `CollisionLayer`, `CollisionMask`, `SetCollisionLayerValue` and the others). The change is in the next step. Another
 way of setting them is refused (PGD0090).
 
+An area's `monitoring` (in C# `Monitoring`) turns its hearing off and on: `trap.monitoring = false`, or
+`set_deferred("monitoring", false)`. A body in it leaves it as it goes off, and comes into it as it goes on.
+
 In both 2D and 3D, check a single bit with `GetCollisionLayerValue(3)` or `GetCollisionMaskValue(3)`.
 For reliable one-sided contacts after a layer change, make the change in a method on the concrete
-body. Other nodes can call that method. If your queries only need solids, leave `CollideWithAreas`
-at its default. Writing that option in a game with a zero-mask Area or with runtime Area mask
-changes can force an approximate filter for the whole game. A solid may then miss a contact
-requested only by the other solid, or meet an unintended body. If you also need Area queries,
-use fixed nonzero Area masks where possible and test contacts before and after each layer change.
+body. Other nodes can call that method.
 
 ## A collider turned off
 
@@ -489,7 +504,8 @@ public partial class Coin : SimulatedArea3D
 ```
 
 Use `[On<Events.Touched>]` and `[On<Events.Parted>]` for the start and end of a physics contact or
-area overlap. A solid contact requires at least one dynamic body. The other node, `t.Other`,
+area overlap. Each comes once for each other node, however many collision shapes the two have, as Godot's `body_entered`
+does. A solid contact requires at least one dynamic body. The other node, `t.Other`,
 can be a floor baked from a `StaticBody3D` with no script. In simulation, test for a simulated script
 such as `t.Other is Crate`. Use `t.Trigger` to distinguish an area contact from a solid one. A solid
 contact alone doesn't tell you whether the other body is static.
@@ -516,7 +532,7 @@ public partial class Skiff : SimulatedRigidBody3D
 }
 ```
 
-Both bodies hear a hit, on every tick they go on meeting that fast.
+Both bodies hear a hit, on every tick they go on meeting that fast: one for the two bodies, where their shapes met fastest.
 
 A `SimulatedCharacterBody3D` is kinematic. When it walks into a `StaticBody3D`, `MoveAndSlide()`
 can stop it just short of the wall. Even if their shapes touch, this pair sends no solid contact
@@ -535,9 +551,10 @@ In `[On<Events.Parted>, Local]` and `[On<Events.Parted>, Local, Verified]`, chec
 `null` before using it. For example, if a projectile calls `QueueFree()` while inside an area,
 the area can still hear `Parted` after the projectile is gone.
 
-An `Area3D` meets a body where its own mask has the body's layer; its
-**Monitorable** isn't read, and an `Area3D` with no script is in the match
-only where a simulated field is set to it (nothing else would hear it).
+An `Area3D` meets a body where its own mask has the body's layer, while its
+**Monitoring** is on. No area hears another, so **Monitorable** does nothing. An
+`Area3D` with no script is in the match only where a simulated field is set to it
+(nothing else would hear it).
 
 ## A character
 
@@ -603,7 +620,9 @@ the spawn point. For a stationary respawn, set the position and clear velocity b
   it doesn't slide along what it meets more squarely than **Wall Min Slide Angle**.
 
 **Constant Speed**, **Block On Wall**, **Slide On Ceiling**, **Wall Min Slide Angle** (but in Floating), **Platform Floor
-Layers** and **Platform Wall Layers** do nothing in the match. The build warns where one isn't Godot's default (PGD0092).
+Layers**, **Platform Wall Layers** and **Axis Lock** do nothing in the match. The build warns where one isn't Godot's default
+(PGD0092). To keep a character in line, set that axis of its `velocity` to 0, and of its `position` back to the line, each
+tick before `move_and_slide()`.
 
 `move_and_slide()` and the others on another class, or a character whose shape isn't one box, sphere or capsule, are
 refused (PGD0093; PGC0003 in C#).
@@ -618,9 +637,9 @@ To check determinism, compare the same crate at the same tick across peers or re
 identical decks can tip differently after a reversal. To compare scripted and scriptless decks, keep
 the crate's position and scene order fixed between runs and change only the deck script.
 
-The build copies **Friction** and **Bounce** from the override. Without one, Box3D uses friction 0.6 and bounce 0.
-Box3D combines friction by taking the square root of the product and uses the larger bounce. Godot's **Rough**
-and **Absorbent** flags have no effect in the match.
+Two bodies that touch mix their materials as in Godot. The lower **Friction** counts, or a **Rough** body's own, and the
+higher of the two where both are Rough. Their **Bounce** adds up, to 1 at the most, and an **Absorbent** body's is taken
+away. A body with no material has a friction of 1 and no bounce.
 
 A platform is a `SimulatedAnimatableBody3D` (or `2D`) that its own tick moves. A character standing on it rides
 along, and its `get_platform_velocity()` is the platform's speed:
@@ -646,6 +665,27 @@ public partial class Platform : SimulatedAnimatableBody3D
     }
 }
 ```
+
+#### Conveyor belts
+
+Set a `StaticBody3D`'s (or `2D`'s) **Constant Linear Velocity** in the Inspector, and it carries the bodies and characters on it
+while it stays where it is. **Constant Angular Velocity** makes it a turntable. A tile's **Linear Velocity** in a TileSet
+works the same way. Simulated code can change a body's, such as a lever that starts a belt:
+
+```csharp
+public partial class Lever : SimulatedIdentity
+{
+    [Export] public StaticBody3D Belt;
+
+    public void Pull()
+    {
+        bool on = Belt.ConstantLinearVelocity != Vector3.Zero;
+        Belt.ConstantLinearVelocity = on ? Vector3.Zero : new Vector3(2f, 0f, 0f);
+    }
+}
+```
+
+In 2D, a crate that sleeps on a belt stays put when the belt starts, as in Godot. Turn its **Can Sleep** off.
 
 A crate is a rigid body with a collision shape (the `Crate` above; one with no script is in the match too).
 As in Godot, a character stops at a crate it walks into and doesn't move it. To push it, give what it slid into an
@@ -714,6 +754,11 @@ shot (or set `Rewind = true` in its code). `Simulated.Rewind3D()` gives a space 
 
 - **Godot's own physics doesn't move a simulated body.** The runner freezes each `RigidBody3D` it shows and sets its
   place from the match, with the scale the scene gives it.
+- **A falling body is a little behind Godot's**: it has Godot's speed, but the physics takes four steps a tick. After 2
+  seconds it's 12 cm less far, whatever its Linear Damp.
+- **A body turns only so far in a tick**: an eighth of a turn with Godot Physics and in 2D, which let it spin without end
+  in Godot. With Jolt Physics it's the project's Max Angular Velocity, up to a quarter of a turn. The default of 2700 degrees
+  a second is an eighth of a turn at 60 ticks a second.
 - **A cylinder is a hull of 32 points**: its sides are flat between them.
 - **Only a static body has a concave shape or a height map**, as Box3D's are static only.
 - **A slider doesn't turn about its axis**, and a `Generic6DOFJoint3D` doesn't both move and turn on its free axes:

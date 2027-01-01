@@ -15,8 +15,8 @@ alongside those objects.
 
 In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
 points. In Godot, add a **PurrPlayerSpawner3D** node (**PurrPlayerSpawner2D** in a 2D game) to the main scene and drag
-the player's `.tscn` into its **Player Scene**. Its **Spawn Points** can be `Marker3D` nodes. To do more than that,
-write your own.
+the player's `.tscn` into its **Player Scene**. Its **Spawn Points** can be `Marker3D` nodes. In Unreal, drag a **Purr
+Player Spawner** into the level from **Place Actors > PurrNet Cheetah**. To do more than that, write your own.
 
 Hear each player join, make their object, and give it to them. A player who comes back, or who joins a match loaded
 from a checkpoint, may still have theirs ([A player who comes back](events.md#a-player-who-comes-back)), so look for it
@@ -56,18 +56,43 @@ Leave an exported reference from the root to that component empty. If the child 
 entity (for example, a clue with separate visibility), make it a `SimulatedIdentity` on a Node3D
 and reassign the exported field in the Inspector.
 
-Put `[Export] public PackedScene PlayerScene;` on the node that spawns the player and assign the scene in
-the Inspector. Call `PlayerScene.Instantiate<Player>()` or `this.PlayerScene.Instantiate<Player>()`.
-The bake can't follow another node's field such as `arena.PlayerScene` (PGC0003).
+The scene is an `[Export] public PackedScene` field set in the Inspector, or named in the code by its path:
+`GD.Load<PackedScene>("res://player.tscn")`. It's a value like any other: keep scenes in a
+`PackedScene[]`, pass one to a method, pick one (`rare ? Rare : Usual`), or read another node's (`arena.PlayerScene`).
 
-Keep `Instantiate<T>()`, the assignments and `AddSibling` or `AddChild` together in one block. Decide whether to
-spawn before calling `Instantiate<T>()`. If a value depends on a condition, compute it first.
+The path can also be worked out as the game runs, so items can be made by their ids with no list of scenes to keep:
 
-After that line, and for the rest of its run, the code that made the node can keep it in a field (`Hooked = crate;`) and
-read and set its fields, its place and its body (`crate.GlobalPosition = hookPoint;`). All of that is part of the spawn.
+```csharp
+void Give(string id)
+{
+    var scene = GD.Load<PackedScene>($"res://items/{id}.tscn");
+    if (scene == null) return; // no such item
+    AddChild(scene.Instantiate<Item>());
+}
+```
 
-Its own methods can't be called before its `[On<Events.EarlySpawned>]` has run, at the end of the tick, and the nodes under
-it can't be used before that either (PCS0524).
+The build finds the project's scenes for this: every one whose root is an `Item`, or a class that extends it. Each is loaded
+the first time a match makes it. `Match.Scenes<Item>()` lists them all, in their paths' order, on every machine the same:
+
+```csharp
+void GiveAny()
+{
+    var scenes = Match.Scenes<Item>();
+    AddChild(scenes[GD.RandRange(0, scenes.Count - 1)].Instantiate<Item>());
+}
+```
+
+Plain C# can call it too, for a shop's list of items, where simulated code asks for scenes in one of these two ways.
+
+The path is the scene's `res://` path; for any other, `GD.Load` gives null and the log names it. An export must have these
+scenes: with a preset that exports only some, the export fails with an error that names those it leaves out.
+
+Every way through the code after `Instantiate<T>()` adds the node, or frees it with `QueueFree()`, before anything waits
+(PGC0003).
+
+For the rest of its run, the code that made a node can use it as any other: its fields, its methods, its place, its body
+(`crate.LinearVelocity = Vector3.Up;`) and the nodes in its exported fields (`tank.Gun.Ammo = 3;`). All of that is part of the
+spawn. Its own `[On<Events.EarlySpawned>]` runs at the end of the tick, after those lines.
 
 Where it goes is the line that adds it, as in Godot:
 
@@ -76,9 +101,22 @@ Where it goes is the line that adds it, as in Godot:
 | `AddChild(p)` | This node | This node |
 | `AddSibling(p)` | This node's parent | The parent |
 | `Course.AddChild(p)`, `Course` another simulated node | `Course` | `Course` |
+| `Owner.AddChild(p)` | The root of the scene this node was placed in | That root |
+| `Owner.AddSibling(p)` | That root's parent | The parent |
+| `GetTree().CurrentScene.AddChild(p)` | None: the top of the match's scene | The world |
+| `GetTree().Root.AddChild(p)` | None, and it [stays when the scene changes](scene-loads.md#keeping-an-object-across-loads) | The world |
+
+Where the owner is the root of the match's own scene, `Owner.AddSibling(p)` puts `p` beside it, as `GetTree().Root.AddChild(p)` does,
+and `p` stays when the scene changes.
+
+The deferred forms mean the same, as the match adds nodes at the end of the tick either way: `CallDeferred(MethodName.AddChild, p)`,
+`new Callable(this, MethodName.AddChild).CallDeferred(p)`, `Callable.From(() => AddChild(p)).CallDeferred()`. A node that has no owner
+in the match, such as the root of a scene that code instantiates or a node of a scene whose root isn't simulated, has
+`Owner.AddChild(p)` and `Owner.AddSibling(p)` put `p` at the top of the scene.
 
 A node spawned under another moves with it. Under a physics body it doesn't: a body moves in the world, so the new node
-stays at the top of the scene, where its `Position` put it.
+stays at the top of the scene, where its `Position` put it. Inside a scene, what's under a plain `Node` goes along too,
+which it doesn't in Godot: the build warns of it (PGD0092), and a `Node3D` or `Node2D` in its place does the same in both.
 
 ## Removing it when they leave
 
@@ -109,7 +147,8 @@ What this machine's code destroys all the same is made again in the next frame, 
 is gone with what your code had put on it.
 
 `QueueFree()` is the same as the entity's `Destroy()`. `other.QueueFree()` destroys another simulated node, and
-`Destroy(entity)` or `entity.Destroy()` an `Entity` you hold.
+`Destroy(entity)` or `entity.Destroy()` an `Entity` you hold. In a `SimulatedComponent`, `QueueFree()` frees the component
+alone, and the node it's on, its `GetParent()`, stays.
 
 A destroyed node that you placed in the scene stays in Godot's tree, hidden, and its `_Process` still runs. Begin
 `_Process` with `if (!Alive) return;`.
@@ -243,6 +282,42 @@ This machine's code finds them too, to show them:
 
 `Match.FindAll<Target>()` in `_Process` or a plain script.
 
+### A node by its path
+
+Simulated code finds a node of its own scene as any script does, with `GetNode<Door>("../Door")` or `GetNode<Door>("%Door")`. The
+node needs no script: a `Marker3D` comes into the match for its place.
+
+```csharp
+public partial class Lever : SimulatedIdentity
+{
+    Door door;
+
+    public override void _Ready() => door = GetNode<Door>("../Door");
+
+    [Simulate]
+    void Pull() => door.Open = Position.DistanceTo(GetNode<Node3D>("%Handle").GlobalPosition) < 1;
+}
+```
+
+A node that code made isn't in the opened scene, so `GetNode<Door>("../Door")` finds nothing from it. Start from the scene's
+root, with `GetTree().CurrentScene`:
+
+```csharp
+public partial class Visitor : SimulatedIdentity   // code makes it
+{
+    public Door Door;
+
+    [On<Events.Spawned>]
+    void Came() => Door = GetTree().CurrentScene.GetNode<Door>("Door");
+}
+```
+
+- **Write the path there.** The build finds the node, so a path worked out as the game runs is an error. To choose one of several,
+  hold them in a field: `[Export] public Door[] Doors;`.
+- **A path that names nothing is an error of the build.** Where only some scenes have the node, use `GetNodeOrNull` and test it.
+- **A path starts from the script's own node or from the scene's root**, not from another node (`Other.GetNode<Door>("Door")`).
+- A `Label` or another node with no place isn't in the match. Use it in `_Process`, a `[View]` method or `View(() => ...)`.
+
 Every simulated object is also an entity of the match, an `Entity`. A field of a simulated class's type
 (`public Target Target;`) names another object, and is `null` once that is gone. Of an `Entity` kept in a field, ask
 `world.Exists(target)`, with a `World world` parameter on the method. An entity is sent events (`target.Send(...)`),
@@ -261,7 +336,8 @@ Target.Hurt(1);
 
 ## Changing the parent
 
-An object can be put under another, and taken out again. The parent changes at the end of the tick.
+An object can be put under another, and taken out again. The parent changes at the end of the tick. Where the code has
+just made one of the two, that code finds the one under the other at once.
 
 ```csharp
 public partial class Rider : SimulatedIdentity

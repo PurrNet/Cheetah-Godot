@@ -12,6 +12,7 @@ var types: Array = []:
 		types = value
 		_index_types()
 var shapes: Array = []    # what each kind of value is and holds, as the compiler says it (purr_embed_shape): a field's `shape` is its place here
+var enums: Array = []     # [{name, members, values}]
 var prefabs: Array = []
 var commands: Array = []
 var workers: Array = []   # [{name, inputs, result}]: the types of what a worker takes and returns (-1: none)
@@ -20,6 +21,38 @@ var _workers := {}        # name: the worker's place
 var _index := {}   # name: the type's place
 var _accumulates := {}   # an input's name: its fields that add up between two ticks
 var _owners := {}  # a local-fields type's place: the name of the type whose local fields they are
+
+
+## Where purr writes the script of each component of the project's .purr files, which a node has: a file for each, named
+## as the match names it, where its class can only be DuelPlayer: Duel.Player.gd, and in C#, whose files Godot wants named
+## as their classes, Duel/DuelPlayer.cs
+const NODES := "res://purr.generated"
+
+
+## The component of a .purr file whose script is at `path`, by its name in the match: "" for any other script
+static func node_component(path: String) -> String:
+	if not path.begins_with(NODES + "/"):
+		return ""
+	var file := path.trim_prefix(NODES + "/").trim_suffix("." + path.get_extension())
+	var space := file.get_base_dir()
+	return file if space == "" else space + "." + file.get_file().trim_prefix(space.replace(".", ""))
+
+
+## The name a script's class has in the match
+static func class_of(script: Script) -> String:
+	var component := node_component(script.resource_path)
+	if component != "":
+		return component
+	var name := script.get_global_name()
+	return name if name != "" else class_of_file(script.resource_path)
+
+
+## ...of one with no class_name: its file's
+static func class_of_file(path: String) -> String:
+	var out := ""
+	for part in path.get_file().get_basename().replace("-", "_").split("_", false):
+		out += part.substr(0, 1).to_upper() + part.substr(1)
+	return out
 
 
 static func parse(text: String) -> PurrSchema:
@@ -32,6 +65,7 @@ static func parse(text: String) -> PurrSchema:
 	s.hash = json.get("hash", "")
 	s.shapes = json.get("shapes", [])
 	s.types = json.get("types", [])
+	s.enums = json.get("enums", [])
 	s.prefabs = json.get("prefabs", [])
 	s.commands = json.get("commands", [])
 	s.workers = json.get("workers", [])
@@ -55,6 +89,26 @@ func _index_types() -> void:
 
 func type_at(place: int) -> Dictionary:
 	return types[place] if place >= 0 and place < types.size() else {}
+
+
+## The classes the match keeps as one struct, a C# game's states: each family's as {tag, classes}, the field that says
+## which class a value is of, 0 for none, and the classes' names by that number, from 1 on
+func families() -> Array:
+	var out := []
+	for t: Dictionary in types:
+		for f: Dictionary in t.get("fields", []):
+			var place := int(f.get("kinds", -1))
+			if place < 0 or place >= enums.size():
+				continue
+			var classes := PackedStringArray()
+			for i in enums[place].members.size():
+				var number := int(enums[place]["values"][i])
+				if number > classes.size():
+					classes.resize(number)
+				if number > 0:
+					classes[number - 1] = enums[place].members[i]
+			out.append({tag = f.name, classes = classes})
+	return out
 
 
 ## The place of the type named `name`, -1 for none

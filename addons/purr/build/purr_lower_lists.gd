@@ -14,23 +14,83 @@ const RANGE_TAKES := "`range` takes an end, a start and an end, or a start, an e
 # The types `==` compares by value, whose lists never have one of another
 const VALUES: Array[String] = ["bool", "int", "float", "String", "Vector2", "Vector2i", "Vector3", "Vector3i", "Color", "Quaternion"]
 
-# {T} the element's Purr type, {N} its name in a function's; {less} whether `a` is below `b`
+# {T} the element's Purr type, {N} its name in a function's, {R} what gives one or {none} where there is none; {less} whether
+# `a` is below `b`
 const WRITTEN := {
+	"Same": """    bool Same_{N}({T}? a, {T}? b)
+    {
+        if (a == null || b == null) return (a == null) == (b == null);
+        return a! == b!;
+    }""",
+	"HasOne": """    bool HasOne_{N}(List<{T}> list, {T}? what)
+    {
+        return what != null && list.Contains(what!);
+    }""",
+	"FindOne": """    int FindOne_{N}(List<{T}> list, {T}? what, int from)
+    {
+        if (what == null || from < 0) return -1;
+        for (mut int i = from; i < list.count; i++) if (list[i] == what!) return i;
+        return -1;
+    }""",
+	"FindLastOne": """    int FindLastOne_{N}(List<{T}> list, {T}? what, int from)
+    {
+        if (what == null) return -1;
+        mut int at = from < 0 ? from + list.count : from;
+        if (at < 0 || at >= list.count) at = list.count - 1;
+        for (mut int i = at; i >= 0; i--) if (list[i] == what!) return i;
+        return -1;
+    }""",
+	"CountOne": """    int CountOne_{N}(List<{T}> list, {T}? what)
+    {
+        mut int n = 0;
+        if (what != null) foreach (var one in list) if (one == what!) n += 1;
+        return n;
+    }""",
+	"EraseOne": """    bool EraseOne_{N}(mut List<{T}> list, {T}? what)
+    {
+        return what != null && list.Remove(what!);
+    }""",
 	"AppendAll": """    void AppendAll_{N}(mut List<{T}> list, List<{T}> more)
     {
-        foreach (var one in more) list.Add(one);
+        int count = more.count;
+        for (mut int i = 0; i < count; i++) list.Add(more[i]);
     }""",
-	"PopFront": """    {T} PopFront_{N}(mut List<{T}> list)
+	"Assign": """    void Assign_{N}(mut List<{T}> list, List<{T}> from)
     {
-        if (list.count == 0) return default;
+        while (list.count > from.count) list.RemoveAt(list.count - 1);
+        for (mut int i = 0; i < list.count; i++) list[i] = from[i];
+        while (list.count < from.count) list.Add(from[list.count]);
+    }""",
+	"Duplicate": """    List<{T}> Duplicate_{N}(List<{T}> list, bool deep)
+    {
+        if (!deep) return list.Copy();
+        mut List<{T}> own = [];
+        foreach (var one in list) own.Add(one.Copy());
+        return own;
+    }""",
+	"Resize": """    void Resize_{N}(mut List<{T}> list, int count)
+    {
+        while (list.count < count) list.Add({none});
+        list.Resize(count);
+    }""",
+	"PopBack": """    {R} PopBack_{N}(mut List<{T}> list)
+    {
+        if (list.count == 0) return {none};
+        {T} last = list[list.count - 1];
+        list.RemoveAt(list.count - 1);
+        return last;
+    }""",
+	"PopFront": """    {R} PopFront_{N}(mut List<{T}> list)
+    {
+        if (list.count == 0) return {none};
         {T} first = list[0];
         list.RemoveAt(0);
         return first;
     }""",
-	"PopAt": """    {T} PopAt_{N}(mut List<{T}> list, int at)
+	"PopAt": """    {R} PopAt_{N}(mut List<{T}> list, int at)
     {
         int from = at < 0 ? at + list.count : at;
-        if (from < 0 || from >= list.count) return default;
+        if (from < 0 || from >= list.count) return {none};
         {T} taken = list[from];
         list.RemoveAt(from);
         return taken;
@@ -64,7 +124,9 @@ const WRITTEN := {
     }""",
 	"FindLast": """    int FindLast_{N}(List<{T}> list, {T} what, int from)
     {
-        for (mut int i = Math.Min(from < 0 ? from + list.count : from, list.count - 1); i >= 0; i--) if (list[i] == what) return i;
+        mut int at = from < 0 ? from + list.count : from;
+        if (at < 0 || at >= list.count) at = list.count - 1;   // (as Godot has it: one before the first is the last)
+        for (mut int i = at; i >= 0; i--) if (list[i] == what) return i;
         return -1;
     }""",
 	"Slice": """    List<{T}> Slice_{N}(List<{T}> list, int begin, int end, int step)
@@ -113,7 +175,7 @@ const WRITTEN := {
     }""",
 	"PickRandom": """    {T} PickRandom_{N}(List<{T}> list)
     {
-        if (list.count == 0) return default;
+        if (list.count == 0) return {none};
         return list[Random.NextInt(0, list.count)];
     }""",
 	"Shuffle": """    void Shuffle_{N}(mut List<{T}> list)
@@ -133,9 +195,21 @@ const WRITTEN_MAPS := {
     {
         foreach (var entry in more) if (overwrite || !map.Has(entry.key)) map[entry.key] = entry.value;
     }""",
+	"Duplicate": """    Map<{K}, {V}> Duplicate_{N}(Map<{K}, {V}> map, bool deep)
+    {
+        mut Map<{K}, {V}> own = map.Copy();
+        if (deep) foreach (var entry in map) own[entry.key] = entry.value.Copy();
+        return own;
+    }""",
+	"Refill": """    void Refill_{N}(mut Map<{K}, {V}> map, Map<{K}, {V}> from)
+    {
+        Map<{K}, {V}> all = from.Copy();
+        map.Clear();
+        foreach (var entry in all) map[entry.key] = entry.value;
+    }""",
 	"Merged": """    Map<{K}, {V}> Merged_{N}(Map<{K}, {V}> map, Map<{K}, {V}> more, bool overwrite)
     {
-        mut Map<{K}, {V}> both = map;
+        mut Map<{K}, {V}> both = map.Copy();
         foreach (var entry in more) if (overwrite || !both.Has(entry.key)) both[entry.key] = entry.value;
         return both;
     }""",
@@ -152,12 +226,18 @@ const WRITTEN_MAPS := {
 }
 
 
-# The Purr of `name` for the element type `purr`, written once (a checkout's line ends aren't the text's)
-static func _need(ctx: PurrLowerCtx, name: String, purr: String) -> String:
-	var fn := "%s_%s" % [name, PurrLowerCtx._mangle_type(purr)]
+# The Purr of `name` for the element type `purr`, written once (a checkout's line ends aren't the text's). "PackedScene":
+# a scene's number, where -1 is none
+static func _need(ctx: PurrLowerCtx, name: String, purr: String, may := false) -> String:
+	var scenes: bool = purr == "PackedScene"
+	var of := "scene" if scenes else PurrLowerCtx._mangle_type(purr) + ("_or_null" if may else "")
+	var fn := "%s_%s" % [name, of]
 	var text: bool = purr == "string"
-	ctx.lower._extra_helpers[fn] = WRITTEN[name].replace("\r", "").format({"T": purr, "N": PurrLowerCtx._mangle_type(purr),
+	ctx.lower._extra_helpers[fn] = WRITTEN[name].replace("\r", "").format({"T": "int" if scenes else purr, "N": of, "R": "int" if scenes else purr + ("?" if may else ""), "none": "-1" if scenes else "null" if may else "default",
 		"less": "a.CompareTo(b) < 0" if text else "a < b", "more": "a.CompareTo(b) > 0" if text else "a > b"})
+	if purr.begins_with("List<") and " == what" in WRITTEN[name]:   # (an array of packed arrays, which `==` doesn't compare)
+		var same := ctx._same_lists(purr.trim_prefix("List<").trim_suffix(">"))
+		ctx.lower._extra_helpers[fn] = ctx.lower._extra_helpers[fn].replace("list[i] == what", same + "(list[i], what)").replace("one == what", same + "(one, what)")
 	return "Godot." + fn
 
 
@@ -167,11 +247,21 @@ static func _need_map(ctx: PurrLowerCtx, name: String, key: String, value: Strin
 	return "Godot.%s_%s" % [name, both]
 
 
+## `given.duplicate(deep)` of an array or a dictionary of the type `type`. A deep one has arrays of its own in it, but the same
+## objects
+static func copied(ctx: PurrLowerCtx, given: String, type: String, deep: String) -> String:
+	var of := Array(PurrLower.parse_generic(type).slice(1)).map(ctx.lower.purr_of_ctx)
+	if deep == "false" or of.is_empty() or not of[-1].begins_with("List<"):
+		return given + ".Copy()"
+	return "%s(%s, %s)" % [_need(ctx, "Duplicate", of[0]) if of.size() == 1 else _need_map(ctx, "Duplicate", of[0], of[1]), given, deep]
+
+
 ## `list.name(...)`, a method that takes no function: its Purr and type, [] for one the match hasn't. `value` gives an
 ## argument as an element
 static func method(ctx: PurrLowerCtx, e: Dictionary, list: String, type: String, name: String, texts: PackedStringArray, value: Callable) -> Array:
 	var elem: String = PurrLower.parse_generic(type)[1]
 	var purr := ctx.lower.purr_of_ctx(elem)
+	var own := elem if elem == "PackedScene" else purr   # (for the ones that may give none)
 	var n := texts.size()
 	const TAKES := {"append_array": [1, 1], "assign": [1, 1], "pop_front": [0, 0], "pop_at": [1, 1], "fill": [1, 1], "count": [1, 1],
 		"find": [2, 2], "rfind": [1, 2], "slice": [1, 3], "max": [0, 0], "min": [0, 0], "bsearch": [1, 2], "pick_random": [0, 0],
@@ -187,11 +277,11 @@ static func method(ctx: PurrLowerCtx, e: Dictionary, list: String, type: String,
 		"append_array":
 			return ["%s(%s, %s)" % [_need(ctx, "AppendAll", purr), list, texts[0]], "void"]
 		"assign":
-			return ["%s = %s" % [list, texts[0]], "void"]
+			return ["%s(%s, %s)" % [_need(ctx, "Assign", purr), list, texts[0]], "void"]
 		"pop_front":
-			return ["%s(%s)" % [_need(ctx, "PopFront", purr), list], elem]
+			return ["%s(%s)" % [_need(ctx, "PopFront", own), list], elem]
 		"pop_at":
-			return ["%s(%s, %s)" % [_need(ctx, "PopAt", purr), list, texts[0]], elem]
+			return ["%s(%s, %s)" % [_need(ctx, "PopAt", own), list, texts[0]], elem]
 		"fill":
 			return ["%s(%s, %s)" % [_need(ctx, "Fill", purr), list, value.call(0)], "void"]
 		"count":
@@ -209,8 +299,21 @@ static func method(ctx: PurrLowerCtx, e: Dictionary, list: String, type: String,
 		"bsearch":
 			return ["%s(%s, %s, %s)" % [_need(ctx, "Search", purr), list, value.call(0), texts[1] if n > 1 else "true"], "int"]
 		"pick_random":
-			return ["%s(%s)" % [_need(ctx, "PickRandom", purr), list], elem]
+			return ["%s(%s)" % [_need(ctx, "PickRandom", own), list], elem]
 	return ["%s(%s)" % [_need(ctx, "Shuffle", purr), list], "void"]
+
+
+## `list.name(...)` of a data class's objects, `elem`: one that gives null where the array has none, or that is asked for null
+static func may_be_null(ctx: PurrLowerCtx, list: String, elem: String, name: String, texts: PackedStringArray) -> Array:
+	const GIVEN := {"pop_back": "PopBack", "pop_front": "PopFront", "pop_at": "PopAt"}
+	const SOUGHT := {"has": ["HasOne", "bool", ""], "find": ["FindOne", "int", "0"], "rfind": ["FindLastOne", "int", "-1"], "count": ["CountOne", "int", ""], "erase": ["EraseOne", "bool", ""]}
+	var purr := ctx.lower.purr_of_ctx(elem)
+	var given := ", ".join([list] + Array(texts))
+	if GIVEN.has(name):
+		return ["%s(%s)" % [_need(ctx, GIVEN[name], purr, true), given], elem + "?"]
+	if SOUGHT[name][2] != "" and texts.size() < 2:
+		given += ", " + SOUGHT[name][2]
+	return ["%s(%s)" % [_need(ctx, SOUGHT[name][0], purr), given], SOUGHT[name][1]]
 
 
 ## `map.name(...)` of a dictionary, as `method`
@@ -223,9 +326,10 @@ static func map_method(ctx: PurrLowerCtx, e: Dictionary, map: String, type: Stri
 		return []
 	if texts.size() < TAKES[name][0] or texts.size() > TAKES[name][1]:
 		return ctx._bad_arity(e, "Dictionary." + name, TAKES[name][0 if texts.size() < TAKES[name][0] else 1])
-	if name in ["merge", "merged", "assign"] and args[0][1] not in [type, "EmptyDictionary"]:
-		if args[0][1] != "":   # (what has none was told already)
-			ctx.err(e, "PGD0022", "`%s()` takes another `%s`, and this is a `%s`. Put it in a typed local first: `var more: %s = { ... }`." % [name, type, args[0][1], type])
+	var given: String = args[0][1]
+	if name in ["merge", "merged", "assign"] and not given in [type, "EmptyDictionary"] and not (_is_written(e.args[0]) and ctx.lower.purr_of_ctx(given) == ctx.lower.purr_of_ctx(type)):
+		if given != "":   # (what has none was told already)
+			ctx.err(e, "PGD0022", "`%s()` takes another `%s`, and this is a `%s`. Put it in a typed local first: `var more: %s = { ... }`." % [name, type, given, type])
 		return ["", ""]
 	var over := texts[1] if texts.size() > 1 else "false"
 	match name:
@@ -237,7 +341,7 @@ static func map_method(ctx: PurrLowerCtx, e: Dictionary, map: String, type: Stri
 			return ["%s(%s, %s, %s)" % [_need_map(ctx, "GetOrAdd", k, v), map, key.call(0), value.call(1)], g[2]]
 		"has_all":
 			return ["%s(%s, %s)" % [_need_map(ctx, "HasAll", k, v), map, texts[0]], "bool"]
-	return ["%s = %s" % [map, texts[0]], "void"]
+	return ["%s(%s, %s)" % [_need_map(ctx, "Refill", k, v), map, texts[0]], "void"]
 
 
 ## `list.filter(fn)` and the others that take a function: Purr's own method of the list, the function's value in its block,
@@ -292,6 +396,13 @@ static func with_function(ctx: PurrLowerCtx, e: Dictionary, list: String, type: 
 				from = ", from: " + from
 			return ["%s.FindIndex(%s%s) %s" % [list, one, from, r[0]], result]
 	if start.is_empty():
+		if e.get("may", false):   # (of a data class: null where the array is empty)
+			list = ctx._once(e, list, type, "list") if "(" in list else list
+			ctx._put += 1
+			var got := ctx._named_once("best__" + at)
+			ctx._ahead.append({"text": "mut %s? %s = null;" % [made, got], "line": e.line})
+			ctx._ahead_block("if (%s.count > 0)" % list, [], "%s = %s.Reduce(%s, %s) %s;" % [got, list, given[0][0], one, r[0]], e.line)
+			return [got, result + "?"]
 		return ["%s.Reduce(%s, %s) %s" % [list, given[0][0], one, r[0]], result]
 	return ["%s.Fold<%s>(%s, %s, %s) %s" % [list, made, start[0], given[0][0], one, r[0]], result]
 
@@ -335,15 +446,20 @@ static func _applied(ctx: PurrLowerCtx, fn: Dictionary, name: String, given: Arr
 		had[names[i]] = [ctx.locals.get(names[i]), ctx.renamed.get(names[i])]
 		ctx.locals[names[i]] = given[i][1]
 		ctx.renamed[names[i]] = given[i][0]
-	var r := ctx.expr(value)
-	if name in ["filter", "any", "all", "find_custom", "sort_custom"]:
-		r = ctx._truth(r, true)
+	var r := ctx._yes(value, true) if name in ["filter", "any", "all", "find_custom", "sort_custom"] else ctx.expr(value)
 	ctx._unbind(had)
 	return r
 
+
+# Whether `e` is a dictionary written right there, which is of the type it's wanted as, or an `if else` with one
+static func _is_written(e: Dictionary) -> bool:
+	e = written(e)
+	return e.k == "dictionary" or e.k == "ternary" and (_is_written(e.a) or _is_written(e.b))
+
+
 ## An expression without the brackets around it
 static func written(e: Dictionary) -> Dictionary:
-	return written(e.e) if e.k == "paren" else e
+	return written(e.e) if e.k in ["paren", "number"] else e
 
 
 static func is_range(e: Dictionary) -> bool:
@@ -383,7 +499,7 @@ static func _plain(type: String) -> String:
 
 
 static func _a(type: String) -> String:
-	return "an int" if _plain(type) == "int" else "a " + type
+	return "an int" if _plain(type) == "int" else ("an " if type.left(1) in ["A", "E", "O"] else "a ") + type
 
 
 # `speed`, `-2.5`, or "This" for what's longer than a name or a number

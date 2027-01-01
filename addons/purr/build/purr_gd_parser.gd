@@ -20,8 +20,12 @@ var _misplaced: Array = []
 var _car := false        # The script is a car's (SimulatedVehicleBody3D): what `$` is told there is about its wheels
 var _shapes := {}        # path: the field made for a collision shape written where it's used (`$Door.disabled = true`)
 var _rays := {}          # ...and for a RayCast (`$Ground.is_colliding()`)
+var _navs := {}          # ...and for an obstacle, a region of the ground or a link (`$NavigationObstacle3D.radius`)
+## What a node of the project's scenes is: takes the script's file and the node's path from there (PurrBuild._kind_in_scenes)
+var kind_finder: Callable
 var _nodeless := false   # Reading a static function, which has no node for `$` to start from
 var _abstract := false   # An `@abstract` was read, and not yet the function or class it is of
+var _exported_here := false   # Reading an exported variable of a Resource's, whose file has its value whatever its setter does
 
 
 ## {file, name, extends, extends_path, extends_line, line, fields, statics, funcs, signals, consts, bindings, commands,
@@ -40,8 +44,9 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 	_misplaced = []
 	_shapes = {}
 	_rays = {}
+	_navs = {}
 	_nodeless = false
-	var c := {"file": file, "name": "", "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
+	var c := {"file": file, "name": "", "named": false, "extends": "", "extends_path": "", "extends_line": 1, "line": 1,
 		"fields": [], "statics": [], "funcs": [], "signals": [], "consts": [], "enums": [], "classes": [],
 		"bindings": [], "commands": [], "view_calls": [], "field_marks": [], "misplaced_bindings": _misplaced,
 		"has_ready": false, "ready_static": false, "ready_lines": [], "errors": errors}
@@ -76,6 +81,7 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 		elif _is(t, "class_name"):
 			_i += 1
 			c.name = _expect_ident().text
+			c.named = true
 			_abstract = false   # the class's own
 			c.line = t.line
 		elif _is(t, "extends"):
@@ -95,21 +101,7 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 				continue
 			c.fields.append(f)
 		elif _is(t, "const"):
-			# `const NAME: T = value` / `const NAME := value`: a constant of the game, its value worked out as it's built
-			_i += 1
-			var name := _expect_ident()
-			var k := {"name": name.text, "type": "", "value": null, "line": t.line, "col": name.col}
-			if _accept(":="):
-				k.value = _expr()
-			else:
-				if _accept(":"):
-					k.type = _type()
-				_expect("=")
-				k.value = _expr()
-			_end_line()
-			if k.type == "":
-				k.type = _literal_type(k.value)
-			c.consts.append(k)
+			c.consts.append(_const_decl())
 		elif _is(t, "static"):
 			_i += 1
 			if _is(_peek(), "var"):
@@ -169,11 +161,99 @@ func parse(source: String, file: String, inherited_bound := {}, known := {}) -> 
 			_error(t, "PGD0033", "Unexpected `%s`." % t.text)
 			return c
 	if c.name == "":
-		c.name = _pascal(file.get_file().get_basename())
+		c.name = PurrSchema.class_of_file(file)
 		if not c.name.is_valid_ascii_identifier():
 			_error({"line": c.extends_line}, "PGD0035", ("This script has no `class_name`, and its file's name, `%s`, can't be one in a simulated script. "
 				+ "Give it a `class_name` with only the letters a to z, digits and `_`, e.g. `class_name Player`.") % file.get_file())
-	c.fields.append_array(_shapes.values() + _rays.values())
+	c.fields.append_array(_shapes.values() + _rays.values() + _navs.values())
+	return c
+
+
+# `const NAME: T = value` / `const NAME := value`: a constant of the game, its value worked out as it's built
+func _const_decl() -> Dictionary:
+	var t := _next()
+	var name := _expect_ident()
+	var k := {"name": name.text, "type": "", "value": null, "line": t.line, "col": name.col}
+	if _accept(":="):
+		k.value = _expr()
+	else:
+		if _accept(":"):
+			k.type = _type()
+		_expect("=")
+		k.value = _expr()
+	_end_line()
+	if k.type == "" and k.value != null:
+		k.type = _literal_type(k.value)
+	return k
+
+
+## A Resource's script, as the match has one (PurrLowerResources): {file, name, line, fields, funcs, consts, enums, problems, errors}.
+## A variable has whether it is exported at `export`. What the match can't have of it is no error, as only what simulated code uses
+## matters: a variable's reason is in `problems` by its name, and a function's in the function, at `problem`
+func resource_class(source: String, file: String, known := {}) -> Dictionary:
+	_file = file
+	_source = source
+	_toks = read(source, known)
+	_i = 0
+	_nodeless = true
+	var c := {"file": file, "name": "", "line": 1, "fields": [], "statics": [], "funcs": [], "consts": [], "enums": [], "classes": [], "problems": {}, "errors": errors}
+	if not errors.is_empty():
+		return c
+	var exported := false
+	while _peek().k != "eof":
+		var t: Dictionary = _peek()
+		var began := _i
+		if t.k == "annotation":
+			_i += 1
+			_abstract = _abstract or t.text == "@abstract"
+			exported = exported or t.text.begins_with("@export") and not t.text in ["@export_group", "@export_subgroup", "@export_category", "@export_tool_button"]
+			_skip_parens()
+			continue
+		elif _is(t, "class_name"):
+			_i += 1
+			c.name = _expect_ident().text
+			c.line = t.line
+			_abstract = false   # the class's own
+		elif _is(t, "var"):
+			_exported_here = exported
+			var v := _var_decl(true)
+			_exported_here = false
+			v["export"] = exported
+			if v.name.begins_with("_"):
+				c.problems[v.name] = "starts with `_`, which marks what only this machine has"
+			elif not errors.is_empty():
+				c.problems[v.name] = "can't be read: %s" % errors[0].message
+			elif v.has("unread"):
+				c.problems[v.name] = "has a getter, which only this machine runs. Make it a function, which simulated code can call"
+			elif v.has("getter"):
+				c.funcs.append(_getter(v))
+			else:
+				c.fields.append(v)
+			exported = false
+		elif _is(t, "const"):
+			var k := _const_decl()
+			if errors.is_empty():
+				c.consts.append(k)
+		elif _is(t, "enum"):
+			_parse_enum(c)
+		elif _is(t, "func") or _is(t, "static") and _is(_peek(1), "func"):
+			var fixed := _accept("static")
+			var fn: String = _peek(1).text
+			_bound_sim = {fn: true}   # whatever its name begins with
+			var f := _func(false, fixed)
+			_abstract = false
+			if not errors.is_empty():
+				f = {"name": fn, "params": [], "ret": "", "body": [], "line": t.line, "read": false, "static": fixed, "problem": errors[0]}
+			c.funcs.append(f)
+		elif t.k == "newline":
+			_i += 1
+		else:   # `extends`, a static variable, a signal, a class
+			_skip_func(false)
+		if not errors.is_empty():
+			errors.clear()
+			_i = began
+			_skip_func(false)
+		_i = maxi(_i, began + 1)
 	return c
 
 
@@ -455,13 +535,6 @@ static func _worker_ref(source: String, kind: String, at: int, line: int, col: i
 		end += 1
 	return {"kind": kind, "line": line, "col": col, "names": names if plain else PackedStringArray(),
 		"text": source.substr(at, end - at).strip_edges()}
-
-
-static func _pascal(s: String) -> String:
-	var out := ""
-	for part in s.replace("-", "_").split("_", false):
-		out += part.substr(0, 1).to_upper() + part.substr(1)
-	return out
 
 
 ## The first only: what follows a line the parser couldn't read would be guesses
@@ -858,6 +931,11 @@ static func read_header(source: String) -> Dictionary:
 	return h
 
 
+## Under this, `known` has the components of the project's .purr files by each name a script has for one, `Duel.Player`
+## and Godot's own `DuelPlayer`: the match's name for it
+const COMPONENTS := "purr components"
+
+
 ## A text's tokens, which nobody writes to: `known`'s where it has them, kept there otherwise. A text that can't be read
 ## isn't kept, as each reader says what is wrong with it.
 func read(source: String, known: Dictionary) -> Array:
@@ -865,8 +943,36 @@ func read(source: String, known: Dictionary) -> Array:
 		return known[source]
 	var toks := _tokens(source)
 	if errors.is_empty():
+		if known.has(COMPONENTS):
+			toks = _components_named(toks, known[COMPONENTS])
 		known[source] = toks
 	return toks
+
+
+# With the name of a .purr component as one name, the match's: a class like the scripts' own from here on
+static func _components_named(toks: Array, names: Dictionary) -> Array:
+	var starts := {}   # what one starts with: how many names the longest has
+	for name: String in names:
+		var parts := name.split(".")
+		starts[parts[0]] = maxi(starts.get(parts[0], 0), parts.size())
+	var out := []
+	var i := 0
+	while i < toks.size():
+		var t: Dictionary = toks[i]
+		var found := 0
+		if t.k == "ident" and starts.has(t.text) and (out.is_empty() or out[-1].text != "."):
+			var whole: String = t.text
+			for n in range(1, starts[t.text] + 1):
+				if n > 1:
+					if i + 2 * n - 2 >= toks.size() or toks[i + 2 * n - 3].text != "." or toks[i + 2 * n - 2].k != "ident":
+						break
+					whole += "." + toks[i + 2 * n - 2].text
+				if names.has(whole):
+					found = 2 * n - 1
+					t = t.merged({"text": names[whole], "end": toks[i + found - 1].end}, true)
+		out.append(t)
+		i += maxi(found, 1)
+	return out
 
 
 # Whether the character at `at` has a `\` of its own before it
@@ -1200,7 +1306,7 @@ func _var_decl(class_level := false) -> Dictionary:
 			v.type = _toks[_i + 1].text
 		_skip_func(false)
 		return v
-	if class_level and _is(_peek(), ":=") and _nodes_of(v, 1):
+	if class_level and _is(_peek(), ":=") and (_nodes_of(v, 1) or _any_nodes_of(v, 1)):
 		return v
 	if _is(_peek(), ":") and _is(_toks[_i + 1], "="):   # `var x: = 3`
 		_i += 1
@@ -1211,13 +1317,15 @@ func _var_decl(class_level := false) -> Dictionary:
 	else:
 		if _accept(":"):
 			v.type = _type()
-		if class_level and (v.type in WHEEL_TYPES or v.type in SHAPE_TYPES or v.type in RAY_TYPES or PurrLowerShape.SHAPES.has(v.type)) and _is(_peek(), "=") and _nodes_of(v, 1):
+		if class_level and (v.type in WHEEL_TYPES or v.type in SHAPE_TYPES or v.type in RAY_TYPES or v.type in NAV_TYPES or v.type in ANY_TYPES or PurrLowerShape.SHAPES.has(v.type)) and _is(_peek(), "=") and _nodes_of(v, 1):
 			return v
 		# A class-level PurrAnimator field (`@onready var anim: PurrAnimator = $PurrAnimator`) binds this entity's
 		# Animator.Animated component, and a PurrNavigationAgent3D one its Navigation.Follower; skip its scene-tree node
 		# initializer so `$PurrAnimator` isn't parsed as match code.
 		if class_level and v.type in PurrLower.PARTS_OF_NODE:
 			_skip_func(false)
+			return v
+		if class_level and _is(_peek(), "=") and _any_nodes_of(v, 1):
 			return v
 		if _accept("="):
 			v.value = _expr()
@@ -1252,6 +1360,12 @@ func _property(v: Dictionary) -> bool:
 	if not _is(t, ":") or (not assigned_fn and _peek(1).k != "newline"):
 		return false
 	const SETTER := "A simulated field can't have a setter. Change `%s` in a function instead, e.g. `func change_%s(value: int) -> void:`, and call it."
+	if _exported_here:
+		var from := _skip_func(false)
+		for i in range(from, _i - 1):
+			if _toks[i].text == "get" and _toks[i + 1].text in [":", "="] and _toks[i - 1].k != "ident":
+				v["unread"] = true
+		return true
 	_i += 1
 	if assigned_fn:   # `var alive: bool: get = _alive`
 		var which: Dictionary = _next()
@@ -1284,6 +1398,7 @@ func _property(v: Dictionary) -> bool:
 
 const WHEEL_TYPES := ["VehicleWheel3D", "Array[VehicleWheel3D]", "PurrCar", "Array[PurrCar]"]
 const SHAPE_NODES := ["CollisionShape3D", "CollisionShape2D", "CollisionPolygon2D"]
+const SHAPE_MEMBERS := ["disabled", "set_deferred", "shape"]
 const SHAPE_TYPES := ["CollisionShape3D", "CollisionShape2D", "CollisionPolygon2D", "Array[CollisionShape3D]",
 	"Array[CollisionShape2D]", "Array[CollisionPolygon2D]"]
 ## The name of the field made for a collision shape that code names where it uses it, with its number in the script after
@@ -1296,12 +1411,33 @@ const RAY_FIELD := "godot_ray_"
 const RAY_MEMBERS := ["force_raycast_update", "is_colliding", "get_collision_point", "get_collision_normal", "get_collider",
 	"target_position", "exclude_parent", "collide_with_areas", "collide_with_bodies", "hit_from_inside", "hit_back_faces",
 	"add_exception", "remove_exception", "clear_exceptions", "get_collider_shape", "get_collision_face_index"]
+## What rays, regions and links have alike, so that it takes the scene to say which one a node is
+const SHARED_MEMBERS := ["enabled", "set_enabled", "is_enabled", "navigation_layers", "set_navigation_layers", "get_navigation_layers",
+	"get_navigation_layer_value", "set_navigation_layer_value", "travel_cost", "set_travel_cost", "get_travel_cost", "enter_cost", "set_enter_cost", "get_enter_cost"]
+## ...and what else a node has a place by, which every one of them has
+const PLACE_MEMBERS := ["position", "global_position", "rotation", "global_rotation", "rotation_degrees", "global_rotation_degrees", "quaternion", "basis", "global_basis",
+	"transform", "global_transform", "scale"]
+## The types that say no more of a node than that it's one: its scene says what it is (`@onready var ladder := $Ladder`)
+const ANY_NODE := ["", "Node", "Node3D", "Node2D"]
+const ANY_TYPES := ["", "Node", "Node3D", "Node2D", "Array[Node]", "Array[Node3D]", "Array[Node2D]"]
+const NAV_TYPES := ["NavigationObstacle3D", "NavigationRegion3D", "NavigationLink3D", "TileMapLayer", "Array[NavigationObstacle3D]", "Array[NavigationRegion3D]", "Array[NavigationLink3D]", "Array[TileMapLayer]"]
+## ...and for an obstacle, a region of the ground or a link, or a TileMapLayer
+const NAV_FIELD := "godot_nav_"
+## What only one of those has, of what an agent has not
+const NAV_MEMBERS := {"NavigationObstacle3D": ["affect_navigation_mesh", "carve_navigation_mesh", "vertices"],
+	"NavigationRegion3D": ["navigation_mesh", "bake_navigation_mesh", "use_edge_connections"],
+	"NavigationLink3D": ["bidirectional", "is_bidirectional", "set_bidirectional", "start_position", "get_start_position", "set_start_position", "end_position",
+		"get_end_position", "set_end_position", "get_global_start_position", "set_global_start_position", "get_global_end_position", "set_global_end_position"],
+	"TileMapLayer": ["set_cell", "erase_cell", "set_cells_terrain_connect", "set_cells_terrain_path", "get_cell_source_id", "get_cell_atlas_coords",
+		"get_cell_alternative_tile", "get_cell_tile_data", "is_cell_flipped_h", "is_cell_flipped_v", "is_cell_transposed", "get_used_cells",
+		"get_used_cells_by_id", "get_used_rect", "map_to_local", "local_to_map", "get_neighbor_cell", "get_surrounding_cells", "collision_enabled",
+		"tile_set", "get_pattern", "set_pattern", "tile_map_data", "get_coords_for_body_rid", "update_internals", "notify_runtime_tile_data_update", "fix_invalid_tiles"]}
 
 
-# A field that holds a car's wheel, a collision shape or a RayCast, or several, by where their nodes are: `@onready var
+# A field that holds a car's wheel, a collision shape, a RayCast, an obstacle, a region, a link or a TileMapLayer, or several, by where their nodes are: `@onready var
 # front_left: VehicleWheel3D = $FrontLeft`, `[$FrontLeft, $FrontRight]`, `%FrontLeft`, `get_node("FrontLeft")`, each with
-# `as VehicleWheel3D` or not; a PurrCar likewise. The paths go in the field's `wheels`, `cars`, `rays` or `shapes`, for the
-# build to find in each scene (PurrLowerVehicle.link, PurrLowerRay.link, PurrLowerShape.link), and the line is read whole;
+# `as VehicleWheel3D` or not; a PurrCar likewise. The paths go in the field's `wheels`, `cars`, `rays`, `navs` or `shapes`,
+# for the build to find in each scene (PurrLowerVehicle.link, PurrLowerRay.link, PurrLowerShape.link), and the line is read whole;
 # false, with nothing read, for any other value. The value starts `ahead` tokens on
 func _nodes_of(v: Dictionary, ahead: int) -> bool:
 	var from := _i
@@ -1309,9 +1445,14 @@ func _nodes_of(v: Dictionary, ahead: int) -> bool:
 	var paths := []
 	var many := _is(_peek(), "[")
 	var type: String = v.type.trim_prefix("Array[").trim_suffix("]")
+	var any := type in ANY_NODE
+	if any:
+		type = ""
+	var maybe := true
 	if many:
 		_i += 1
 	while not _is(_peek(), "]"):
+		maybe = maybe and _peek().text == "get_node_or_null"
 		var path := _node_path()
 		if path == "":
 			_i = from
@@ -1323,17 +1464,62 @@ func _nodes_of(v: Dictionary, ahead: int) -> bool:
 				_i = from
 				return false
 		if _accept("as"):
-			if type == "" and (_peek().text in ["VehicleWheel3D", PurrLowerVehicle.PEDALS] or _peek().text in SHAPE_NODES or _peek().text in RAY_NODES or PurrLowerShape.SHAPES.has(_peek().text)):
+			if type == "" and (_peek().text in ["VehicleWheel3D", PurrLowerVehicle.PEDALS] or _peek().text in SHAPE_NODES or _peek().text in RAY_NODES or NAV_MEMBERS.has(_peek().text) or PurrLowerShape.SHAPES.has(_peek().text)):
 				type = _peek().text
 			_i += 1
+		elif any and path != "":
+			var there := _kind_there(path, "")
+			if there == "" or not (type in ["", there]):
+				_i = from
+				return false
+			type = there
 		if not many or not _accept(","):
 			break
 	if (many and not _accept("]")) or type == "" or _peek().k != "newline":
 		_i = from
 		return false
-	if v.type == "":
+	if any:
 		v.type = "Array[%s]" % type if many else type
-	v["wheels" if type == "VehicleWheel3D" else "cars" if type == PurrLowerVehicle.PEDALS else "rays" if type in RAY_NODES else "shapes"] = paths
+	if maybe:
+		v["maybe"] = true
+	v["wheels" if type == "VehicleWheel3D" else "cars" if type == PurrLowerVehicle.PEDALS else "rays" if type in RAY_NODES else "navs" if NAV_MEMBERS.has(type) else "shapes"] = paths
+	_end_line()
+	return true
+
+
+# A field that holds any other node of the scene, or several, by their paths: `@onready var door: Door = $"../Door"`,
+# `[$Left, $Right]`. The paths go in the field's `nodes`, for the build to find in each scene (PurrLowerNode.link). false, with
+# nothing read, for any other value
+func _any_nodes_of(v: Dictionary, ahead: int) -> bool:
+	var from := _i
+	_i += ahead
+	var many := _accept("[")
+	var paths := []
+	var maybe := true
+	var said := ""
+	while not _is(_peek(), "]"):
+		maybe = maybe and "get_node_or_null" in [_peek().text, _peek(2).text]
+		var path := _node_path()
+		if path == "" or path.begins_with("/"):
+			_i = from
+			return false
+		paths.append(path)
+		if _accept("as"):
+			if _peek().k != "ident" or _peek().text in PurrLower.PARTS_OF_NODE or said != "" and said != _peek().text:
+				_i = from
+				return false
+			said = _next().text
+		if not many or not _accept(","):
+			break
+	if many and (paths.is_empty() or not _accept("]")) or _peek().k != "newline" or v.type != "" and v.type.begins_with("Array[") != many:
+		_i = from
+		return false
+	if v.type == "":
+		v["untyped"] = said == ""
+		v.type = ("Array[%s]" if many else "%s") % (said if said != "" else "Node")
+	v["nodes"] = paths
+	if maybe:
+		v["maybe"] = true
 	_end_line()
 	return true
 
@@ -1345,28 +1531,76 @@ func _shape_here(at: int) -> Dictionary:
 	var back := _i
 	_i = at
 	var t: Dictionary = _peek()
+	var maybe: bool = "get_node_or_null" in [t.text, _peek(2).text if t.text == "self" else ""]
 	var path := _node_path()
 	var member: String = _peek(1).text if _is(_peek(), ".") and _peek(1).k == "ident" else ""
 	# What others have too (`enabled`, `position`) is a ray's where the node is named for one (`$Ray`, `$FloorRay`,
-	# `$ray_left`), or the script asks the same node what only a ray has
+	# `$ray_left`), or the script asks the same node what only a ray has. The node itself, as code compares or keeps it
+	# (`details.owner == $Ladder`), is what its scene says
 	if path != "" and not _nodeless and (member in RAY_MEMBERS or (_is(_peek(), "as") and _peek(1).text in RAY_NODES)
 			or RegEx.create_from_string("Ray(?![a-z])|(^|_)ray(_|\\d|$)|(?i)raycast").search(path.get_file()) != null or RegEx.create_from_string(
-				"[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*(\\.\\s*(" + "|".join(RAY_MEMBERS) + ")\\b|as\\s+RayCast)").search(_source) != null):
+				"[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*(\\.\\s*(" + "|".join(RAY_MEMBERS) + ")\\b|as\\s+RayCast)").search(_source) != null
+			or _kind_there(path, member) in RAY_NODES):
 		if not _rays.has(path):
 			_rays[path] = {"k": "var", "name": "%s%d" % [RAY_FIELD, _rays.size()], "type": "RayCast", "value": null,
-				"line": t.line, "col": t.col, "export": false, "rays": [path]}
-		return {"k": "name", "id": _rays[path].name, "line": t.line, "col": t.col}
+				"line": t.line, "col": t.col, "export": false, "rays": [path], "maybe": true}
+		_rays[path].maybe = _rays[path].maybe and maybe
+		return {"k": "name", "id": _rays[path].name, "said": _said_from(t), "line": t.line, "col": t.col}
+	var nav := "" if path == "" or _nodeless else _nav_type(path, member)
+	if nav != "":
+		if not _navs.has(path):
+			_navs[path] = {"k": "var", "name": "%s%d" % [NAV_FIELD, _navs.size()], "type": nav, "value": null, "line": t.line, "col": t.col, "export": false, "navs": [path], "maybe": true}
+		_navs[path].maybe = _navs[path].maybe and maybe
+		return {"k": "name", "id": _navs[path].name, "said": _said_from(t), "line": t.line, "col": t.col}
 	# Any node has a `position`: that of one named for a shape, or that the script has another use of as one, is a shape's
-	var used: bool = member in ["disabled", "set_deferred", "shape"] or (member == "position" and (_shapes.has(path)
-		or path.get_file().contains("Shape") or path.get_file().contains("Collision")
-		or RegEx.create_from_string("[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*\\.\\s*(shape|disabled)\\b").search(_source) != null))
+	var used: bool = member in SHAPE_MEMBERS or (member == "position" and (_shapes.has(path)
+		or path.get_file().contains("Shape") or path.get_file().contains("Collision") or _is_shape(path)))
 	if path == "" or _nodeless or not (used or (_is(_peek(), "as") and _peek(1).text in SHAPE_NODES)):
 		_i = back
 		return {}
 	if not _shapes.has(path):
 		_shapes[path] = {"k": "var", "name": "%s%d" % [SHAPE_FIELD, _shapes.size()], "type": "CollisionShape", "value": null,
 			"line": t.line, "col": t.col, "export": false, "shapes": [path]}
-	return {"k": "name", "id": _shapes[path].name, "line": t.line, "col": t.col}
+	return {"k": "name", "id": _shapes[path].name, "said": _said_from(t), "line": t.line, "col": t.col}
+
+
+# What the script has from the token `t` to the one read last: `$Rig/Ladder`, for what's said of it
+func _said_from(t: Dictionary) -> String:
+	return _source.substr(t.pos, _toks[_i - 1].end - t.pos)
+
+
+# Whether the script asks the node at `path` what only a collision shape has
+func _is_shape(path: String) -> bool:
+	return RegEx.create_from_string("[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*\\.\\s*(shape|disabled)\\b").search(_source) != null
+
+
+# Whether the node at `path`, read here, is an obstacle, a region of the ground or a link, or a TileMapLayer, by what it's said to be,
+# by what only that has of what the script asks it, or by what it's named for (`$NavigationObstacle3D`, `$DoorObstacle`); "" for neither
+func _nav_type(path: String, member: String) -> String:
+	var said: String = _peek(1).text if _is(_peek(), "as") else ""
+	if not said in ANY_NODE:
+		return said if NAV_MEMBERS.has(said) else ""
+	var there := _kind_there(path, member)
+	if member == "" and there != "":
+		return there if NAV_MEMBERS.has(there) else ""
+	for type: String in NAV_MEMBERS:
+		if member in NAV_MEMBERS[type] or path.get_file().contains(type.trim_prefix("Navigation").trim_suffix("3D")) and not (member in SHAPE_MEMBERS or _is_shape(path)) \
+				or RegEx.create_from_string("[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*(\\.\\s*("
+					+ "|".join(NAV_MEMBERS[type]) + ")\\b|as\\s+" + type + ")").search(_source) != null:
+			return type
+	return there if NAV_MEMBERS.has(there) else "NavigationRegion3D" if member in ["travel_cost", "enter_cost"] else ""
+
+
+# What the project's scenes have at `path`, for a node whose name and use don't say (`$Way.enabled`, `$Way` alone): its class, ""
+# where that's none of these. Only what is asked of rays, regions and links alike is looked up
+func _kind_there(path: String, member: String) -> String:
+	if not kind_finder.is_valid():
+		return ""
+	if member != "" and not member in SHARED_MEMBERS and not member in PLACE_MEMBERS and RegEx.create_from_string(
+			"[$%]\"?" + path.trim_prefix("%").replace(".", "\\.") + "\"?\\s*\\.\\s*(" + "|".join(SHARED_MEMBERS) + ")\\b").search(_source) == null:
+		return ""
+	var there: String = kind_finder.call(_file, path)
+	return there if there in RAY_NODES or NAV_MEMBERS.has(there) else ""
 
 
 # A node by its path as GDScript writes one here: `$Front/Left`, `$"Front Left"`, `%FrontLeft`, `get_node("FrontLeft")`;
@@ -1399,12 +1633,13 @@ static func _literal_type(e: Dictionary) -> String:
 		"bool": return "bool"
 		"str": return "String"
 		"unary": return _literal_type(e.e)
+		"name": return "float" if e.id in ["PI", "TAU", "INF"] else ""
 		"call":
 			if e.callee.k == "name" and e.callee.id in ["Vector2", "Vector3", "Vector2i", "Vector3i", "Quaternion", "Color", "Rect2", "Rect2i", "AABB", "int", "float", "str"]:
 				return "String" if e.callee.id == "str" else e.callee.id
 		"attr":
 			if e.obj.k == "name" and e.obj.id in ["Vector2", "Vector3"]:
-				return e.obj.id
+				return "int" if e.name.begins_with("AXIS_") else e.obj.id
 			if e.obj.k == "name" and e.obj.id == "Quaternion":
 				return "Quaternion"
 	return ""
@@ -1490,6 +1725,7 @@ func _func(has_rpc: bool, is_static := false) -> Dictionary:
 	if _abstract and not _is(_peek(), ":"):
 		# `@abstract func points() -> int`: each class under this one gives it a body, so this one's never runs
 		_end_line()
+		f.abstract = true
 		if f.ret not in ["", "void"]:
 			f.body = [{"k": "abstract", "line": t.line, "col": t.col}]
 		f.tokens = _toks.slice(signature, _i)
@@ -1794,7 +2030,7 @@ func _type_named() -> Dictionary:
 		return _postfix()
 	var type := _type_written()
 	var made := {"k": "name", "id": type, "line": t.line, "col": t.col}
-	if "." in type and not "[" in type:   # as an expression has it
+	if "." in type and not "[" in type and t.text != type:   # as an expression has it (a .purr component's is one name)
 		var names := type.split(".")
 		made = {"k": "name", "id": names[0], "line": t.line, "col": t.col}
 		for name in names.slice(1):
@@ -1818,6 +2054,11 @@ func _postfix() -> Dictionary:
 		elif _is(t, "."):
 			_i += 1
 			var name := _expect_ident()
+			var whose := e
+			while whose.k == "paren":
+				whose = whose.e
+			if whose.k == "binary" and whose.op == "as":
+				whose.asked = true   # `(body as Player).hp`: a member of it at once, so it's one by the script's word
 			e = {"k": "attr", "obj": e, "name": name.text, "line": name.line, "col": name.col}
 		elif _is(t, "["):
 			_i += 1
@@ -1837,7 +2078,7 @@ func _primary() -> Dictionary:
 		"str":
 			return {"k": "str", "text": t.text, "line": t.line, "col": t.col}
 		"ident":
-			if t.text == "get_node":
+			if t.text in ["get_node", "get_node_or_null"]:
 				var shape := _shape_here(_i - 1)
 				if not shape.is_empty():
 					return shape
@@ -1846,6 +2087,10 @@ func _primary() -> Dictionary:
 			if t.text == "true" or t.text == "false":
 				return {"k": "bool", "value": t.text == "true", "line": t.line, "col": t.col}
 			if t.text == "self":
+				if _is(_peek(), ".") and _peek(1).text in ["get_node", "get_node_or_null"]:
+					var shape := _shape_here(_i - 1)
+					if not shape.is_empty():
+						return shape
 				return {"k": "name", "id": "self", "line": t.line, "col": t.col}
 			if t.text == "null":
 				return {"k": "null", "line": t.line, "col": t.col}
@@ -1864,14 +2109,14 @@ func _primary() -> Dictionary:
 				_i -= 1
 				var path := _node_path()
 				if path != "":
-					return {"k": "scene_node", "text": t.text + path.trim_prefix("%"), "car": _car, "line": t.line, "col": t.col}
+					return {"k": "scene_node", "text": t.text + path.trim_prefix(t.text), "path": path, "car": _car, "line": t.line, "col": t.col}
 				if t.text == "$":
 					_i += 1
 				else:
 					_error(t, "PGD0046", "Unexpected `%`.")
 					return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "$":
-				_error(t, "PGD0035", ("`$` isn't supported here. Name a wheel with a field of the script and its type: `@onready var front_left: VehicleWheel3D = $FrontLeft`. For another simulated node" if _car else "`$` isn't supported here. For a collision shape, write `$CollisionShape3D.disabled` or give it a field with its type: `@onready var door: CollisionShape3D = $Door`, as for a ray: `@onready var ground: RayCast3D = $Ground`. For another simulated node") + ", assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
+				_error(t, "PGD0035", ("`$` isn't supported here. Name a wheel with a field of the script and its type: `@onready var front_left: VehicleWheel3D = $FrontLeft`. For another simulated node" if _car else "`$` isn't supported here. For a collision shape, write `$CollisionShape3D.disabled` or give it a field with its type: `@onready var door: CollisionShape3D = $Door`, as for a ray: `@onready var ground: RayCast3D = $Ground`, or `NavigationObstacle3D`, `NavigationRegion3D` and `NavigationLink3D`. For another simulated node") + ", assign an `@export` field in the Inspector or use `Simulated.find_all(Class)`. Access scene-only nodes in `_process`.")
 				return {"k": "bool", "value": false, "line": t.line, "col": t.col}
 			if t.text == "(":
 				var e := _expr()
@@ -1942,7 +2187,9 @@ func _lambda(t: Dictionary) -> Dictionary:
 	var d := 0
 	while _peek().k != "eof":
 		var cur: Dictionary = _peek()
-		if d == 0 and (_is(cur, ")") or _is(cur, "]") or _is(cur, ",") or cur.k == "newline"):
+		if d == 0 and (_is(cur, ")") or _is(cur, "]") or cur.k == "newline"):
+			break
+		if d == 0 and _is(cur, ",") and not PurrLowerViews.new(body_toks + [cur], _source.substr(body_start, cur.end - body_start), body_start).is_pattern(body_toks.size()):
 			break
 		if _is(cur, "(") or _is(cur, "[") or _is(cur, "{"):
 			d += 1
@@ -1960,6 +2207,15 @@ func _lambda(t: Dictionary) -> Dictionary:
 		var value := _expr()
 		if _i == end and errors.is_empty():
 			made["value"] = value
+		errors.clear()
+		_i = end
+	if params.is_empty() and not body_toks.is_empty() and errors.is_empty() and _is(_peek(), ")") and _is(_peek(1), ".") and _peek(2).get("text", "") == "call_deferred":
+		# `(func(): add_child(b)).call_deferred()`: the call it makes, for PurrLowerMade
+		var end := _i
+		_i = end - body_toks.size()
+		var does := _expr()
+		if _i == end and errors.is_empty():
+			made["does"] = does
 		errors.clear()
 		_i = end
 	if _peek().k == "newline" and not body_toks.is_empty() and errors.is_empty():   # The rest of a line a local is given

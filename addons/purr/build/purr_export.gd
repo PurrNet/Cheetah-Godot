@@ -1,7 +1,7 @@
 ## An export of the project brings its game: built by purr as an export has it (optimized, no DEBUG, in a folder of its
 ## own), staged, and added to the exported player for desktop (Windows, Linux, macOS), Android, iOS, or Web.
-## - Desktop: embed, game.<ext>, pack, godot.json, schema.json, made-by in `purr/` beside the executable, or in a Mac's
-##   app in Contents/Resources/purr.
+## - Desktop: embed, game.<ext>, pack, made-by in `purr/` beside the executable, or in a Mac's app in
+##   Contents/Resources/purr, plus godot.json in `res://.purr-export/`: it has the game's names and some of its code.
 ## - Android: per-ABI `libpurr_game.so` (and any game extern libs) as shared objects, plus metadata in `res://.purr-export/`.
 ## - iOS: generated C sources + `sources.txt` beside the Xcode project, `NSLocalNetworkUsageDescription` plist entry,
 ##   frameworks (`Security`, `CoreFoundation`), plus metadata and optional `pack` in `res://.purr-export/`.
@@ -17,12 +17,14 @@ const ANDROID_OUT := "res://.godot/purr-export/android"
 const IOS_OUT := "res://.godot/purr-export/ios"
 const WEB_OUT := "res://.godot/purr-export/web"
 const LINUX_OUT := "res://.godot/purr-export/linux"
+## What a Windows game brings beside its libraries (_apart). Its last part is the folder it's in there
+const WINDOWS_DATA := "res://.godot/purr-export/windows/purr"
 ## The folder beside a desktop exported executable the game's files go in
 const TARGET := "purr"
 ## ...and a Mac app's, which Godot takes from the .app itself: a signed app has nothing outside its Contents, and its
 ## Frameworks holds only libraries, where the game's folder has its pack too
 const MAC_TARGET := "Contents/Resources/purr"
-## Virtual resource folder bundled inside mobile/web PCK archives via add_file()
+## Virtual resource folder bundled inside PCK archives via add_file()
 const BUNDLED := "res://.purr-export"
 ## Filename of the generated WebAssembly + purr.js runtime placed beside the exported .html
 const WEB_SCRIPT := "purr-game.js"
@@ -87,6 +89,8 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 	if PurrServerAuth.in_csharp():
 		# Without it the game would ask nobody who they are, and a preset that picks what it exports doesn't know it
 		add_file(PurrAuthentication.CSHARP, FileAccess.get_file_as_bytes(PurrAuthentication.CSHARP), false)
+	var addon := PurrRunner.Telemetry.ADDON
+	add_file(addon, FileAccess.get_file_as_bytes(addon), false)   # Its version
 	var refused := refusal(features)
 	if refused != "":
 		_fail(refused)
@@ -94,6 +98,10 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 	var staged := stage_for(features, _is_debug)
 	if staged.error != "":
 		_fail(staged.error)
+		return
+	var missing := _loaded_left_out()
+	if not missing.is_empty():
+		_fail("Purr: simulated code can load these files by their paths, and this preset leaves them out: %s. In its Resources tab, export all resources, or select them." % ", ".join(missing))
 		return
 	_built = str(staged.get("built", ""))
 	_replay = staged.get("replay", {})
@@ -113,8 +121,77 @@ func _export_begin(features: PackedStringArray, _is_debug: bool, path: String, _
 			_add_bundled_files(staged.get("bundled_files", {}))
 			_web_script_src = str(staged.get("web_script", ""))
 		_:
-			for file in DirAccess.get_files_at(staged.folder):
-				add_shared_object(staged.folder.path_join(file), PackedStringArray(), MAC_TARGET if _export_platform == "macos" else TARGET)
+			_add_bundled_files(staged.get("bundled_files", {}))
+			var windows := _export_platform == "windows"
+			for file in _beside(staged.folder):
+				if not windows or file.get_extension() == "dll":
+					add_shared_object(staged.folder.path_join(file), PackedStringArray(), MAC_TARGET if _export_platform == "macos" else TARGET)
+			if windows:
+				var wrong := _apart(staged.folder)
+				if wrong != "":
+					_fail(wrong)
+					return
+				add_shared_object(ProjectSettings.globalize_path(WINDOWS_DATA), PackedStringArray(), "")
+
+
+# The scenes and Resources code may load by a path that the preset leaves out. Godot sees no scene that holds them
+func _loaded_left_out() -> Array:
+	var shown: Variant = JSON.parse_string(FileAccess.get_file_as_string(PurrBuild.OUT.path_join("godot.json")))
+	var preset := get_export_preset()
+	if not shown is Dictionary or preset == null:
+		return []
+	return left_out(loaded_in(shown), preset.get_export_filter(), Array(preset.get_files_to_export()), preset.get_include_filter(), preset.get_exclude_filter())
+
+
+## The files the match's code may load by their paths, as a build's godot.json (`shown`) has them
+static func loaded_in(shown: Dictionary) -> Array:
+	return shown.get("scenes", []).filter(func(s: Dictionary) -> bool: return s.get("found", false) and not s.get("unfit", false)) \
+		.map(func(s: Dictionary) -> String: return s.path) + shown.get("rows_loaded", [])
+
+
+## Those of `scenes` (or Resources) that a preset leaves out: `filter` (EditorExportPreset.ExportFilter), the files chosen in it, and its filters
+## of what's added and left out
+static func left_out(scenes: Array, filter: int, chosen: Array, include: String, exclude: String) -> Array:
+	var within := func(path: String, filters: String) -> bool:
+		return Array(filters.split(",", false)).any(func(f: String) -> bool:
+			return path.matchn(f.strip_edges()) or path.trim_prefix("res://").matchn(f.strip_edges()))
+	var had := {}   # what is exported with the chosen files
+	if filter in [EditorExportPreset.EXPORT_SELECTED_SCENES, EditorExportPreset.EXPORT_SELECTED_RESOURCES]:
+		var left := chosen.duplicate()
+		while not left.is_empty():
+			var path: String = left.pop_back()
+			if not had.has(path):
+				had[path] = true
+				if ResourceLoader.exists(path):
+					left.append_array(Array(ResourceLoader.get_dependencies(path)).map(PurrBuild._path_of))
+	return scenes.filter(func(path: String) -> bool:
+		if within.call(path, exclude):
+			return true
+		match filter:
+			EditorExportPreset.EXPORT_SELECTED_SCENES, EditorExportPreset.EXPORT_SELECTED_RESOURCES:
+				return not had.has(path) and not within.call(path, include)
+			EditorExportPreset.EXCLUDE_SELECTED_RESOURCES:
+				return path in chosen
+		return false)
+
+
+# The staged files that go beside a desktop player: all but what says the game's names in plain text, which it reads from its
+# pack (godot.json) or not at all (schema.json)
+static func _beside(staged: String) -> Array:
+	return Array(DirAccess.get_files_at(staged)).filter(func(file: String) -> bool: return file.get_extension() != "json")
+
+
+# A preset's Codesign signs every file a plugin brings, and says of the pack that signtool isn't there. What's in a
+# folder that's brought whole it only copies, so all but the libraries go in one. What went wrong, or ""
+static func _apart(staged: String) -> String:
+	var to := ProjectSettings.globalize_path(WINDOWS_DATA)
+	var err := DirAccess.make_dir_recursive_absolute(to)
+	for file in DirAccess.get_files_at(to): # The last export's
+		DirAccess.remove_absolute(to.path_join(file))
+	for file: String in _beside(staged):
+		if err == OK and file.get_extension() != "dll":
+			err = DirAccess.copy_absolute(staged.path_join(file), to.path_join(file))
+	return "" if err == OK else "Purr: can't write %s for the export (%s). Check that the disk has room, and export again." % [to, error_string(err)]
 
 
 # Ends the export as failed. Godot gives a plugin no way to say so, and an export that goes on leaves a game that
@@ -177,6 +254,12 @@ func _export_end() -> void:
 		var err := _copy_dir_recursive(_ios_sources_dir, dst_purr)
 		if err != "":
 			push_error(err)
+	elif _export_platform in ["windows", "linux"] and not _export_path.get_extension() in ["zip", "pck"]:
+		# An export to the same place by an older version of the addon left these beside the player
+		for file in ["godot.json", "schema.json"]:
+			var old := _export_path.get_base_dir().path_join(TARGET).path_join(file)
+			if FileAccess.file_exists(old):
+				DirAccess.remove_absolute(old)
 	if _built != "":
 		_register(_built, _export_platform, _replay)
 	_built = ""
@@ -200,10 +283,9 @@ func _register(built: String, platform: String, replay: Dictionary) -> void:
 		return
 	var publisher := DisplayServer.get_name() == "headless" and OS.get_environment(PurrRegistration.PUBLISHER) != ""
 	var said := PurrRegistration.register(str(replay.purr), PackedStringArray([built, "--platform", platform, "--project", project]) + replay.args, publisher)
-	if said.word == "" or said.word == "replay":   # Its rooms open
-		if said.why != "":
-			_warn(said.why)
-	else:
+	if said.word == "replay":
+		_warn(said.why)
+	elif said.word != "":
 		_warn("this export isn't registered for Consensus, so Session.open() will be refused in it. %s If the game doesn't use Consensus, set Project Settings > Cheetah > Hosting Mode to the mode it uses." % said.why)
 
 
@@ -360,10 +442,10 @@ static func _stage_desktop(system: String, dev := false) -> Dictionary:
 			return {"folder": "", "error": res.error}
 		replay = res.replay
 	# What the editor's build wrote of the main scene's nodes: the same lowering, so the same nodes
-	var err := DirAccess.copy_absolute(ProjectSettings.globalize_path(PurrBuild.OUT.path_join("godot.json")), staged.path_join("godot.json"))
-	if err != OK:
-		return {"folder": "", "error": "Purr: can't copy godot.json for the export (%s). Build the game again." % error_string(err)}
-	return {"folder": staged, "built": out, "replay": replay, "error": ""}
+	var godot_json := ProjectSettings.globalize_path(PurrBuild.OUT.path_join("godot.json"))
+	if not FileAccess.file_exists(godot_json):
+		return {"folder": "", "error": "Purr: the export needs %s, which is missing. Build the game again." % godot_json}
+	return {"folder": staged, "built": out, "replay": replay, "bundled_files": {"godot.json": godot_json}, "error": ""}
 
 
 static func _stage_android(features: PackedStringArray, dev := false) -> Dictionary:

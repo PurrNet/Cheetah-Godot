@@ -59,8 +59,10 @@ none, for flat ground).
 A mesh is its lists, which you may read and fill yourself as well as with the calls above: each vertex's position;
 the indices, three a triangle, into the positions; and the normals, uvs and tangents (where the table above has
 them), one a vertex or none at all (the calls that work them out fill them). A tangent's `w` is the sign of its
-bitangent. `Valid()` says whether the lists agree: each per-vertex list empty or as long as the positions, every
-index in range, every point finite.
+bitangent.
+
+`Valid()` says whether the lists agree: each per-vertex list empty or as long as the positions, every index in range,
+every point finite.
 
 `RecalculateTangents()` works the tangents out from the normals and the uvs, and gives `false` without them.
 
@@ -68,10 +70,8 @@ Welding joins only vertices whose normals, uvs and tangents are equal as well as
 by one (each with uvs from 0 to 1) never weld. A navigation mesh needs no weld: it joins triangles where their corners
 meet ([A grid with blocked cells](navigation.md#a-grid-with-blocked-cells)).
 
-A triangle's front is the side from which its corners go counterclockwise.
-
-The engine draws the clockwise side as the front: to draw the mesh on this machine, read each triangle's indices
-backwards, or call `FlipWinding()` on a copy.
+A triangle's front is the side from which its corners go counterclockwise. Godot draws the clockwise side as the front:
+to draw the mesh on this machine, read each triangle's indices backwards, and keep its normals as they are.
 
 ## The mesh as a collider
 

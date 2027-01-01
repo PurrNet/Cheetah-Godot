@@ -26,9 +26,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedAnimatableBody2D.GiveOwnership");
 
@@ -51,12 +51,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedAnimatableBody2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedAnimatableBody2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -95,23 +98,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -120,8 +138,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -132,6 +165,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -160,9 +194,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedAnimatableBody3D.GiveOwnership");
 
@@ -185,12 +219,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedAnimatableBody3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedAnimatableBody3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -229,23 +266,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -254,8 +306,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -266,6 +333,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -294,9 +362,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedArea2D.GiveOwnership");
 
@@ -319,12 +387,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedArea2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedArea2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -363,23 +434,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -388,8 +474,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -400,6 +501,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -428,9 +530,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedArea3D.GiveOwnership");
 
@@ -453,12 +555,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedArea3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedArea3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -497,23 +602,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -522,8 +642,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -534,6 +669,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -562,9 +698,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedCharacterBody2D.GiveOwnership");
 
@@ -587,12 +723,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedCharacterBody2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedCharacterBody2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -631,23 +770,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -656,8 +810,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -668,6 +837,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -696,9 +866,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedCharacterBody3D.GiveOwnership");
 
@@ -721,12 +891,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedCharacterBody3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedCharacterBody3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -765,23 +938,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -790,8 +978,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -802,6 +1005,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -830,9 +1034,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedComponent.GiveOwnership");
 
@@ -855,12 +1059,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedComponent.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedComponent.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -899,23 +1106,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -924,8 +1146,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -936,6 +1173,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -964,9 +1202,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedIdentity.GiveOwnership");
 
@@ -989,12 +1227,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedIdentity.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedIdentity.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1033,23 +1274,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1058,8 +1314,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1070,6 +1341,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1098,9 +1370,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedIdentity2D.GiveOwnership");
 
@@ -1123,12 +1395,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedIdentity2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedIdentity2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1167,23 +1442,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1192,8 +1482,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1204,6 +1509,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1232,9 +1538,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedRigidBody2D.GiveOwnership");
 
@@ -1257,12 +1563,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedRigidBody2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedRigidBody2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1301,23 +1610,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1326,8 +1650,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1338,6 +1677,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1366,9 +1706,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedRigidBody3D.GiveOwnership");
 
@@ -1391,12 +1731,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedRigidBody3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedRigidBody3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1435,23 +1778,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1460,8 +1818,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1472,6 +1845,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1500,9 +1874,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedStaticBody2D.GiveOwnership");
 
@@ -1525,12 +1899,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedStaticBody2D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedStaticBody2D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1569,23 +1946,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1594,8 +1986,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1606,6 +2013,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1634,9 +2042,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedStaticBody3D.GiveOwnership");
 
@@ -1659,12 +2067,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedStaticBody3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedStaticBody3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1703,23 +2114,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1728,8 +2154,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1740,6 +2181,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);
@@ -1768,9 +2210,9 @@ namespace PurrNet.Cheetah
         public bool IsOwner { get; private set; }
 
         /// <summary>
-        /// Makes <paramref name="player"/> the owner of this entity at the end of the tick, or at once if you just
-        /// spawned it. Its children get the same owner, unless the game's settings have
-        /// <c>propagateOwnership = false</c>.
+        /// Makes <paramref name="player"/> the owner of this entity. The code that gives it reads the new owner at once,
+        /// and the rest of the match from the end of the tick. Its children get the same owner, unless the game's
+        /// settings have <c>propagateOwnership = false</c>.
         /// </summary>
         public void GiveOwnership(PlayerID player) => throw PlainCSharp.Simulated("SimulatedVehicleBody3D.GiveOwnership");
 
@@ -1793,12 +2235,15 @@ namespace PurrNet.Cheetah
         public bool TryGetComponent<T>(out T component) => PurrGodotBridge.TryGet(this, out component);
 
         /// <summary>
-        /// Adds the component with default values at the end of the tick. If the entity already has it, its values are
-        /// reset.
+        /// Adds the component with default values. The code that adds it can use it at once, and the rest of the match
+        /// has it from the end of the tick. If the entity already has it, its values are reset.
         /// </summary>
         public T AddComponent<T>() => throw PlainCSharp.Simulated("SimulatedVehicleBody3D.AddComponent");
 
-        /// <summary>Adds the component with these values at the end of the tick.</summary>
+        /// <summary>
+        /// Adds the component with these values. The code that adds it can use it at once, and the rest of the match has
+        /// it from the end of the tick.
+        /// </summary>
         public void AddComponent<T>(T component) where T : IComponent => throw PlainCSharp.Simulated("SimulatedVehicleBody3D.AddComponent");
 
         /// <summary>Removes the component at the end of the tick. Does nothing if the entity doesn't have it.</summary>
@@ -1837,23 +2282,38 @@ namespace PurrNet.Cheetah
         /// Ball())</c>.
         /// </summary>
         protected static Entity Spawn<T1>(T1 a) where T1 : IComponent => Match.Spawn(a);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5>(T1 a, T2 b, T3 c, T4 d, T5 e)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent => Match.Spawn(a, b, c, d, e);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent => Match.Spawn(a, b, c, d, e, f);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent => Match.Spawn(a, b, c, d, e, f, g);
+        /// <inheritdoc cref="Spawn{T1}(T1)"/>
         protected static Entity Spawn<T1, T2, T3, T4, T5, T6, T7, T8>(T1 a, T2 b, T3 c, T4 d, T5 e, T6 f, T7 g, T8 h)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent where T5 : IComponent where T6 : IComponent where T7 : IComponent where T8 : IComponent => Match.Spawn(a, b, c, d, e, f, g, h);
+
+        /// <summary>
+        /// Spawns an entity with these components at the end of the tick, and sends it only to players who can see
+        /// <paramref name="inChunk"/>.
+        /// </summary>
         protected static Entity Spawn<T1>(T1 a, Chunk inChunk) where T1 : IComponent => Match.Spawn(a, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2>(T1 a, T2 b, Chunk inChunk) where T1 : IComponent where T2 : IComponent => Match.Spawn(a, b, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3>(T1 a, T2 b, T3 c, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent => Match.Spawn(a, b, c, inChunk);
+        /// <inheritdoc cref="Spawn{T1}(T1, Chunk)"/>
         protected static Entity Spawn<T1, T2, T3, T4>(T1 a, T2 b, T3 c, T4 d, Chunk inChunk)
             where T1 : IComponent where T2 : IComponent where T3 : IComponent where T4 : IComponent => Match.Spawn(a, b, c, d, inChunk);
 
@@ -1862,8 +2322,23 @@ namespace PurrNet.Cheetah
         /// <c>verified: true</c> it waits until the server confirms the tick. Remove it with <c>Unsubscribe</c>.
         /// </summary>
         public void Subscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Calls <paramref name="handler"/> on this machine each time this entity is sent a <typeparamref name="T"/>,
+        /// without the event's values. Remove it with <c>Unsubscribe</c>.
+        /// </summary>
         public void Subscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.SubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action<T> handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
+
+        /// <summary>
+        /// Stops calling <paramref name="handler"/> for this entity's <typeparamref name="T"/>. Give <c>verified</c> as
+        /// you gave it to <c>Subscribe</c>.
+        /// </summary>
         public void Unsubscribe<T>(Action handler, bool verified = false) where T : struct, IEvent => PurrGodotBridge.UnsubscribeEntity<T>(this, handler, verified);
 
         // What the runner calls (addons/purr/runtime/purr_runner.gd)
@@ -1874,6 +2349,7 @@ namespace PurrNet.Cheetah
             Alive = alive;
             OwnerId = new PlayerID(unchecked((ulong)ownerId));
             IsOwner = isOwner;
+            PurrGodotBridge.OwnersAt++;
         }
         public void _PurrSetField(string name, Variant value) => PurrGodotBridge.SetNodeField(this, name, value);
         public void _PurrSetEntityField(string name, long birth, long lineage, GodotObject target) => PurrGodotBridge.SetNodeEntityField(this, name, birth, lineage, target);

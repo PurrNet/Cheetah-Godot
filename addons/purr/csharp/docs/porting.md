@@ -63,7 +63,8 @@ public partial class Runner : SimulatedCharacterBody3D
 1. **Decide what the match is.** Players, enemies, shots, doors, pickups, the score and the round's clock are the match's.
    The HUD, menus, cameras, sounds and particles are this machine's, and their scripts stay plain.
 2. **Begin with one script**, the player's. Port it, press Play, then take the next. A project where only some scripts are
-   simulated plays, and what isn't simulated yet runs on each machine alone.
+   simulated plays, and what isn't simulated yet runs on each machine alone. Physics bodies are the match's from the
+   start, so a script that isn't ported yet can't move its body. The build warns of those it finds.
 3. **Port together what changes one another.** A coin that adds to a player's score, and the player, are both the match's.
 4. **Take out the networking you had.** The match sends itself.
 
@@ -72,18 +73,23 @@ public partial class Runner : SimulatedCharacterBody3D
 | In Godot | In the match |
 |---|---|
 | `_PhysicsProcess(double delta)` | A `[Simulate]` method, with `Match.DeltaTime` ([Every tick](scripts.md#every-tick)) |
+| `_IntegrateForces(state)` | The same, with `ApplyCentralForce()` and the rest called on the body itself. Godot never calls this one here |
 | `_Process(double delta)` that shows things | Stays. It reads the match, and changes nothing of it |
 | `_Ready()` that sets the match's fields | An `[On<Events.Spawned>]` method ([When it is made](scripts.md#when-it-is-made-and-destroyed)) |
 | `_Input`, `_UnhandledInput` | Read `Input` in a tick. For mouse look, see [Input](input.md) |
 | `BodyEntered += Hit` | A handler of the match's contact events ([Physics](physics.md)) |
 | `scene.Instantiate<Enemy>()` | The same ([Spawning](spawning.md)) |
+| `GetNode<Door>("../Door")` | The same ([A node by its path](spawning.md#a-node-by-its-path)) |
+| `GetNode("/root/Main/Door")`, or a path from a node that code made to one of the scene | `GetTree().CurrentScene.GetNode<Door>("Door")` |
 | `GetTree().GetNodesInGroup("enemies")` | `FindAll<Enemy>()` |
 | `await ToSignal(GetTree().CreateTimer(1), ...)` | The same, in the match's time, in an `async PurrTask` method ([Waiting](coroutines.md)) |
 | A `Timer` node | A field counted down in a tick, or the `await` above |
 | A tween or an `AnimationPlayer` that shows | In a `View(() => ...)` |
 | A tween that moves a platform or a door | Move it in a tick |
+| `Rotation += new Vector3(turn, 0, 0)` on something that rolls over, `RotationDegrees.Y` that counts rounds | The same. The match keeps the angles you set as Godot does, on each node whose code reads them back, which adds 28 bytes to it (8 in 2D). `RotateObjectLocal(Vector3.Right, turn)` needs none |
 | An `AnimationPlayer` the game depends on | [PurrAnimator](animator.md) |
 | A `NavigationAgent3D` that leads a body | [PurrNavigationAgent3D](navigation.md#an-agent) |
+| `agent.VelocityComputed += Go` | An `[On<Events.VelocityComputed>]` method. The same for its other signals |
 | A button that changes the match | A [command](commands.md) |
 | A game manager autoload | A simulated node in the main scene. Its statics are one for the whole match |
 
@@ -98,3 +104,4 @@ public partial class Runner : SimulatedCharacterBody3D
 | `[Rpc]` that asks the server | A [command](commands.md) |
 | `[Rpc]` that tells everyone | Nothing. Change the field, and show it from `_Process` or an [event](events.md) |
 | `ENetMultiplayerPeer` | [Network](network.md) |
+| `[Rpc]` code you haven't moved yet | Keeps working, with a [`CheetahMultiplayerPeer`](godot-multiplayer.md) |

@@ -15,8 +15,8 @@ alongside those objects.
 
 In Unity, the **Player Spawner** component does this without code: give it a player prefab and, if you like, spawn
 points. In Godot, add a **PurrPlayerSpawner3D** node (**PurrPlayerSpawner2D** in a 2D game) to the main scene and drag
-the player's `.tscn` into its **Player Scene**. Its **Spawn Points** can be `Marker3D` nodes. To do more than that,
-write your own.
+the player's `.tscn` into its **Player Scene**. Its **Spawn Points** can be `Marker3D` nodes. In Unreal, drag a **Purr
+Player Spawner** into the level from **Place Actors > PurrNet Cheetah**. To do more than that, write your own.
 
 Hear each player join, make their object, and give it to them. A player who comes back, or who joins a match loaded
 from a checkpoint, may still have theirs ([A player who comes back](events.md#a-player-who-comes-back)), so look for it
@@ -52,12 +52,36 @@ simulated parent and neither is a physics body, both values are local to that pa
 For example, a 2D stamp saved at (36, 22) with a rotation of 0.75 radians keeps that rotation
 when you override only its position. If you override only the rotation, its local offset stays (36, 22).
 
-Before `add_child(p)` or `add_sibling(p)`, a new node can only be set up: `p.number = joined`. After that line, and for the
-rest of its run, the code that made the node can keep it in a field (`last_player = p`) and read and set its fields, its
-place and its body (`p.linear_velocity = Vector3.UP`). All of that is part of the spawn.
+A scene with nothing to set is added in one line: `add_child(crate_scene.instantiate() as Crate)`.
 
-Its own functions can't be called before its `#@on(early_spawned)` has run, at the end of the tick, and the nodes under it
-can't be used before that either (PGD0065).
+The scene is an `@export var crate_scene: PackedScene` set in the Inspector, or named by its path: `preload("res://crate.tscn")`.
+The path can also be worked out as the game runs, so items can be made by their ids with no list of scenes to keep:
+
+```gdscript
+func give(id: String) -> void:
+	var scene: PackedScene = load("res://items/%s.tscn" % id)
+	if scene == null:
+		return   # no such item
+	add_child(scene.instantiate() as Item)
+```
+
+The build finds the project's scenes for this: every one whose root is an `Item`, or a class that extends it. Each is loaded
+the first time a match makes it. `Simulated.scenes(Item)` lists them all, in their paths' order, on every machine the same:
+
+```gdscript
+func give_any() -> void:
+	var scene: PackedScene = Simulated.scenes(Item).pick_random()
+	add_child(scene.instantiate() as Item)
+```
+
+A view can call it too, for a shop's list of items, where simulated code asks for scenes in one of these two ways.
+
+The path is the scene's `res://` path; for any other, `load` gives null and the log names it.
+An export must have these scenes: with a preset that exports only some, the export fails with an error that names those it leaves out.
+
+For the rest of its run, the code that made a node can use it as any other: its fields, its functions, its place, its body
+(`p.linear_velocity = Vector3.UP`) and the nodes in its exported fields (`p.gun.ammo = 3`). All of that is part of the spawn.
+Its own `#@on(early_spawned)` runs at the end of the tick, after those lines.
 
 Where it goes is the line that adds it, as in Godot:
 
@@ -66,9 +90,22 @@ Where it goes is the line that adds it, as in Godot:
 | `add_child(p)` | This node | This node |
 | `add_sibling(p)` | This node's parent | The parent |
 | `course.add_child(p)`, `course` another simulated node | `course` | `course` |
+| `owner.add_child(p)` | The root of the scene this node was placed in | That root |
+| `owner.add_sibling(p)` | That root's parent | The parent |
+| `get_tree().current_scene.add_child(p)` | None: the top of the match's scene | The world |
+| `get_tree().root.add_child(p)` | None, and it [stays when the scene changes](scene-loads.md#keeping-an-object-across-loads) | The world |
+
+Where the owner is the root of the match's own scene, `owner.add_sibling(p)` puts `p` beside it, as `get_tree().root.add_child(p)` does,
+and `p` stays when the scene changes.
+
+The deferred forms mean the same, as the match adds nodes at the end of the tick either way: `add_child.call_deferred(p)`,
+`call_deferred("add_child", p)`, `Callable(self, "add_child").call_deferred(p)`, `(func(): add_child(p)).call_deferred()`. A node
+that has no owner in the match, such as the root of a scene that code instantiates or a node of a scene whose root isn't simulated,
+has `owner.add_child(p)` and `owner.add_sibling(p)` put `p` at the top of the scene.
 
 A node spawned under another moves with it. Under a physics body it doesn't: a body moves in the world, so the new node
-stays at the top of the scene, where its `position` put it.
+stays at the top of the scene, where its `position` put it. Inside a scene, what's under a plain `Node` goes along too,
+which it doesn't in Godot: the build warns of it (PGD0092), and a `Node3D` or `Node2D` in its place does the same in both.
 
 ## Removing it when they leave
 
@@ -115,7 +152,8 @@ func record_exit() -> void:
 	departures += 1
 ```
 
-`other.queue_free()` destroys another simulated node. A `player_joined` or `player_left` handler runs once for each node
+`other.queue_free()` destroys another simulated node. In a `SimulatedComponent`, `queue_free()` frees the component alone,
+and the node it's on stays. A `player_joined` or `player_left` handler runs once for each node
 of its script, and changes that node's own state, as `queue_free()` here ([Events](events.md#to-the-whole-match)).
 
 ## Owners
@@ -154,9 +192,10 @@ func _on_player_joined(player: int) -> void:
   declared it as an `int`. Initialize it with `var second := 0` and wait for `board.second != 0` in a test.
   A negative value such as `-1` also means nobody in the simulation and reads back as 0, so
   `board.second != -1` can pass before the guest arrives.
-- `give_ownership(player)` and `remove_ownership()` queue ownership changes. In the same handler,
-  `owner_id` can still read the previous owner. To give a player both an explorer and a compass that isn't
-  its child, call `explorer.give_ownership(player)` and `compass.give_ownership(player)` with the same argument.
+- After `give_ownership(player)`, `owner_id` reads the new owner at once in the code that gave it, and in the rest of
+  the match from the end of the tick. After `remove_ownership()` it reads the previous owner until the tick ends. To
+  give a player both an explorer and a compass that isn't its child, call `explorer.give_ownership(player)` and
+  `compass.give_ownership(player)` with the same argument.
 
 ### Its children get the owner too
 
@@ -244,6 +283,45 @@ Walk it with a typed `for` (`for t: Target in Simulated.find_all(Target):`), in 
 `size()` counts them and `is_empty()` says there are none. To keep some of them, put them in a typed array
 (`var winners: Array[Target] = []`) inside the loop.
 
+### A node by its path
+
+Simulated code finds a node of its own scene as any script does, with `$Door`, `%Door` or `get_node("../Door")`. The node needs
+no script: a `Marker3D` comes into the match for its place.
+
+```gdscript
+class_name Lever
+extends SimulatedIdentity
+
+@onready var door: Door = $"../Door"
+@onready var handle: Marker3D = %Handle
+
+
+#@simulate
+func _pull(_delta: float) -> void:
+	door.open = position.distance_to(handle.global_position) < 1.0
+```
+
+A node that code made isn't in the opened scene, so `$"../Door"` finds nothing from it. Start from the scene's root, with
+`get_tree().current_scene`:
+
+```gdscript
+class_name Visitor   # code makes it
+extends SimulatedIdentity
+
+var door: Door
+
+
+#@on(spawned)
+func _came() -> void:
+	door = get_tree().current_scene.get_node("Door") as Door
+```
+
+- **Write the path there.** The build finds the node, so a path worked out as the game runs is an error. To choose one of several,
+  hold them in a field: `@onready var doors: Array[Door] = [$Door1, $Door2]`.
+- **A path that names nothing is an error of the build.** Where only some scenes have the node, use `get_node_or_null` and test it.
+- **A path starts from the script's own node or from the scene's root**, not from another node (`other.get_node("Door")`).
+- A `Label` or another node with no place isn't in the match. Use it in `_process` or `Simulated.view(func(): ...)`.
+
 A reference to an object that is gone, or that was never set, names nothing. A read through it gives zeros, a change
 through it does nothing and the match goes on. While you develop, the line logs an error once that names the reference.
 Test it first, and it says nothing:
@@ -255,7 +333,8 @@ target.hurt(1)
 
 ## Changing the parent
 
-An object can be put under another, and taken out again. The parent changes at the end of the tick.
+An object can be put under another, and taken out again. The parent changes at the end of the tick. Where the code has
+just made one of the two, that code finds the one under the other at once.
 
 ```gdscript
 class_name Rider

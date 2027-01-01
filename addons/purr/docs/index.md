@@ -25,6 +25,10 @@ account, and rooms work in it.
 |---|---|
 | [Making your scripts simulated](porting.md) | Moving an ordinary Godot script or game into the match, and what each thing becomes |
 
+| Page | What it answers |
+|---|---|
+| [Telemetry](telemetry.md) | The anonymous usage data Cheetah sends, and how to turn it off |
+
 ## Simulated code
 
 | Page | What it answers |
@@ -51,6 +55,10 @@ account, and rooms work in it.
 | [Long work on another thread](workers.md) | A worker and its result, with or without a match |
 | [Call a native function](native-functions.md) | A buffer of values worked on in native code |
 | [Turning objects off](active.md) | `process_mode` set in simulated code: nodes under it, physics, nodes saved off, a pool |
+
+| Page | What it answers |
+|---|---|
+| [Read-only data assets](scriptable-objects.md) | Your own `Resource` files (`.tres`) read in simulated code |
 
 ## The world
 
@@ -98,3 +106,7 @@ account, and rooms work in it.
 | Page | What it answers |
 |---|---|
 | [Testing your game](testing.md) | Tests that start a match and press keys, the desync check, checkpoints, replays |
+
+| Page | What it answers |
+|---|---|
+| [Sharing a Windows build](windows-build.md) | The error `0xc0e90002`, and signing a game so Windows runs it |

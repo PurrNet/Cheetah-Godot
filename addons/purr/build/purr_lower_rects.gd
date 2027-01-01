@@ -88,9 +88,9 @@ static func made(ctx: PurrLowerCtx, e: Dictionary, type: String, args: Array) ->
 	return ["", ""]
 
 
-## Where one is in an array, -1 for nowhere. Purr's own search takes no struct
+## Where one is in an array, or a packed array in an array of those, -1 for nowhere. Purr's own search takes neither
 static func found(ctx: PurrLowerCtx, list: String, type: String, what: String) -> String:
-	return "%s(%s, %s, 0)" % [PurrLowerLists._need(ctx, "FindFrom", PurrLower.TYPES[type]), list, what]
+	return "%s(%s, %s, 0)" % [PurrLowerLists._need(ctx, "FindFrom", ctx.lower.purr_of_ctx(type)), list, what]
 
 
 ## What `.position`, `.size` or `.end` of one is, [] for no member of it
@@ -158,6 +158,6 @@ static func assign(ctx: PurrLowerCtx, s: Dictionary, pad: String, out: Array) ->
 static func literal(v: Variant) -> String:
 	match typeof(v):
 		TYPE_RECT2: return "Godot.Rect2 { position = %s, size = %s }" % [PurrLower._float2(v.position), PurrLower._float2(v.size)]
-		TYPE_RECT2I: return "Godot.Rect2i { position = int2(%d, %d), size = int2(%d, %d) }" % [v.position.x, v.position.y, v.size.x, v.size.y]
+		TYPE_RECT2I: return "Godot.Rect2i { position = %s, size = %s }" % [PurrLower._value(v.position), PurrLower._value(v.size)]
 		TYPE_AABB: return "Godot.AABB { position = %s, size = %s }" % [PurrLower._float3(v.position), PurrLower._float3(v.size)]
 	return ""
