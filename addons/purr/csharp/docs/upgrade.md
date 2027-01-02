@@ -67,6 +67,20 @@ To do it by hand, close Godot, delete `addons/purr` and `addons/purrnet`, and co
 files the new version no longer has stay behind, and a C# project then doesn't compile. Open the project: the addon fetches the new version's
 `purr`. (If you set Purr Path or `PURR_COMMAND`, update it to the matching version or clear it so the addon uses its own.)
 
+## From 0.59 and older
+
+**Animations look smoother, and show up to a tick later**: a character's bones now move between ticks, in step with its body.
+
+**What an animation does to looks** (a sprite's frame, a colour, a light, a blend shape) now shows on every machine. Take out the
+second `AnimationPlayer` or the script that played it.
+
+**A blend space's animations** now go on as its **Sync Mode** says, as in Godot, where the match always kept them in step. To
+keep that, set Sync Mode to **Cyclic Mutable**. In Godot 4.5 and 4.6, turn **Sync** on and make the animations the same length.
+**Blend Mode** now counts too.
+
+**An `AnimationTree`'s saved parameters** (a blend position, a condition) are now what the match starts with, where it started
+with 0 and off. Set them in the Inspector to what your game begins with.
+
 ## From 0.58 and older
 
 Players now hear each other's inputs a little before the tick they're for. A changed client could see an input early and
